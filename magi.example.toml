@@ -1,0 +1,71 @@
+# MAGI — configurazione d'esempio.
+# Copia in ~/.config/magi/magi.toml (oppure indica un file con $MAGI_CONFIG) e modifica.
+# Un magi.toml nella cartella corrente non viene mai letto: un repository scaricato non
+# può cambiare i modelli, definire comandi o spegnere SEELE. Le chiavi sconosciute sono
+# un errore, così un refuso non passa inosservato.
+
+shell = "/bin/sh"            # interprete per i comandi: <shell> -c "<cmd>"
+budget_usd = 2.00            # tetto indicativo (stime di costo riportate dalle CLI)
+complexity_threshold = 0.6   # domande più complesse → MELCHIOR
+timeout_secs = 180           # attesa massima per una risposta da una CLI
+
+# Programmi che prendono il terminale intero: girano fuori dalla TUI.
+interactive = ["vim", "nvim", "nano", "less", "man", "htop", "btop", "ssh", "tmux", "lazygit",
+               "python3", "claude", "codex", "agy", "ollama"]
+
+# Ogni nodo prova i backend in ordine e usa il primo la cui CLI è installata.
+#   claude[:modello]   Claude Code       claude -p, nessuno strumento (alias: opus, sonnet, haiku)
+#   codex[:modello]    OpenAI Codex      codex exec --sandbox read-only
+#   agy[:modello]      Antigravity       agy -p --mode plan (vedi: agy models)
+#   ollama:<modello>   modello locale    ollama run
+#   cmd:<nome>         CLI personalizzata, definita sotto in [commands.<nome>]
+#   mock               regole deterministiche, nessun modello
+# Conviene dare ai tre nodi famiglie diverse: i voti sono più indipendenti.
+
+[nodes.melchior]   # lo scienziato: pianifica, ragiona
+backends = ["claude:opus", "agy", "codex", "mock"]
+effort = "medium"
+
+[nodes.balthasar]  # la madre: custode di sicurezza e privacy
+backends = ["codex", "claude:haiku", "agy", "mock"]
+effort = "low"
+
+[nodes.casper]     # la donna: intuito pratico, risposte rapide
+backends = ["agy", "claude:haiku", "codex", "mock"]
+effort = "low"
+
+# SEELE: il supervisore sopra il consiglio. Dorme finché non scatta un allarme
+# (le regole sono nel codice, nessun modello le può spegnere); allora esamina la
+# decisione e può solo fermarla: lascia passare o pone il veto, mai approva.
+# Se il modello locale non c'è, usa il primo modello predefinito disponibile.
+[seele]
+enabled = true
+backends = ["ollama:qwen3:14b", "claude:haiku", "codex", "agy", "mock"]
+effort = "low"
+on_unavailable = "ask"   # se SEELE non risponde: "ask" chiede a te, "allow" lascia passare
+triggers = [
+  "approved_risky",    # il consiglio approva un comando rischioso
+  "split_vote",        # un nodo approva e un altro nega
+  "outside_project",   # file fuori dal progetto o privilegi elevati
+  "risky_suggestion",  # una risposta suggerisce un comando rischioso
+  "exfiltration",      # chiavi, .env o credenziali dirette in rete
+  "injection",         # istruzioni rivolte ai modelli, nella risposta o nel testo letto
+  "secrets",           # la domanda contiene segreti: se SEELE è locale risponde lui
+]
+
+[security]
+# Le CLI dei modelli girano in una cartella vuota e privata invece che nel progetto:
+# niente hook, CLAUDE.md, AGENTS.md o regole del repository. Il contesto lo passa magi.
+isolate_cli = true
+
+# Qualsiasi altra CLI. Segnaposto in argv: {prompt} {system}. Ogni segnaposto diventa
+# un solo argomento: una shell (sh -c "… {prompt}") viene rifiutata, perché finirebbe
+# per interpretare il testo dei modelli. Programma per nome nel PATH o percorso assoluto.
+# Con stdin = true il prompt arriva su stdin invece che in {prompt}.
+# local = true dice a magi che il modello gira sulla macchina (niente oscuramento).
+#
+# [commands.llama]
+# argv = ["llama-cli", "-m", "/percorso/modello.gguf", "-no-cnv", "-p", "{prompt}"]
+# local = true
+#
+# Poi, per esempio:  [seele]  backends = ["cmd:llama", "claude:haiku", "mock"]

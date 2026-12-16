@@ -1,0 +1,339 @@
+//! Lo stato della shell e la logica degli eventi. L'app decide, l'interfaccia
+//! disegna: qui non c'è nessuna libreria grafica né di terminale. I tasti
+//! arrivano come [`Key`], ciò che va mostrato esce come righe di [`view`].
+//! Le decisioni condivise con i comandi senza TUI stanno in
+//! [`magi_council::engine`].
+//!
+//! - [`editor`]: la riga di comando (cursore, storia)
+//! - [`view`]: righe e inchiostri semantici
+//! - `input`: tasti e invio
+//! - `builtins`: cd, export, unset, :nodi, :aiuto
+//! - `deliberation`: le votazioni del consiglio
+//! - `questions`: le domande `??` e le risposte
+//! - `supervision`: SEELE (allarmi e giudizi)
+
+mod builtins;
+mod deliberation;
+pub mod editor;
+mod input;
+mod questions;
+mod supervision;
+pub mod view;
+
+pub use editor::LineEditor;
+pub use input::Key;
+
+use magi_backends::{Place, Reply};
+use magi_config::Config;
+use magi_council::engine::Responder;
+use magi_council::seele::{Alarm, Ruling, Seele};
+use magi_council::{Node, NodeId, Outcome, Verdict, Vote};
+use magi_router::Risk;
+use magi_shell::{Emit, Running, ShellEvent};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+use view::{Ink, LogEntry, Row, Seg};
+
+const MAX_LINES: usize = 5000;
+const MAX_LOG: usize = 200;
+
+/// Gli eventi che arrivano dai thread (comandi, CLI dei modelli).
+pub enum Msg {
+    Shell(ShellEvent),
+    Vote { case_id: u32, node: NodeId, result: Result<(Vote, Reply), String>, place: Place },
+    Answer { by: Responder, question: String, context: String, result: Result<Reply, String>, place: Place },
+    Ruling { target: Target, result: Result<(Ruling, Reply), String>, place: Place },
+}
+
+/// Su cosa SEELE sta dando il suo giudizio.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+    Case(u32),
+    Answer(u32),
+}
+
+/// Lo stato di SEELE mostrato nel pannello.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lamp {
+    Asleep,
+    Reviewing,
+    Answering,
+    Passed,
+    Vetoed,
+}
+
+/// SEELE dentro una deliberazione.
+#[derive(Clone, Debug)]
+pub enum Watch {
+    Quiet,
+    Reviewing(Vec<Alarm>),
+    Ruled(Vec<Alarm>, Ruling),
+}
+
+#[derive(Debug)]
+pub struct Suggestion {
+    pub by: Responder,
+    pub cmd: String,
+    /// Trattenuto finché SEELE non ha giudicato la risposta che lo contiene.
+    pub held: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NodeState {
+    Idle,
+    Thinking,
+    Voting,
+    Voted(Verdict),
+    Error,
+}
+
+#[derive(Debug)]
+pub struct Deliberation {
+    pub id: u32,
+    pub cmd: String,
+    pub risk: Risk,
+    pub votes: [Option<Vote>; 3],
+    pub outcome: Option<Outcome>,
+    pub safer: Option<String>,
+    pub seele: Watch,
+}
+
+/// SEELE e il suo stato visibile.
+pub struct Supervisor {
+    pub seele: Seele,
+    pub lamp: Lamp,
+    pub vetoes: u32,
+    next_review: u32,
+}
+
+/// Uso dei modelli nella sessione.
+#[derive(Default)]
+pub struct Usage {
+    /// Stima a prezzo di listino riportata dalle CLI (con un abbonamento non si paga a token).
+    pub spent_usd: f64,
+    pub calls_local: u32,
+    pub calls_cloud: u32,
+}
+
+impl Usage {
+    pub fn local_share(&self) -> Option<u32> {
+        let total = self.calls_local + self.calls_cloud;
+        (total > 0).then(|| self.calls_local * 100 / total)
+    }
+
+    fn account(&mut self, reply: &Reply, place: Place) {
+        match place {
+            Place::Demo => {}
+            Place::Local => self.calls_local += 1,
+            Place::Cloud => {
+                self.calls_cloud += 1;
+                self.spent_usd += reply.cost_usd;
+            }
+        }
+    }
+}
+
+/// Dove si trova la shell: cartella, variabili, git, ultimo codice d'uscita.
+pub struct Session {
+    pub cwd: PathBuf,
+    pub home: String,
+    pub env: Vec<(String, String)>,
+    pub branch: Option<String>,
+    pub last_exit: i32,
+}
+
+impl Session {
+    pub fn short_cwd(&self) -> String {
+        let p = self.cwd.display().to_string();
+        match p.strip_prefix(&self.home) {
+            Some(rest) if !self.home.is_empty() => format!("~{rest}"),
+            _ => p,
+        }
+    }
+
+    fn var(&self, key: &str) -> Option<&str> {
+        self.env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    fn set_var(&mut self, key: &str, value: String) {
+        self.env.retain(|(k, _)| k != key);
+        self.env.push((key.to_string(), value));
+    }
+}
+
+/// Ciò che si vede: la scrollback, il registro del router, il pannello.
+#[derive(Default)]
+pub struct Screen {
+    pub rows: Vec<Row>,
+    pub scroll: usize,
+    pub log: VecDeque<LogEntry>,
+    pub show_council: bool,
+}
+
+impl Screen {
+    pub fn push(&mut self, row: Row) {
+        self.rows.push(row);
+        if self.rows.len() > MAX_LINES {
+            self.rows.drain(..self.rows.len() - MAX_LINES);
+        }
+    }
+
+    pub fn say(&mut self, text: impl Into<String>, ink: Ink) {
+        for l in text.into().lines() {
+            self.push(Row::one(l, ink));
+        }
+    }
+
+    pub fn log(&mut self, segs: Vec<Seg>) {
+        self.log.push_back(LogEntry { at: SystemTime::now(), row: Row::new(segs) });
+        if self.log.len() > MAX_LOG {
+            self.log.pop_front();
+        }
+    }
+
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.scroll = 0;
+    }
+}
+
+pub struct App {
+    pub cfg: Config,
+    pub nodes: [Node; 3],
+    pub node_state: [NodeState; 3],
+    pub supervisor: Supervisor,
+    pub session: Session,
+    pub screen: Screen,
+    pub editor: LineEditor,
+    pub usage: Usage,
+    pub running: Option<Running>,
+    pub deliberation: Option<Deliberation>,
+    next_case: u32,
+    pub suggestion: Option<Suggestion>,
+    /// Un programma interattivo che vuole il terminale reale: lo esegue l'interfaccia.
+    pub pending_direct: Option<String>,
+    pub quit: bool,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+}
+
+impl App {
+    pub fn new(cfg: Config, nodes: [Node; 3], seele: Seele) -> App {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        let branch = magi_shell::git_branch(&cwd);
+        App {
+            cfg,
+            nodes,
+            node_state: [NodeState::Idle; 3],
+            supervisor: Supervisor { seele, lamp: Lamp::Asleep, vetoes: 0, next_review: 1 },
+            session: Session {
+                cwd,
+                home: std::env::var("HOME").unwrap_or_default(),
+                env: Vec::new(),
+                branch,
+                last_exit: 0,
+            },
+            screen: Screen { show_council: true, ..Screen::default() },
+            editor: LineEditor::default(),
+            usage: Usage::default(),
+            running: None,
+            deliberation: None,
+            next_case: 1,
+            suggestion: None,
+            pending_direct: None,
+            quit: false,
+            tx,
+            rx,
+        }
+    }
+
+    pub fn node(&self, id: NodeId) -> &Node {
+        &self.nodes[id.index()]
+    }
+
+    /// Il prompt: cartella, ramo git, freccia che segnala l'ultimo codice d'uscita.
+    pub fn prompt(&self) -> Vec<Seg> {
+        let mut s = vec![Seg::new(self.session.short_cwd(), Ink::Good)];
+        if let Some(b) = &self.session.branch {
+            s.push(Seg::new(format!(" {b}"), Ink::Muted));
+        }
+        let arrow = if self.session.last_exit == 0 { Ink::Accent } else { Ink::Alert };
+        s.push(Seg::new(" ❯ ", arrow).bold());
+        s
+    }
+
+    fn echo(&mut self, text: &str) {
+        let mut segs = self.prompt();
+        segs.push(Seg::new(text.replace('\n', " ↵ "), Ink::Text));
+        self.screen.push(Row::new(segs));
+    }
+
+    // ── esecuzione ────────────────────────────────────────────────────────
+
+    fn emitter(&self) -> Emit {
+        let tx = Mutex::new(self.tx.clone());
+        Arc::new(move |e| tx.lock().map(|t| t.send(Msg::Shell(e)).is_ok()).unwrap_or(false))
+    }
+
+    fn execute(&mut self, cmd: String) {
+        let prog = magi_shell::program(&cmd);
+        if self.cfg.interactive.iter().any(|p| p == &prog) {
+            self.screen.log(vec![Seg::new(format!("{prog} → terminale diretto"), Ink::Soft)]);
+            self.pending_direct = Some(cmd);
+            return;
+        }
+        let s = &self.session;
+        match magi_shell::spawn_captured(&self.cfg.shell, &cmd, &s.cwd, &s.env, self.emitter()) {
+            Ok(r) => self.running = Some(r),
+            Err(e) => {
+                self.screen.say(format!("magi: impossibile avviare {}: {e}", self.cfg.shell), Ink::Alert);
+                self.session.last_exit = 127;
+            }
+        }
+    }
+
+    /// Da chiamare quando un programma interattivo restituisce il terminale.
+    pub fn after_direct(&mut self, cmd: &str, code: i32) {
+        self.session.last_exit = code;
+        self.session.branch = magi_shell::git_branch(&self.session.cwd);
+        if code != 0 {
+            self.screen.say(format!("[{cmd}: uscita {code}]"), Ink::Muted);
+        }
+    }
+
+    fn on_shell(&mut self, event: ShellEvent) {
+        match event {
+            ShellEvent::Out { text, is_err } => {
+                self.screen.push(Row::one(text, if is_err { Ink::Alert } else { Ink::Soft }));
+            }
+            ShellEvent::Done(code) => {
+                self.session.last_exit = code;
+                if let Some(r) = self.running.take()
+                    && code != 0
+                {
+                    let prog = magi_shell::program(&r.cmd);
+                    self.screen.log(vec![Seg::new(format!("{prog} → uscita {code}"), Ink::Alert)]);
+                }
+                self.session.branch = magi_shell::git_branch(&self.session.cwd);
+            }
+        }
+    }
+
+    /// Smista i messaggi arrivati dai thread. Da chiamare a ogni giro del ciclo eventi.
+    pub fn drain(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Shell(e) => self.on_shell(e),
+                Msg::Vote { case_id, node, result, place } => self.on_vote(case_id, node, result, place),
+                Msg::Answer { by, question, context, result, place } => {
+                    self.on_answer(by, question, context, result, place)
+                }
+                Msg::Ruling { target, result, place } => self.on_ruling(target, result, place),
+            }
+        }
+    }
+}
