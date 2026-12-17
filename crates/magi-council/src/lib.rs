@@ -29,6 +29,14 @@ impl NodeId {
     pub fn index(self) -> usize {
         self as usize
     }
+    /// Il nodo che la configurazione chiama per nome.
+    pub fn named(name: magi_config::NodeName) -> NodeId {
+        match name {
+            magi_config::NodeName::Melchior => NodeId::Melchior,
+            magi_config::NodeName::Balthasar => NodeId::Balthasar,
+            magi_config::NodeName::Casper => NodeId::Casper,
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             NodeId::Melchior => "MELCHIOR-1",
@@ -50,7 +58,8 @@ impl NodeId {
             NodeId::Casper => "esecutore",
         }
     }
-    fn persona(self) -> &'static str {
+    /// Chi è il nodo, in una frase: l'inizio di ogni suo prompt di sistema.
+    pub fn persona(self) -> &'static str {
         match self {
             NodeId::Melchior => {
                 "Sei MELCHIOR-1, lo scienziato del sistema MAGI: ragioni in modo rigoroso, pianifichi, \

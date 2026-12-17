@@ -17,6 +17,8 @@ use magi_backends::Probe;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::crossterm::{execute, terminal};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Cosa mostrare all'avvio sulla configurazione.
@@ -48,19 +50,29 @@ pub fn banner(app: &mut App, s: &Startup) {
     } else {
         screen.say(format!("CLI trovate: {}", s.probe.programs.join(", ")), Ink::Muted);
     }
-    screen.say("?? domanda → chiedi al consiglio · !cmd → senza deliberazione · :aiuto", Ink::Muted);
+    screen.say(
+        "?? domanda → chiedi al consiglio · :missione richiesta → uno scrive, un altro rivede · !cmd · :aiuto",
+        Ink::Muted,
+    );
     screen.push(Row::blank());
     screen.log(vec![Seg::new("sessione avviata", Ink::Soft)]);
 }
 
-pub fn run(mut app: App) -> Result<()> {
+/// La shell nel terminale. `stop` diventa vero se magi riceve un segnale di
+/// chiusura (terminale chiuso, `kill`): si esce in ordine, fermando le CLI.
+pub fn run(mut app: App, stop: Arc<AtomicBool>) -> Result<()> {
     let mut term = ratatui::init();
-    let result = event_loop(&mut term, &mut app);
+    let result = event_loop(&mut term, &mut app, &stop);
+    // Una missione in corso viene annullata e la sua copia tolta prima di uscire.
+    let farewell = app.shutdown();
     ratatui::restore();
+    for line in farewell {
+        eprintln!("{line}");
+    }
     result
 }
 
-fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
+fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App, stop: &AtomicBool) -> Result<()> {
     // Il contatore delle animazioni è stato dell'interfaccia, non dell'app.
     let mut tick: u64 = 0;
     loop {
@@ -78,7 +90,7 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> 
         if let Some(cmd) = app.pending_direct.take() {
             hand_over(term, app, &cmd)?;
         }
-        if app.quit {
+        if app.quit || stop.load(Ordering::Relaxed) {
             return Ok(());
         }
     }

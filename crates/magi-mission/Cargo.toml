@@ -1,0 +1,18 @@
+[package]
+name = "magi-mission"
+description = "Le missioni: un nodo scrive in una copia del progetto, un altro rivede, l'utente decide"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+magi-backends.workspace = true
+magi-config.workspace = true
+magi-council.workspace = true
+magi-git.workspace = true
+magi-router.workspace = true
+magi-text.workspace = true
+
+[lints]
+workspace = true

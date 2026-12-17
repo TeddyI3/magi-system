@@ -2,7 +2,8 @@
 //! - non riceve chiavi API (le CLI restano sull'accesso con abbonamento);
 //! - gira in un proprio gruppo di processi, che viene ucciso tutto a fine tempo;
 //! - ha l'output limitato, così una CLI impazzita non esaurisce la memoria;
-//! - usa una cartella temporanea privata (0700) creata in modo esclusivo.
+//! - usa una cartella temporanea privata (0700) creata in modo esclusivo;
+//! - si può fermare in ogni momento (tasto dell'utente, uscita da magi).
 
 use anyhow::{Context, Result, anyhow, bail};
 use magi_text::ids;
@@ -11,6 +12,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Oltre questa quantità l'output viene scartato (la CLI continua a girare).
@@ -27,32 +29,68 @@ pub const API_KEY_VARS: [&str; 7] = [
     "GOOGLE_GENAI_API_KEY",
 ];
 
+#[derive(Debug)]
 pub struct Output {
     pub stdout: String,
     pub stderr: String,
     pub ok: bool,
 }
 
-pub fn run(argv: &[String], stdin: Option<&str>, cwd: &Path, timeout: Duration) -> Result<Output> {
-    let (prog, args) = argv.split_first().ok_or_else(|| anyhow!("comando vuoto"))?;
+/// Una CLI da avviare: programma e argomenti, testo per stdin, cartella, tempo
+/// massimo, variabili in più e un segnale per fermarla prima.
+pub struct Job<'a> {
+    pub argv: &'a [String],
+    pub stdin: Option<&'a str>,
+    pub cwd: &'a Path,
+    pub timeout: Duration,
+    /// Variabili d'ambiente in più (per esempio una cartella temporanea privata).
+    pub env: Vec<(&'static str, String)>,
+    /// Se diventa vero, la CLI viene fermata con tutto il suo gruppo di processi.
+    pub cancel: Option<&'a AtomicBool>,
+}
+
+impl<'a> Job<'a> {
+    pub fn new(argv: &'a [String], cwd: &'a Path, timeout: Duration) -> Job<'a> {
+        Job { argv, stdin: None, cwd, timeout, env: Vec::new(), cancel: None }
+    }
+
+    pub fn stdin(mut self, text: &'a str) -> Job<'a> {
+        self.stdin = Some(text);
+        self
+    }
+
+    pub fn env(mut self, key: &'static str, value: impl Into<String>) -> Job<'a> {
+        self.env.push((key, value.into()));
+        self
+    }
+
+    pub fn cancel(mut self, flag: Option<&'a AtomicBool>) -> Job<'a> {
+        self.cancel = flag;
+        self
+    }
+}
+
+pub fn run(job: &Job) -> Result<Output> {
+    let (prog, args) = job.argv.split_first().ok_or_else(|| anyhow!("comando vuoto"))?;
     let mut cmd = Command::new(prog);
     for var in API_KEY_VARS {
         cmd.env_remove(var);
     }
     cmd.args(args)
-        .current_dir(cwd)
+        .current_dir(job.cwd)
         // Le CLI non devono credersi annidate nella sessione che ha lanciato magi.
         .env_remove("CLAUDECODE")
         .env_remove("CLAUDE_CODE_ENTRYPOINT")
         .env("NO_COLOR", "1")
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .envs(job.env.iter().map(|(k, v)| (*k, v.as_str())))
+        .stdin(if job.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
     let mut child = cmd.spawn().with_context(|| format!("avvio di {prog}"))?;
     let group = child.id();
 
-    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+    if let (Some(text), Some(mut pipe)) = (job.stdin, child.stdin.take()) {
         let text = text.to_string();
         std::thread::spawn(move || {
             let _ = pipe.write_all(text.as_bytes());
@@ -66,11 +104,15 @@ pub fn run(argv: &[String], stdin: Option<&str>, cwd: &Path, timeout: Duration) 
         if let Some(st) = child.try_wait()? {
             break st;
         }
-        if start.elapsed() > timeout {
+        let cancelled = job.cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+        if cancelled || start.elapsed() > job.timeout {
             kill_group(group);
             let _ = child.kill();
             let _ = child.wait();
-            bail!("{prog}: nessuna risposta in {} s", timeout.as_secs());
+            if cancelled {
+                bail!("{prog}: interrotto");
+            }
+            bail!("{prog}: nessuna risposta in {} s", job.timeout.as_secs());
         }
         std::thread::sleep(Duration::from_millis(50));
     };
@@ -153,7 +195,7 @@ mod tests {
             std::env::set_var("GEMINI_API_KEY", "prova");
         }
         let script = "echo ${ANTHROPIC_API_KEY:-nessuna}${OPENAI_API_KEY}${GEMINI_API_KEY}";
-        let out = run(&sh(script), None, Path::new("/"), Duration::from_secs(5)).unwrap();
+        let out = run(&Job::new(&sh(script), Path::new("/"), Duration::from_secs(5))).unwrap();
         assert_eq!(out.stdout.trim(), "nessuna");
     }
 
@@ -164,16 +206,43 @@ mod tests {
         // Un nipote che sopravvivrebbe al solo kill del figlio.
         let script = format!("(sleep 2; touch {}) & sleep 30", marker.display());
         let start = Instant::now();
-        assert!(run(&sh(&script), None, dir.path(), Duration::from_millis(300)).is_err());
+        assert!(run(&Job::new(&sh(&script), dir.path(), Duration::from_millis(300))).is_err());
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(2500));
         assert!(!marker.exists(), "il processo nipote è sopravvissuto");
     }
 
     #[test]
+    fn cancel_stops_the_whole_group() {
+        let dir = PrivateDir::new().unwrap();
+        let marker = dir.file("vivo");
+        let argv = sh(&format!("(sleep 2; touch {}) & sleep 30", marker.display()));
+        let flag = AtomicBool::new(false);
+        let start = Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                flag.store(true, Ordering::Relaxed);
+            });
+            let err = run(&Job::new(&argv, dir.path(), Duration::from_secs(30)).cancel(Some(&flag))).unwrap_err();
+            assert!(err.to_string().contains("interrotto"));
+        });
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(!marker.exists(), "il processo nipote è sopravvissuto");
+    }
+
+    #[test]
+    fn extra_variables_reach_the_cli() {
+        let argv = sh("echo $TMPDIR");
+        let out = run(&Job::new(&argv, Path::new("/"), Duration::from_secs(5)).env("TMPDIR", "/privata")).unwrap();
+        assert_eq!(out.stdout.trim(), "/privata");
+    }
+
+    #[test]
     fn output_is_capped() {
-        let out =
-            run(&sh("head -c 20000000 /dev/zero | tr '\\0' a"), None, Path::new("/"), Duration::from_secs(20)).unwrap();
+        let argv = sh("head -c 20000000 /dev/zero | tr '\\0' a");
+        let out = run(&Job::new(&argv, Path::new("/"), Duration::from_secs(20))).unwrap();
         assert_eq!(out.stdout.len() as u64, MAX_OUTPUT);
         assert!(out.ok);
     }

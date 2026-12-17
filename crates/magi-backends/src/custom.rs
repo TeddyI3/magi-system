@@ -2,7 +2,7 @@
 //! `{system}` diventano argomenti singoli (mai testo per una shell: le specifiche
 //! che lo permetterebbero vengono rifiutate da [`CommandSpec::problem`]).
 
-use super::process::run;
+use super::process::{Job, run};
 use super::{Call, CommandSpec, Reply, fail, merged, plain_reply};
 use anyhow::{Result, bail};
 use std::path::Path;
@@ -19,7 +19,12 @@ pub(super) fn complete(spec: &CommandSpec, call: &Call, cwd: &Path) -> Result<Re
         bail!("comando rifiutato: {problem}");
     }
     let prompt = merged(call);
-    let o = run(&argv(spec, call, &prompt), spec.stdin.then_some(prompt.as_str()), cwd, call.timeout)?;
+    let argv = argv(spec, call, &prompt);
+    let mut job = Job::new(&argv, cwd, call.timeout).cancel(call.cancel);
+    if spec.stdin {
+        job = job.stdin(&prompt);
+    }
+    let o = run(&job)?;
     if !o.ok {
         return Err(fail(&spec.argv[0], &o));
     }
@@ -42,6 +47,8 @@ mod tests {
             schema: None,
             workdir: Workdir::Isolated,
             timeout: Duration::from_secs(5),
+            tools: crate::Tools::None,
+            cancel: None,
         };
         let reply = complete(&spec, &call, Path::new("/")).unwrap();
         assert_eq!(reply.text, "S\n\nU; rm -rf ~", "il testo resta un solo argomento, mai interpretato");

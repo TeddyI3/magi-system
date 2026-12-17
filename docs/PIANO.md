@@ -73,14 +73,16 @@ l'esecuzione resta alla shell reale.
 - [ ] Streaming delle risposte nella scrollback (`claude --output-format stream-json`, `agy --output-format stream-json`, `codex exec --json`)
 - [ ] Sessioni persistenti invece di un processo per richiesta: `agy acp` parla Agent Client Protocol; valutare lo stesso per le altre CLI (meno avvio, contesto conservato fra domande)
 - [ ] Agenti con strumenti: `read_file`, `grep`, `run_in_sandbox`, `apply_patch`, delegati alle CLI nelle loro sandbox (codex, agy e claude hanno già i loro strumenti)
-- [ ] **Missioni** (schermata F3 dei mockup): piano di MELCHIOR, letture parallele di CASPER, revisione di BALTHASAR, tabella passi/token/costi
+- [x] **Missioni, prima versione** (`:missione`, F3, `magi --missione`): MELCHIOR scrive in una copia git del progetto, BALTHASAR rivede in sola lettura, fino a due giri di correzione, SEELE sul diff, decide l'utente (applica senza commit, diff, tieni, scarta). Fatto il 17 dicembre 2026, provato con le CLI vere
+- [ ] Missioni, il resto della schermata F3 dei mockup: piano di MELCHIOR prima di scrivere, letture parallele di CASPER, tabella passi/token/costi, più missioni insieme
 - [ ] Contesto di progetto: indice del repository e memoria vettoriale locale (embedding via Ollama)
 - [ ] Client MCP per collegare strumenti esterni (GitHub, database, browser)
-- [ ] Missioni che *scrivono*: solo nella sandbox delle CLI (`codex --sandbox workspace-write`, `agy --sandbox`, `claude --permission-mode acceptEdits` in un worktree), mai direttamente sul progetto
+- [x] Missioni che *scrivono*: solo in un worktree fuori dal progetto, con `claude -p --restricted` (verificato: niente letture né scritture fuori) o `codex --sandbox workspace-write` senza `/tmp`; agy escluso perché in accept-edits scrive anche fuori
+- [ ] Scrittore che prova il proprio codice anche con claude: Bash solo dentro una sandbox (bubblewrap, già installato) senza rete, confinata alla copia
 
 ## Fase 3 — Un consiglio vero (2–3 settimane)
 
-- [ ] Revisione incrociata dei diff: il revisore deve avere una famiglia di modelli diversa dall'autore
+- [x] Revisione incrociata dei diff: il revisore è di serie di un'altra famiglia (claude scrive, codex rivede); se la configurazione li rende uguali, magi lo dice
 - [ ] Regole di routing in `magi.toml` (la tabella della schermata «Nodi» diventa configurazione)
 - [ ] Prova a secco nella sandbox (bubblewrap o podman) prima dell'esecuzione reale dei comandi distruttivi
 - [ ] Analisi del rischio con un parser completo (tree-sitter-bash) al posto del lexer interno: alias, funzioni, heredoc
@@ -132,8 +134,9 @@ l'esecuzione resta alla shell reale.
 
 ## Prossimi tre passi concreti
 
-1. Installare Ollama (`ollama-rocm`) e scaricare `qwen3:14b`: SEELE diventa locale da solo
+1. Usare le missioni su lavori veri e misurare: bug trovati dal revisore, giri di correzione,
+   tempo e quota, contro la stessa richiesta fatta a claude da solo.
+2. Installare Ollama (`ollama-rocm`) e scaricare `qwen3:14b`: SEELE diventa locale da solo
    (è il primo nel suo ordine dei backend), vede i dati senza oscuramento e risponde lui
    alle domande che contengono segreti. Un solo modello: sta nei 16 GB.
-2. Usare magi per qualche giorno e regolare in `magi.toml` quale CLI fa da quale nodo.
 3. Prendere la decisione A/B della Fase 1 e partire dal PTY.

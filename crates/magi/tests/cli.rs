@@ -2,13 +2,19 @@
 //! CLI finte fatte con programmi di sistema.
 
 use magi_backends::process::PrivateDir;
+use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 /// `magi` con una casa vuota: nessuna configurazione dell'utente.
 fn magi(home: &Path, cwd: &Path, config: Option<&Path>, args: &[&str]) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_magi"));
-    c.args(args).current_dir(cwd).env("HOME", home).env_remove("XDG_CONFIG_HOME").env_remove("MAGI_CONFIG");
+    c.args(args)
+        .current_dir(cwd)
+        .env("HOME", home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("MAGI_CONFIG");
     if let Some(p) = config {
         c.env("MAGI_CONFIG", p);
     }
@@ -100,4 +106,60 @@ fn typos_in_the_config_are_reported() {
     let out = magi(home.path(), home.path(), Some(&home.file("magi.toml")), &["--nodes"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("non valido"), "{err}");
+}
+
+/// `magi` con una risposta su stdin.
+fn magi_answering(home: &Path, cwd: &Path, config: &Path, args: &[&str], answer: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_magi"))
+        .args(args)
+        .current_dir(cwd)
+        .env("HOME", home)
+        .env("MAGI_CONFIG", config)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("avvio di magi");
+    child.stdin.take().unwrap().write_all(answer.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn git_repo() -> PrivateDir {
+    let dir = PrivateDir::new().unwrap();
+    for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-qm", "inizio"]] {
+        if args[0] == "add" {
+            std::fs::write(dir.file("README.md"), "progetto\n").unwrap();
+        }
+        let ok = Command::new("git")
+            .args(["-c", "user.name=prova", "-c", "user.email=prova@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+    dir
+}
+
+#[test]
+fn a_mission_applies_only_when_asked() {
+    let home = PrivateDir::new().unwrap();
+    let repo = git_repo();
+    std::fs::write(home.file("magi.toml"), ALL_MOCK).unwrap();
+    let args = ["--missione", "scrivi una nota"];
+
+    let kept = magi_answering(home.path(), repo.path(), &home.file("magi.toml"), &args, "");
+    assert!(kept.status.success(), "{}", String::from_utf8_lossy(&kept.stderr));
+    assert!(stdout(&kept).contains("la copia resta in"), "senza risposta la copia resta:\n{}", stdout(&kept));
+    assert!(!repo.file("MISSIONE-DEMO.md").exists(), "niente nel progetto senza il sì");
+
+    let applied = magi_answering(home.path(), repo.path(), &home.file("magi.toml"), &args, "a\n");
+    assert!(stdout(&applied).contains("applicata"), "{}", stdout(&applied));
+    assert!(std::fs::read_to_string(repo.file("MISSIONE-DEMO.md")).unwrap().contains("scrivi una nota"));
+    let progress = String::from_utf8_lossy(&applied.stderr);
+    assert!(progress.contains("CHIEDE MODIFICHE") && progress.contains("APPROVA"), "{progress}");
 }

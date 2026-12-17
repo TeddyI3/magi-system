@@ -50,8 +50,23 @@ triggers = [
   "risky_suggestion",  # una risposta suggerisce un comando rischioso
   "exfiltration",      # chiavi, .env o credenziali dirette in rete
   "injection",         # istruzioni rivolte ai modelli, nella risposta o nel testo letto
-  "secrets",           # la domanda contiene segreti: se SEELE è locale risponde lui
+  "secrets",           # segreti in una domanda (se SEELE è locale risponde lui) o nel codice di una missione
+  "auto_run",          # una missione tocca file che si eseguono da soli: CI, hook, script di build
 ]
+
+# Missioni (:missione nella shell, magi --missione): un nodo scrive in una copia separata del
+# progetto (git worktree, all'ultimo commit), un nodo di un'altra famiglia rivede il diff, SEELE
+# controlla se scatta un allarme, e niente entra nel progetto senza il tuo sì (mai come commit).
+# Lo scrittore deve usare claude o codex: claude gira in modalità ristretta (niente Bash né rete,
+# file solo nella copia), codex nella sua sandbox (scrive solo nella copia, senza rete, ma i suoi
+# comandi possono leggere file fuori). agy non può scrivere: scrive anche fuori dalla cartella.
+[mission]
+writer = "melchior"     # chi scrive (melchior | balthasar | casper)
+reviewer = "balthasar"  # chi rivede: meglio una famiglia diversa dallo scrittore
+rounds = 2              # giri scrittura → revisione al massimo (1 = nessuna correzione)
+effort = "medium"       # sforzo di ragionamento per scrivere e rivedere
+timeout_secs = 900      # attesa massima per ogni scrittura e ogni revisione
+# dir = "/percorso/assoluto"   # dove nascono le copie (predefinito: ~/.local/state/magi/missioni)
 
 [security]
 # Le CLI dei modelli girano in una cartella vuota e privata invece che nel progetto:

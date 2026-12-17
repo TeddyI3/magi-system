@@ -1,6 +1,6 @@
 //! I comandi dell'utente: in cattura (output nella scrollback della TUI) o in
-//! modalità diretta, col terminale reale, per i programmi interattivi. Più le
-//! informazioni git mostrate nel prompt e passate al consiglio.
+//! modalità diretta, col terminale reale, per i programmi interattivi.
+//! (Le informazioni git del prompt stanno in `magi-git`.)
 //!
 //! Non conosce la TUI: gli eventi escono da una funzione `emit` fornita da chi chiama.
 
@@ -105,45 +105,44 @@ pub fn run_direct(shell: &str, cmd: &str, cwd: &Path, env: &[(String, String)]) 
         .unwrap_or(127)
 }
 
-/// Il programma principale di una riga (dopo sudo, env e assegnazioni), per
-/// decidere se ha bisogno del terminale reale.
-pub fn program(cmd: &str) -> String {
+/// Le parole del primo comando di una riga e la posizione del programma (dopo
+/// sudo, env e assegnazioni).
+fn first_command(cmd: &str) -> (Vec<String>, Option<usize>) {
     let parsed = lexer::parse(cmd);
-    let words = parsed.commands.first().map(|c| c.words.as_slice()).unwrap_or_default();
-    let first = words
-        .iter()
-        .find(|w| !matches!(w.as_str(), "sudo" | "doas" | "env" | "exec" | "command" | "nohup") && !w.contains('='))
-        .map(String::as_str)
-        .unwrap_or("");
-    first.rsplit('/').next().unwrap_or(first).to_string()
+    let words = parsed.commands.into_iter().next().map(|c| c.words).unwrap_or_default();
+    let at = words.iter().position(|w| {
+        !matches!(w.as_str(), "sudo" | "doas" | "env" | "exec" | "command" | "nohup") && !w.contains('=')
+    });
+    (words, at)
 }
 
-/// `git` senza effetti collaterali: niente fsmonitor (in un repository ostile
-/// può eseguire un programma), niente lock, niente richieste di credenziali.
-fn git(cwd: &Path) -> Command {
-    let mut c = Command::new("git");
-    c.args(["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    c
+fn base_name(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
 }
 
-pub fn git_branch(cwd: &Path) -> Option<String> {
-    let out = git(cwd).args(["rev-parse", "--abbrev-ref", "HEAD"]).output().ok()?;
-    out.status.success().then(|| text::one_line(&String::from_utf8_lossy(&out.stdout), 80))
+/// Il programma principale di una riga, per il registro e per decidere se ha
+/// bisogno del terminale reale.
+pub fn program(cmd: &str) -> String {
+    let (words, at) = first_command(cmd);
+    at.map(|i| base_name(&words[i]).to_string()).unwrap_or_default()
 }
 
-pub fn git_status(cwd: &Path) -> String {
-    git(cwd)
-        .args(["status", "-sb", "--ahead-behind"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| text::clean(&String::from_utf8_lossy(&o.stdout)).lines().take(25).collect::<Vec<_>>().join("\n"))
-        .unwrap_or_default()
+/// Il comando vuole il terminale reale? I programmi di `interactive` sì, ma un
+/// interprete (python, node, una shell) solo se parte senza uno script, un modulo
+/// o del codice da eseguire: `python3 -m unittest` stampa e basta, e il suo output
+/// deve restare nella scrollback.
+pub fn needs_terminal(cmd: &str, interactive: &[String]) -> bool {
+    const INTERPRETERS: [&str; 10] =
+        ["python", "python3", "node", "ipython", "bash", "zsh", "fish", "sh", "dash", "irb"];
+    const RUN_CODE: [&str; 6] = ["-c", "-m", "-e", "--eval", "--command", "-p"];
+    let (words, at) = first_command(cmd);
+    let Some(at) = at else { return false };
+    let prog = base_name(&words[at]);
+    if !interactive.iter().any(|p| p == prog) {
+        return false;
+    }
+    !INTERPRETERS.contains(&prog)
+        || words[at + 1..].iter().all(|a| a.starts_with('-') && !RUN_CODE.contains(&a.as_str()))
 }
 
 #[cfg(test)]
@@ -158,6 +157,17 @@ mod tests {
         assert_eq!(program("EDITOR=x nvim"), "nvim");
         assert_eq!(program("ls -la"), "ls");
         assert_eq!(program("\"htop\""), "htop");
+    }
+
+    #[test]
+    fn interpreters_want_the_terminal_only_as_a_repl() {
+        let list: Vec<String> = ["vim", "python3", "node", "bash", "htop"].map(String::from).to_vec();
+        let t = |cmd: &str| needs_terminal(cmd, &list);
+        assert!(t("vim notes.md") && t("sudo htop"));
+        assert!(t("python3") && t("python3 -i") && t("bash --norc"), "le REPL sì");
+        assert!(!t("python3 -m unittest 2>&1 | tail -3"), "un modulo stampa e basta");
+        assert!(!t("python3 script.py") && !t("node -e 'console.log(1)'") && !t("bash deploy.sh"));
+        assert!(!t("ls -la") && !t("cat x | python3"), "conta il primo comando");
     }
 
     #[test]

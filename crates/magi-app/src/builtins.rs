@@ -1,5 +1,6 @@
 //! I comandi interni: valgono solo come comando singolo. In una riga composta
 //! (`cd x && make`) la riga intera va alla shell, come farebbe `sh -c`.
+//! (`:missione` non passa di qui: il router la riconosce prima, a testo intero.)
 
 use super::App;
 use super::view::{Ink, Row, Seg};
@@ -20,7 +21,7 @@ impl App {
         };
         let words: Vec<&str> = cmd.words.iter().map(String::as_str).collect();
         match words.as_slice() {
-            ["exit" | "quit" | "logout", ..] => self.quit = true,
+            ["exit" | "quit" | "logout", ..] => self.request_quit(),
             ["clear"] => self.screen.clear(),
             ["cd"] => self.cd("~"),
             ["cd", target] => self.cd(target),
@@ -51,7 +52,7 @@ impl App {
             Ok(p) if p.is_dir() => {
                 let old = self.session.cwd.display().to_string();
                 self.session.set_var("OLDPWD", old);
-                self.session.branch = magi_shell::git_branch(&p);
+                self.session.branch = magi_git::branch(&p);
                 self.session.cwd = p;
                 self.session.last_exit = 0;
             }
@@ -87,6 +88,8 @@ impl App {
         let help = [
             ("comando", "eseguito come in una shell normale (via /bin/sh -c)"),
             ("?? testo", "domanda al consiglio: il router sceglie il nodo (anche Ctrl+Spazio)"),
+            (":missione testo", "un nodo scrive in una copia del progetto, un altro rivede, decidi tu"),
+            ("F3", "apre la missione: seguirla, applicarla, guardare il diff, scartarla"),
             ("!comando", "esegue senza deliberazione"),
             ("Tab", "inserisce il comando suggerito dall'ultima risposta"),
             (":nodi", "mostra modelli e backend collegati"),

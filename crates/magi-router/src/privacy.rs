@@ -111,14 +111,26 @@ fn redact_url_credentials(line: &str, count: &mut usize) -> String {
 }
 
 /// Ogni "parola" fatta di caratteri da token viene confrontata con i prefissi noti e con i JWT.
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '+')
+}
+
+/// Un token con un prefisso noto, o un JWT.
+fn is_secret_word(word: &str) -> bool {
+    (TOKEN_PREFIXES.iter().any(|p| word.starts_with(p)) && word.len() > 12)
+        || (word.starts_with("eyJ") && word.matches('.').count() == 2 && word.len() > 30)
+}
+
 fn redact_tokens(line: &str, count: &mut usize) -> String {
-    let is_token_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '+');
+    redact_words(line, count, is_secret_word)
+}
+
+/// Sostituisce ogni "parola" fatta di caratteri da token che `secret` riconosce.
+fn redact_words(line: &str, count: &mut usize, secret: impl Fn(&str) -> bool) -> String {
     let mut out = String::with_capacity(line.len());
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut String, count: &mut usize| {
-        let secret = (TOKEN_PREFIXES.iter().any(|p| word.starts_with(p)) && word.len() > 12)
-            || (word.starts_with("eyJ") && word.matches('.').count() == 2 && word.len() > 30);
-        if secret {
+        if secret(word) {
             *count += 1;
             out.push_str(MASK);
         } else {
@@ -136,6 +148,41 @@ fn redact_tokens(line: &str, count: &mut usize) -> String {
     }
     flush(&mut word, &mut out, &mut *count);
     out
+}
+
+/// Oscura i segreti evidenti in un codice sorgente: chiavi private, credenziali
+/// negli indirizzi, token con prefissi noti (con almeno una cifra, come ogni
+/// token vero: `hf_hub_download` è un nome, non un token) o JWT. Non tocca gli
+/// assegnamenti `PASSWORD = …`: nel codice di solito leggono una variabile, e
+/// oscurarli renderebbe il codice incomprensibile a chi lo rivede.
+pub fn redact_code(text: &str) -> (String, usize) {
+    let mut count = 0;
+    let mut out: Vec<String> = Vec::new();
+    let mut in_pem = false;
+    for line in text.lines() {
+        if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") {
+            in_pem = true;
+            count += 1;
+            out.push(format!("{MASK} (chiave privata)"));
+            continue;
+        }
+        if in_pem {
+            in_pem = !line.contains("-----END");
+            continue;
+        }
+        let line = redact_url_credentials(line, &mut count);
+        out.push(redact_words(&line, &mut count, |w| is_secret_word(w) && w.chars().any(|c| c.is_ascii_digit())));
+    }
+    let mut joined = out.join("\n");
+    if text.ends_with('\n') {
+        joined.push('\n');
+    }
+    (joined, count)
+}
+
+/// Quanti segreti evidenti contiene un codice sorgente (vedi [`redact_code`]).
+pub fn secrets_in_code(text: &str) -> usize {
+    redact_code(text).1
 }
 
 const NET_TOOLS: [&str; 13] =
@@ -238,6 +285,18 @@ mod tests {
         for t in ["M  src/token_parser.rs", "pip install scikit-learn sk-video", "https://github.com/ted/magi", "ok"] {
             assert_eq!(redact(t), (t.to_string(), 0), "{t}");
         }
+    }
+
+    #[test]
+    fn secrets_in_code_ignore_ordinary_names() {
+        assert_eq!(secrets_in_code("API_KEY = os.environ[\"API_KEY\"]\npassword = form['password']"), 0);
+        assert_eq!(secrets_in_code("from huggingface_hub import hf_hub_download\nnpm_config_cache = x"), 0);
+        assert_eq!(secrets_in_code("token = \"ghp_0123456789abcdefABCDEF\""), 1);
+        assert_eq!(secrets_in_code("url = \"https://ted:s3cret@db.example/x\""), 1);
+        assert_eq!(secrets_in_code("-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----"), 1);
+        let (code, n) = redact_code("key = os.environ['API_KEY']\nt = 'sk-ant-api03-abc123def456'\n");
+        assert_eq!(n, 1);
+        assert_eq!(code, "key = os.environ['API_KEY']\nt = '[OSCURATO]'\n", "il codice resta leggibile");
     }
 
     #[test]

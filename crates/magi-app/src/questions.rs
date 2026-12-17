@@ -16,6 +16,12 @@ impl App {
         if question.is_empty() {
             return;
         }
+        if magi_router::looks_like_work(&question) {
+            self.screen.say(
+                "  suggerimento: per far scrivere il codice e farlo rivedere da un altro nodo usa :missione <richiesta>",
+                Ink::Muted,
+            );
+        }
         let context = self.context();
         let budget = Budget { spent_usd: self.usage.spent_usd, limit_usd: self.cfg.budget_usd };
         let plan = engine::plan_question(

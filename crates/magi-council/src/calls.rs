@@ -4,7 +4,7 @@
 
 use super::{Case, Node, Verdict, Vote, mock};
 use anyhow::{Result, anyhow};
-use magi_backends::{Call, Place, Reply};
+use magi_backends::{Call, Place, Reply, Tools};
 use magi_router as router;
 use magi_text as text;
 use magi_text::fence::{self as prompt, Fence};
@@ -63,6 +63,8 @@ pub fn deliberate(node: &Node, case: &Case) -> Result<(Vote, Reply)> {
         schema: Some(&schema),
         workdir: node.workdir(Path::new(case.cwd)),
         timeout: node.timeout,
+        tools: Tools::None,
+        cancel: None,
     })?;
     let vote = parse_vote(&reply.text)?;
     Ok((vote, reply))
@@ -106,6 +108,8 @@ pub fn ask(node: &Node, question: &str, context: &str, cwd: &Path) -> Result<Rep
         schema: None,
         workdir: node.workdir(cwd),
         timeout: node.timeout,
+        tools: Tools::None,
+        cancel: None,
     })
 }
 

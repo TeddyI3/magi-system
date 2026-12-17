@@ -2,18 +2,22 @@
 
 ## Il workspace
 
-MAGI è un workspace Cargo di nove crate. Ognuno ha un solo compito e può dipendere solo da
+MAGI è un workspace Cargo di undici crate. Ognuno ha un solo compito e può dipendere solo da
 crate di strati più bassi:
 
 ```
-6  magi            binario: argomenti, assemblaggio, --nodes / --ask / --vote
-5  magi-tui        Ratatui e Crossterm: tasti, tema, disegno, ciclo eventi
-4  magi-app        stato della shell ed eventi, senza nessuna libreria grafica
+7  magi            binario: argomenti, segnali, assemblaggio, --nodes / --ask / --vote / --missione
+6  magi-tui        Ratatui e Crossterm: tasti, tema, disegno, ciclo eventi
+5  magi-app        stato della shell ed eventi, senza nessuna libreria grafica
+4  magi-mission    missioni: copia di lavoro, scrittura, revisione, correzione, SEELE, decisione
 3  magi-council    consiglio, SEELE, engine (le decisioni condivise)
 2  magi-config     schema di magi.toml, caricamento, avvisi
-1  magi-backends   CLI dei modelli come processi isolati   ·  magi-shell    comandi dell'utente, git
-0  magi-text       pulizia, recinti, identificatori        ·  magi-router   lexer, rischio, privacy
+1  magi-backends   CLI dei modelli come processi   ·  magi-shell  comandi dell'utente  ·  magi-git  git e copie di lavoro
+0  magi-text       pulizia, recinti, identificatori  ·  magi-router  lexer, rischio, privacy, file che si eseguono da soli
 ```
+
+`magi-mission` sta sopra il consiglio perché usa i suoi nodi e SEELE, e sotto l'app perché la TUI e
+`magi --missione` devono fare la stessa missione nello stesso modo.
 
 Le regole, e chi le fa rispettare:
 
@@ -31,13 +35,15 @@ Le regole, e chi le fa rispettare:
 |---|---|---|
 | `magi-text` | `clean` (escape e controlli tolti), `fence` (recinti per i dati non fidati), `ids` | — |
 | `magi-router` | `lexer` (sintassi della shell), `risk` (distruttivo / irreversibile), `privacy` (oscuramento, esfiltrazione, iniezione), `classify`, `complexity` | — |
-| `magi-backends` | `process` (ambiente senza chiavi, gruppo di processi, tempo massimo, output limitato, cartella privata), un file per CLI (`claude`, `codex`, `agy`, `ollama`, `custom`) con `argv()` e `parse()` puri, `spec` e `probe` | `magi-text` |
-| `magi-shell` | comandi dell'utente (cattura o terminale reale), interruzione, git senza effetti collaterali | `magi-router`, `magi-text` |
+| `magi-backends` | `process` (`Job`: ambiente senza chiavi, variabili in più, gruppo di processi, tempo massimo, interruzione, output limitato, cartella privata), un file per CLI (`claude`, `codex`, `agy`, `ollama`, `custom`) con `argv()` e `parse()` puri, `Tools` (nessuno, lettura, scrittura nella cartella), `spec` e `probe` | `magi-text` |
+| `magi-git` | git senza hook, fsmonitor né diff esterni: `branch`, `status`, `toplevel`, `is_dirty`; `worktree` (copia all'ultimo commit, file cambiati, istantanea con patch esatta, applicazione tutto-o-niente, rimozione) | `magi-text` |
+| `magi-shell` | comandi dell'utente (cattura o terminale reale), interruzione | `magi-router`, `magi-text` |
 | `magi-config` | `Config` e sezioni, `load()` (mai dalla cartella corrente), `parse()`, avvisi | `magi-backends`, `magi-text` |
-| `magi-council` | nodi, voti e quorum; `calls` (prompt recintati), `mock`; `seele` (allarmi, giudizio a senso unico); `engine` (assemblaggio, domande, conclusione delle votazioni) | `magi-backends`, `magi-config`, `magi-router`, `magi-text` |
-| `magi-app` | `App` e i suoi moduli: `editor`, `input` (con `Key`), `builtins`, `deliberation`, `questions`, `supervision`; `view` (righe con inchiostri semantici) | `magi-backends`, `magi-config`, `magi-council`, `magi-router`, `magi-shell`, `magi-text` |
-| `magi-tui` | `keys` (Crossterm → `Key`), `theme` (inchiostri → colori), `ui` (`terminal`, `panel`, `modal`, `widgets`), ciclo eventi | `magi-app`, `magi-backends`, `magi-council`, `magi-shell` |
-| `magi` | `main` (argomenti, assemblaggio), `cli` (`--nodes`, `--ask`, `--vote`) | tutti |
+| `magi-council` | nodi, voti e quorum; `calls` (prompt recintati), `mock`; `seele` (allarmi su voti, risposte e lavoro delle missioni; giudizio a senso unico); `engine` (assemblaggio, domande, conclusione delle votazioni) | `magi-backends`, `magi-config`, `magi-router`, `magi-text` |
+| `magi-mission` | `Crew` (scrittore e revisore da `[mission]`), `prepare`, `run` (giri di scrittura e revisione, avanzamento dei file, allarmi e SEELE, `Event` per chi mostra), `Report`; `review` (giudizio JSON), `diff` (righe aggiunte per file, estratti, statistiche), `prompts`, `mock` | `magi-backends`, `magi-config`, `magi-council`, `magi-git`, `magi-router`, `magi-text` |
+| `magi-app` | `App` e i suoi moduli: `editor`, `input` (con `Key`), `builtins`, `deliberation`, `questions`, `supervision`, `mission`; `view` (righe con inchiostri semantici) | `magi-backends`, `magi-config`, `magi-council`, `magi-git`, `magi-mission`, `magi-router`, `magi-shell`, `magi-text` |
+| `magi-tui` | `keys` (Crossterm → `Key`), `theme` (inchiostri → colori), `ui` (`terminal`, `panel`, `modal`, `mission`, `widgets`), ciclo eventi, uscita in ordine su segnale | `magi-app`, `magi-backends`, `magi-council`, `magi-mission`, `magi-shell` |
+| `magi` | `main` (argomenti, segnali, assemblaggio), `cli` (`--nodes`, `--ask`, `--vote`, `--missione`) | tutti |
 
 **Perché l'app non conosce la grafica.** L'app riceve `Key` (non eventi di Crossterm) e descrive
 ciò che va mostrato con `view::Row`: segmenti di testo con un *inchiostro* che dice il ruolo
@@ -45,7 +51,7 @@ ciò che va mostrato con `view::Row`: segmenti di testo con un *inchiostro* che 
 l'app si prova con tasti simulati e senza terminale (`magi-app/tests/flows.rs`), e un'altra
 interfaccia (web, GUI) potrebbe usarla senza toccarla.
 
-## I tre flussi
+## I flussi
 
 **Un comando.** `magi_app` `input::submit` → `magi_router::classify` → comando interno
 (`builtins`, solo se la riga è un comando singolo) oppure, senza rischio,
@@ -61,8 +67,18 @@ suggerimento resta trattenuto finché `seele::review` non giudica.
 proposta più sicura, allarmi) → se serve, `seele::review` in un thread → `seele::settle` (un guasto
 diventa veto) → `engine::runs_automatically` decide se parte; altrimenti decide l'utente.
 
-Le stesse funzioni di `engine` servono `magi --ask` e `magi --vote`: le due interfacce non
-possono decidere in modo diverso.
+**Una missione.** `:missione …` → `magi_router::classify` (testo intero, niente lexer) →
+`mission::start_mission` → thread con `magi_mission::prepare` (copia all'ultimo commit in
+`~/.local/state/magi/missioni`) e `magi_mission::run`: per ogni giro lo scrittore lavora nella copia
+con `Tools::Edit` mentre un secondo thread manda i file cambiati (`Event::Files`); poi
+`Worktree::snapshot` e il revisore con `Tools::Read`; se chiede modifiche, un altro giro. Alla fine
+`seele::work_alarms` sul diff → se scatta un allarme, `seele::review` con `Subject::Mission`. Gli
+`Event` aggiornano pannello e finestra; il `Report` aspetta l'utente: `Worktree::apply` (controllo,
+poi solo file, nessun commit), `keep` o `remove`. Annullare (`x x`, o uscire) ferma la CLI con il suo
+gruppo di processi e toglie la copia.
+
+Le stesse funzioni di `engine` servono `magi --ask` e `magi --vote`, e `magi_mission::run` serve
+`magi --missione`: le interfacce non possono decidere in modo diverso.
 
 ## Dove si estende
 
@@ -74,7 +90,13 @@ possono decidere in modo diverso.
   sua etichetta), il rilevamento in `magi_council::seele` e la regola senza modello in
   `seele::review::rules_only`.
 - **Un comando interno**: un ramo in `magi-app/src/builtins.rs`.
-- **Un'altra interfaccia**: un crate nuovo allo strato 5 che usa `magi-app` (tasti → `Key`,
+- **Un nuovo scrittore per le missioni**: l'opzione per `Tools::Edit` nell'`argv()` della CLI e
+  una voce in `Backend::can_edit`, ma solo dopo una prova reale che la CLI non legga né scriva
+  fuori dalla cartella (vedi SICUREZZA.md, S16: agy non l'ha passata).
+- **Un nuovo allarme sul codice delle missioni**: una voce in `Trigger`, il rilevamento in
+  `seele::work_alarms` (i percorsi delicati in `magi-router/src/paths.rs`) e la regola in
+  `rules_only` per `Subject::Mission`.
+- **Un'altra interfaccia**: un crate nuovo allo strato 6 che usa `magi-app` (tasti → `Key`,
   `Row` → il proprio disegno), più una riga in `architecture.rs`.
 - **Un nuovo crate**: una riga in `LAYERS` di `architecture.rs`, altrimenti il test fallisce.
 
@@ -92,12 +114,14 @@ cargo run --release                     # la shell
 | Livello | Dove | Cosa |
 |---|---|---|
 | unità | `#[cfg(test)]` in ogni crate | lexer, rischio, oscuramento, quorum, instradamento, adattatori, editor, righe e tasti |
-| processi | `magi-backends`, `magi-shell` | chiavi tolte, gruppo ucciso, output limitato, cartella privata, righe pulite |
-| flussi | `magi-app/tests/flows.rs` | l'app intera con tasti simulati e consiglio demo: `cd`, deliberazione, `s`, Esc, Tab |
-| binario | `magi/tests/cli.rs` | configurazione nella cartella corrente ignorata, `--vote` che non esegue, escape ripuliti |
+| processi | `magi-backends`, `magi-shell` | chiavi tolte, gruppo ucciso (a fine tempo e a richiesta), output limitato, cartella privata, righe pulite |
+| git | `magi-git` | copia di lavoro su repository veri: hook mai eseguiti, file `.git` della copia ignorato, applicazione tutto-o-niente, byte non UTF-8, binari e collegamenti |
+| missioni | `magi-mission` | missione demo completa (scrive, chiede modifiche, corregge, approva), annullamento senza resti, SEELE sui file che si eseguono da soli, scrittori ammessi |
+| flussi | `magi-app/tests/flows.rs` | l'app intera con tasti simulati e consiglio demo: `cd`, deliberazione, `s`, Esc, Tab, missioni (`a`, `d`, `r`, Esc, F3, doppio Ctrl+D) |
+| binario | `magi/tests/cli.rs` | configurazione nella cartella corrente ignorata, `--vote` che non esegue, escape ripuliti, `--missione` che applica solo se glielo dici |
 | architettura | `magi/tests/architecture.rs` | strati e librerie permesse |
 | TUI | terminale virtuale (pyte), a mano | tasti, finestre, SEELE, con le CLI vere |
-| reale | a mano | una chiamata per CLI dopo ogni modifica agli adattatori |
+| reale | a mano | una chiamata per CLI dopo ogni modifica agli adattatori; confinamento di ogni scrittore; una missione completa |
 
 I test automatici non chiamano mai un modello: usano `mock`, programmi di sistema e
 configurazioni scritte apposta.
@@ -118,8 +142,13 @@ configurazioni scritte apposta.
 
 | Misura | Prima | Dopo |
 |---|---|---|
-| crate | 1 | 9 |
-| file sorgente | 10 | 43 (più 3 file di test di integrazione) |
-| file più grande | 918 righe (`app.rs`) | 517 righe (`magi-router/src/risk.rs`, di cui 96 di test) |
-| test | 20 | 89 |
+| crate | 1 | 9 → 11 con le missioni |
+| file sorgente | 10 | 43 → 53 (più 3 file di test di integrazione) |
+| file più grande | 918 righe (`app.rs`) | 559 righe (`magi-mission/src/lib.rs`, di cui 160 di test) |
+| test | 20 | 89 → 129 |
 | avvisi di clippy | 0 | 0 (anche sui test) |
+
+**Con le missioni.** git è uscito da `magi-shell` (che ora fa solo i comandi dell'utente) ed è
+diventato `magi-git`, perché le copie di lavoro sono un confine di sicurezza e meritano un posto solo.
+Le chiamate alle CLI hanno un livello di accesso esplicito (`Tools`) e si possono interrompere; il
+flusso della missione vive in un crate suo, sopra il consiglio, condiviso da TUI e `--missione`.

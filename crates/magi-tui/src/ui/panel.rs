@@ -1,10 +1,10 @@
 //! Il pannello del consiglio: il monolite di SEELE, i tre esagoni, il carico
-//! della sessione e il registro del router.
+//! della sessione, la missione in corso e il registro del router.
 
 use super::View;
-use super::widgets::{bar, hexagon, line, spinner, status_line};
+use super::widgets::{bar, busy, hexagon, line, spinner, status_line, truncate};
 use crate::theme::*;
-use magi_app::{Lamp, NodeState};
+use magi_app::{Lamp, Stage};
 use magi_council::NodeId;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -20,13 +20,15 @@ pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) {
     f.render_widget(block, area);
     let inner = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
 
-    let [title, watcher, top, bottom, _, stats, log] = Layout::vertical([
+    let mission_rows = if v.app.mission.is_some() { 5 } else { 0 };
+    let [title, watcher, top, bottom, _, stats, task, log] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Length(3),
         Constraint::Length(6),
         Constraint::Length(6),
         Constraint::Length(1),
         Constraint::Length(5),
+        Constraint::Length(mission_rows),
         Constraint::Min(3),
     ])
     .areas(inner);
@@ -46,7 +48,39 @@ pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) {
     node_hex(f, v, NodeId::Melchior, Rect { x: bottom.x + bw + gap, width: bw, ..bottom });
 
     load(f, v, stats);
+    mission(f, v, task);
     router_log(f, v, log);
+}
+
+/// La missione in corso, in quattro righe: F3 la apre.
+fn mission(f: &mut Frame, v: &View, area: Rect) {
+    let Some(m) = &v.app.mission else { return };
+    let secs = m.started.elapsed().as_secs();
+    let spin = spinner(v);
+    let (who, what) = match m.stage {
+        Stage::Preparing => (String::new(), format!("{spin} prepara la copia")),
+        Stage::Writing => (m.crew.writer.id.name().to_string(), format!("{spin} ✎ scrive · {} file", m.files.len())),
+        Stage::Reviewing => (m.crew.reviewer.id.name().to_string(), format!("{spin} ◎ rivede")),
+        Stage::Supervising => ("SEELE".to_string(), format!("{spin} esamina il diff")),
+        Stage::Ready => (String::new(), m.report.as_ref().map(|r| r.stat()).unwrap_or_default()),
+    };
+    let hint = if m.running() { "F3 per seguirla" } else { "pronta · F3 per decidere" };
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(format!("MISSIONE #{:04}", m.id), Style::new().fg(AMBER).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("  giro {}/{} · {:02}:{:02}", m.round.max(1), m.crew.rounds, secs / 60, secs % 60),
+                Style::new().fg(DIM),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(format!("{who} "), Style::new().fg(TEXT).add_modifier(Modifier::BOLD)),
+            Span::styled(what, Style::new().fg(if m.running() { AMBER } else { TEAL })),
+        ]),
+        Line::styled(truncate(&format!("«{}»", m.brief), area.width as usize), Style::new().fg(DIM)),
+        Line::styled(hint, Style::new().fg(if m.running() { DIM } else { AMBER }).add_modifier(Modifier::BOLD)),
+    ];
+    f.render_widget(Paragraph::new(lines), area);
 }
 
 /// SEELE: un monolite sopra il consiglio, spento finché non scatta un allarme.
@@ -86,7 +120,7 @@ fn seele(f: &mut Frame, v: &View, area: Rect) {
 
 fn node_hex(f: &mut Frame, v: &View, id: NodeId, area: Rect) {
     let node = v.app.node(id);
-    let busy = matches!(v.app.node_state[id.index()], NodeState::Thinking | NodeState::Voting);
+    let busy = busy(v.app.node_status(id));
     let color = node_color(id);
     let content = vec![
         Line::styled(id.title(), Style::new().fg(color).add_modifier(Modifier::BOLD)),
@@ -102,7 +136,7 @@ fn load(f: &mut Frame, v: &View, area: Rect) {
     let (app, u) = (v.app, &v.app.usage);
     let spent = if app.cfg.budget_usd > 0.0 { (u.spent_usd / app.cfg.budget_usd).min(1.0) } else { 0.0 };
     let local = u.local_share().unwrap_or(100) as f64 / 100.0;
-    let busy = app.node_state.iter().filter(|s| matches!(s, NodeState::Thinking | NodeState::Voting)).count();
+    let busy = NodeId::ALL.iter().filter(|id| busy(app.node_status(**id))).count();
     let lines = vec![
         Line::styled("CARICO", Style::new().fg(DIM)),
         bar("stima", spent, AMBER, format!("${:.3}", u.spent_usd), area.width),

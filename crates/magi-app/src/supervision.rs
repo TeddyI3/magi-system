@@ -30,7 +30,7 @@ impl App {
         let s = self.supervisor.seele.clone();
         let tx = self.tx.clone();
         let cwd = self.session.cwd.display().to_string();
-        let git = magi_shell::git_status(&self.session.cwd);
+        let git = magi_git::status(&self.session.cwd);
         std::thread::spawn(move || {
             let r = Review {
                 subject: Subject::Council { cmd: &cmd, risk: &risk, votes: &votes, outcome },
@@ -59,7 +59,7 @@ impl App {
         let s = self.supervisor.seele.clone();
         let tx = self.tx.clone();
         let cwd = self.session.cwd.display().to_string();
-        let git = magi_shell::git_status(&self.session.cwd);
+        let git = magi_git::status(&self.session.cwd);
         std::thread::spawn(move || {
             let r = Review {
                 subject: Subject::Answer {

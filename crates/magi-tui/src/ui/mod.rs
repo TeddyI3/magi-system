@@ -3,15 +3,17 @@
 //! - `terminal`: scrollback, suggerimento, riga di comando
 //! - `panel`: il consiglio (SEELE, esagoni, carico, registro)
 //! - `modal`: la finestra di deliberazione
+//! - `mission`: la finestra della missione
 //! - `widgets`: esagoni, barre, stati dei nodi, conversione delle righe
 
+mod mission;
 mod modal;
 mod panel;
 mod terminal;
 mod widgets;
 
 use crate::theme::*;
-use magi_app::{App, Lamp};
+use magi_app::{App, Lamp, Stage};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -50,6 +52,8 @@ pub fn draw(f: &mut Frame, app: &App, tick: u64) {
     }
     if app.deliberation.is_some() {
         modal::draw(f, &v, area);
+    } else if app.mission.as_ref().is_some_and(|m| m.open) {
+        mission::draw(f, &v, area);
     }
 }
 
@@ -59,6 +63,8 @@ fn header(f: &mut Frame, app: &App, area: Rect) {
         badge(" SEELE 審査 ", CRIMSON)
     } else if app.deliberation.is_some() {
         badge(" 審議中 DELIBERAZIONE ", RED)
+    } else if let Some(m) = &app.mission {
+        if m.stage == Stage::Ready { badge(" 任務 PRONTA · F3 ", AMBER) } else { badge(" 任務 MISSIONE ", TEAL) }
     } else if app.running.is_some() {
         badge(" IN ESECUZIONE ", TEAL)
     } else {
@@ -79,10 +85,19 @@ fn header(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn footer(f: &mut Frame, app: &App, area: Rect) {
+    let mission = app.mission.as_ref();
     let keys = if app.deliberation.is_some() {
         " s versione sicura   y esegui comunque   n/Esc annulla"
+    } else if let Some(m) = mission.filter(|m| m.open) {
+        match &m.report {
+            None => " x annulla la missione   Esc nascondi (continua sotto)",
+            Some(r) if r.clean_approval() => " a applica   d diff   t tieni la copia   r scarta   Esc nascondi",
+            Some(_) => " ! applica comunque   d diff   t tieni la copia   r scarta   Esc nascondi",
+        }
+    } else if mission.is_some() {
+        " F3 missione   F2 consiglio   ?? chiedi   !cmd diretto   Tab suggerimento   :aiuto   Ctrl+D esci"
     } else {
-        " F2 consiglio   ?? chiedi   !cmd diretto   Tab suggerimento   :nodi   :aiuto   Ctrl+D esci"
+        " F2 consiglio   ?? chiedi   :missione   !cmd diretto   Tab suggerimento   :nodi   :aiuto   Ctrl+D esci"
     };
     let live = app.nodes.iter().filter(|n| !n.backend.is_mock()).count();
     let right = format!("MAGI · {live}/3 nodi · SEELE {} ", app.supervisor.seele.label());

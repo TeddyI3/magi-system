@@ -3,8 +3,9 @@
 # crates/magi/tests/architecture.rs).
 #
 #   interfacce    magi (binario) · magi-tui · magi-app
+#   lavoro        magi-mission (uno scrive in una copia, un altro rivede)
 #   decisioni     magi-council (consiglio, SEELE, engine)
-#   processi      magi-backends (CLI dei modelli) · magi-shell (comandi dell'utente)
+#   processi      magi-backends (CLI dei modelli) · magi-shell (comandi dell'utente) · magi-git
 #   schema        magi-config
 #   analisi       magi-router (lexer, rischio, privacy)
 #   fondamenta    magi-text (pulizia, recinti, identificatori)
@@ -24,6 +25,7 @@ chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 ratatui = "0.30.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+signal-hook = "0.3.18"
 toml = "1.2.3"
 unicode-width = "0.2.3"
 
@@ -31,6 +33,8 @@ magi-app = { path = "crates/magi-app" }
 magi-backends = { path = "crates/magi-backends" }
 magi-config = { path = "crates/magi-config" }
 magi-council = { path = "crates/magi-council" }
+magi-git = { path = "crates/magi-git" }
+magi-mission = { path = "crates/magi-mission" }
 magi-router = { path = "crates/magi-router" }
 magi-shell = { path = "crates/magi-shell" }
 magi-text = { path = "crates/magi-text" }

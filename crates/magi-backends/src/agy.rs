@@ -1,8 +1,10 @@
 //! Google Antigravity: `agy -p`, con l'account Google. Modalità plan (niente
 //! modifiche), comandi slash disattivati. agy non ha un prompt di sistema
 //! separato né la lettura da stdin: il prompt è il valore di `-p`, in fondo.
+//! Non scrive mai per una missione: in modalità accept-edits crea file anche
+//! fuori dalla cartella di lavoro (verificato), quindi può solo rivedere.
 
-use super::process::run;
+use super::process::{Job, run};
 use super::{Call, Reply, fail, strings, structured_or};
 use anyhow::{Result, bail};
 use serde_json::Value;
@@ -32,13 +34,14 @@ pub(super) fn parse(stdout: &str) -> Result<Reply, String> {
         text: structured_or(&v, "response"),
         input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0),
         output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
-        cost_usd: 0.0,
+        ..Default::default()
     })
 }
 
 pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path) -> Result<Reply> {
     // Un po' di margine oltre il --print-timeout che agy applica da sé.
-    let o = run(&argv(model, call), None, cwd, call.timeout + Duration::from_secs(10))?;
+    let argv = argv(model, call);
+    let o = run(&Job::new(&argv, cwd, call.timeout + Duration::from_secs(10)).cancel(call.cancel))?;
     match parse(&o.stdout) {
         Ok(reply) => Ok(reply),
         Err(e) if e == "risposta non JSON" => Err(fail("agy", &o)),
@@ -60,6 +63,8 @@ mod tests {
             schema: None,
             workdir: Workdir::Isolated,
             timeout: Duration::from_secs(60),
+            tools: crate::Tools::Read,
+            cancel: None,
         };
         let a = argv(None, &call);
         assert_eq!(&a[a.len() - 2..], ["-p", "S\n\nU"]);

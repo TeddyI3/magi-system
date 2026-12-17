@@ -34,12 +34,14 @@ pub(super) fn bar(label: &str, ratio: f64, color: Color, note: String, width: u1
 
 pub(super) fn status_line(v: &View, id: NodeId) -> Line<'static> {
     let spin = spinner(v);
-    match v.app.node_state[id.index()] {
+    match v.app.node_status(id) {
         NodeState::Idle => Line::styled("○ riposo", Style::new().fg(DIM)),
         NodeState::Thinking => Line::styled(format!("{spin} ragiona"), Style::new().fg(AMBER)),
         NodeState::Voting => Line::styled(format!("{spin} vota"), Style::new().fg(AMBER)),
         NodeState::Voted(verdict) => verdict_line(verdict),
         NodeState::Error => Line::styled("✕ errore", Style::new().fg(RED)),
+        NodeState::Writing => Line::styled(format!("{spin} ✎ scrive"), Style::new().fg(AMBER)),
+        NodeState::Reviewing => Line::styled(format!("{spin} ◎ rivede"), Style::new().fg(AMBER)),
     }
 }
 
@@ -53,6 +55,11 @@ pub(super) fn verdict_color(v: Verdict) -> Color {
 
 pub(super) fn verdict_line(v: Verdict) -> Line<'static> {
     Line::styled(format!("{} {}", v.kanji(), v.label()), Style::new().fg(verdict_color(v)).add_modifier(Modifier::BOLD))
+}
+
+/// Il nodo sta lavorando (anima il bordo del suo esagono).
+pub(super) fn busy(state: NodeState) -> bool {
+    matches!(state, NodeState::Thinking | NodeState::Voting | NodeState::Writing | NodeState::Reviewing)
 }
 
 /// Un esagono di 6 righe, largo `w`, con 4 righe di contenuto centrate.

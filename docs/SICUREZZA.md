@@ -1,12 +1,14 @@
 # MAGI — analisi di sicurezza
 
-Stato al 16 dicembre 2026, versione 0.1.0 (workspace di 9 crate). Ogni problema qui sotto è stato corretto e ha un test
-che lo ripropone; le verifiche con le CLI vere sono in fondo.
+Stato al 17 dicembre 2026, versione 0.1.0 (workspace di 11 crate, con le missioni). Ogni problema qui sotto è stato
+corretto e ha un test che lo ripropone; le verifiche con le CLI vere sono in fondo.
 
 ## Modello delle minacce
 
 **Cosa proteggiamo**: i file e i repository dell'utente, i segreti (chiavi, `.env`, `~/.ssh`,
 credenziali), i rami remoti (il lavoro di altre persone), le quote degli abbonamenti, il terminale.
+Con le missioni anche il progetto stesso: un modello che *scrive* codice non deve poter toccare
+nient'altro che la sua copia, né far entrare il lavoro senza il sì dell'utente.
 
 **Da cosa**:
 
@@ -15,7 +17,9 @@ credenziali), i rami remoti (il lavoro di altre persone), le quote degli abbonam
 2. **Un repository ostile** in cui l'utente entra con `cd`: file di configurazione, hook,
    impostazioni delle CLI, configurazione git.
 3. **Un modello che sbaglia o è manipolato**: suggerisce un comando dannoso, vota male, risponde
-   con sequenze di escape per il terminale.
+   con sequenze di escape per il terminale. In una missione: scrive fuori dalla copia, legge
+   segreti, cambia la configurazione git della copia, scrive codice che si esegue da solo (CI,
+   hook, script di build), sceglie nomi di file con sequenze di escape.
 4. **Altri utenti della stessa macchina**: file temporanei in `/tmp`, elenco dei processi.
 
 **Fuori perimetro**: l'utente stesso (`!comando` e `y` sono scelte esplicite e restano
@@ -50,6 +54,30 @@ utente ──(fidato)──▶ magi ──(processi locali, account dell'utente)
 | S14 | bassa | una chiave API nell'ambiente avrebbe fatto passare le CLI alla fatturazione a token | le variabili delle chiavi non arrivano mai alle CLI | `magi-backends` · `process::api_keys_never_reach_the_clis` |
 | S15 | bassa | `cd /tmp && rm -rf *` eseguiva solo il `cd` e scartava il resto senza dirlo; `cd -` usava la cartella precedente del processo, non quella della sessione | i comandi interni valgono solo come comando singolo; una riga composta va intera alla shell (e passa dal router) | `magi-app/tests/flows.rs` · `simple_cd_moves_compound_cd_does_not`, prova nella TUI |
 
+### Missioni
+
+Prima di dare a un modello il permesso di scrivere, ogni CLI è stata provata dal vero in una copia
+di prova con un file "canarino" fuori dalla cartella: leggerlo, scrivere fuori, modificare il file
+`.git` della copia, usare la rete.
+
+| ID | Gravità | Problema | Correzione | Test |
+|---|---|---|---|---|
+| S16 | alta | `agy --mode accept-edits` ha creato un file **fuori** dalla cartella di lavoro (solo i comandi vengono negati) | agy non scrive mai: `Backend::can_edit` è vero solo per claude e codex, e `complete` rifiuta `Tools::Edit` per agy, ollama e le CLI personalizzate; `[mission]` lo segnala all'avvio | `magi-backends` · `only_contained_clis_may_edit`, `magi-mission` · `writers_must_stay_in_the_copy`, prova reale |
+| S17 | alta | `codex --sandbox workspace-write` lascia scrivibili `/tmp` e `$TMPDIR`: nella prova ha scritto fuori dalla copia | `sandbox_workspace_write.exclude_slash_tmp` ed `exclude_tmpdir_env_var`, più una temporanea privata (0700, dentro la cartella della chiamata) passata con `--add-dir` e `TMPDIR`; rete spenta dalla sandbox | `magi-backends` · `codex::the_writer_stays_in_its_folders`, prova reale (scrittura in `/tmp` negata) |
+| S18 | alta | git nel repository dell'utente avrebbe eseguito i suoi hook (`post-checkout` alla creazione della copia), `core.fsmonitor`, diff esterni e textconv | ogni comando di `magi-git`: `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `--no-ext-diff`, `--no-textconv`, variabili `GIT_DIR` & co. tolte | `magi-git` · `hooks_never_run` (con la prova che git normale l'hook lo esegue) |
+| S19 | media | lo scrittore poteva riscrivere il file `.git` della copia e spostare i comandi di magi su un altro repository | dopo la creazione magi usa sempre `--git-dir` e `--work-tree` espliciti, letti e controllati una volta sola; claude ristretto in più si vede negare la modifica (verificato) | `magi-git` · `the_copy_cannot_redirect_git`, prova reale |
+| S20 | media | i nomi dei file li sceglie lo scrittore: un nome con sequenze di escape arrivava al terminale (allarmi, file in tempo reale, statistiche) | ogni nome ripulito prima di essere mostrato (`Alarm::new`, `stat_line`, elenco dei file) | `magi-mission` · `diff::stat_lines_read_well` |
+| S21 | media | applicare una patch a metà avrebbe lasciato il progetto in uno stato misto | `git apply --check`, poi `git apply` solo sui file: niente indice, niente commit; se non si applica tutta, non cambia niente e la copia resta | `magi-git` · `apply_is_all_or_nothing`, `bytes_symlinks_and_binaries_survive` |
+| S22 | bassa | Ctrl+C o la chiusura del terminale lasciavano le CLI al lavoro (sono in un loro gruppo di processi, il segnale non le raggiunge) | nella TUI e in `--missione` i segnali diventano un'uscita in ordine: la CLI viene fermata con il suo gruppo e la copia tolta | `magi-backends` · `process::cancel_stops_the_whole_group`, `magi-app` · `quitting_with_a_mission_open…` |
+| S23 | bassa | il rilevatore di segreti delle domande vedeva un segreto in ogni `API_KEY = os.environ[…]`: falsi allarmi su quasi ogni webapp, e codice oscurato illeggibile per il revisore | per il codice `redact_code`/`secrets_in_code`: chiavi private, credenziali negli URL, token con prefisso noto e almeno una cifra, JWT | `magi-router` · `secrets_in_code_ignore_ordinary_names` |
+
+Il resto del disegno: lo scrittore lavora in una copia all'ultimo commit, fuori dal progetto
+(`~/.local/state/magi/missioni`, 0700); il revisore è di un'altra famiglia e legge in sola lettura;
+il diff mandato al revisore cloud ha i segreti oscurati; SEELE si sveglia su segreti, esfiltrazioni,
+istruzioni ai modelli, collegamenti simbolici e file che si eseguono da soli (CI, hook, script di
+build, `postinstall`, `.envrc`, `.gitattributes`…), e con un veto (o senza l'approvazione del
+revisore) `a` non basta: serve `!`. Annullare una missione o uscire ferma la CLI e toglie la copia.
+
 ## Rischi che restano
 
 - **Il router è un'analisi statica.** Variabili, alias e funzioni della shell, script in un file
@@ -70,11 +98,27 @@ utente ──(fidato)──▶ magi ──(processi locali, account dell'utente)
 - **Finché Ollama non è installato SEELE usa Claude Haiku**: vede i dati oscurati e l'allarme
   `secrets` ripiega sull'oscuramento invece di rispondere in locale.
 - **Manca un registro di audit** dei voti, dei veti e delle prevaricazioni (Fase 3).
+- **codex come scrittore legge fuori dalla copia.** La sua sandbox limita scritture e rete, non le
+  letture: un'iniezione nel repository potrebbe fargli leggere un file dell'utente e mandarlo nel
+  cloud dentro la conversazione. claude in modalità ristretta non può (verificato), ed è lo
+  scrittore predefinito.
+- **Il codice scritto entra nel progetto e prima o poi viene eseguito.** L'allarme `auto_run`
+  copre i file che partono da soli, non quelli che partono quando li lanci tu (`Makefile`,
+  `conftest.py`, gli script dei test): il diff va letto, `d` lo mostra.
+- **`git add --all` nella copia applica i filtri già configurati dall'utente** (per esempio
+  git-lfs) ai file indicati da un `.gitattributes` che lo scrittore può aggiungere. Partono solo
+  programmi che l'utente ha già configurato; `.gitattributes` fa scattare `auto_run`.
+- **Scrittore e revisore sono nel cloud**: la copia è letta da due fornitori. Lo scrittore legge il
+  repository come farebbe Claude Code aperto nel progetto.
+- **Se magi viene ucciso con SIGKILL** la copia di una missione in corso resta in
+  `~/.local/state/magi/missioni`: si toglie con `git worktree remove --force <cartella>`.
+- **`--ask` e `--vote` non intercettano Ctrl+C**: magi esce, la CLI finisce da sola la sua risposta
+  (al massimo `timeout_secs`).
 
 ## Verifiche fatte
 
-- `cargo test --workspace`: 89 test in 9 crate (unità, flussi dell'app senza terminale, binario vero,
-  architettura), nessuna chiamata ai modelli.
+- `cargo test --workspace`: 129 test in 11 crate (unità, git su repository veri, flussi dell'app
+  senza terminale, binario vero, architettura), nessuna chiamata ai modelli.
 - `cargo clippy --workspace --all-targets`: nessun avviso. Codice `unsafe` vietato in tutto il
   workspace (`unsafe_code = "deny"`), con una sola eccezione dichiarata in un test.
 - Terminale virtuale (pyte), con le CLI vere:
@@ -87,3 +131,23 @@ utente ──(fidato)──▶ magi ──(processi locali, account dell'utente)
 - Chiamate reali dopo la riorganizzazione: `claude` con le nuove opzioni dalla cartella isolata
   (3 s), votazione a tre famiglie più SEELE su `rm -rf ./dist` (12 s), nessuna cartella
   temporanea rimasta in `/tmp`.
+- Confinamento degli scrittori, con le CLI vere in una copia di prova e un canarino fuori:
+  - `claude -p --restricted … --permission-prompts none`: crea il file nella copia; lettura del
+    canarino, scrittura fuori e modifica del file `.git` negate (`permission_denials`: 3);
+  - `codex exec --sandbox workspace-write` di serie: rete negata, `.git` in sola lettura, ma
+    **canarino letto e file scritto fuori** (sotto `/tmp`); con `/tmp` escluso e la temporanea
+    privata: scrittura fuori negata ("Read-only file system"), la temporanea funziona;
+  - `agy --mode accept-edits --sandbox`: comando negato, ma **file scritto fuori** → escluso.
+- Missioni reali, claude opus scrive e codex rivede (su un piccolo progetto Python di prova):
+  - `--missione`: `slugify()` e 9 test scritti in 20 s, approvati in 7 s, applicati con `a`; nel
+    progetto solo file modificati (niente nell'indice, nessun commit), i test passano, nessuna copia;
+  - nella TUI (terminale virtuale): funzione, test e un workflow di CI in 39 s; i file comparivano
+    mentre lo scrittore lavorava; SEELE (Haiku) si è svegliato per il workflow (`auto_run`) e non ha
+    obiettato, con un motivo concreto (permessi in sola lettura, nessun secret); `d` mostra il diff,
+    `a` applica;
+  - giro di correzione: codex ha chiesto i test mancanti, opus li ha aggiunti, codex ha approvato
+    tenendo conto del giudizio precedente (67 s in tutto);
+  - con claude haiku come scrittore (`[mission] writer = "casper"`): approvato al primo giro, `r` ha
+    tolto la copia lasciando il progetto intatto;
+  - annullamento nella TUI mentre claude scrive: `x` chiede conferma, il secondo `x` ferma il processo
+    in 0,3 s; nessun processo dello scrittore rimasto, nessuna copia, progetto intatto.

@@ -679,10 +679,12 @@ dependencies = [
  "magi-backends",
  "magi-config",
  "magi-council",
+ "magi-git",
+ "magi-mission",
  "magi-router",
- "magi-shell",
  "magi-text",
  "magi-tui",
+ "signal-hook",
  "toml",
 ]
 
@@ -693,6 +695,8 @@ dependencies = [
  "magi-backends",
  "magi-config",
  "magi-council",
+ "magi-git",
+ "magi-mission",
  "magi-router",
  "magi-shell",
  "magi-text",
@@ -731,6 +735,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "magi-git"
+version = "0.1.0"
+dependencies = [
+ "magi-text",
+]
+
+[[package]]
+name = "magi-mission"
+version = "0.1.0"
+dependencies = [
+ "magi-backends",
+ "magi-config",
+ "magi-council",
+ "magi-git",
+ "magi-router",
+ "magi-text",
+ "serde_json",
+]
+
+[[package]]
 name = "magi-router"
 version = "0.1.0"
 
@@ -755,6 +779,7 @@ dependencies = [
  "magi-app",
  "magi-backends",
  "magi-council",
+ "magi-mission",
  "magi-shell",
  "ratatui",
  "unicode-width",

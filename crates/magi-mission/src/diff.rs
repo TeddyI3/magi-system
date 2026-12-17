@@ -1,0 +1,225 @@
+//! Il diff di una missione letto per le persone e per gli allarmi: le righe
+//! aggiunte file per file, un estratto per chi rivede, le statistiche.
+
+use magi_council::seele::WorkFile;
+use magi_git::{FileStat, Snapshot};
+
+/// I file del diff con le loro righe aggiunte, per gli allarmi di SEELE. Il
+/// testo di sezioni che non si riesce ad attribuire a un file non si perde:
+/// finisce in una voce `(diff)`, così i controlli sul contenuto lo vedono.
+pub fn work_files(snap: &Snapshot) -> Vec<WorkFile> {
+    let sections = added_by_file(&snap.text());
+    let mut files: Vec<WorkFile> = snap
+        .files
+        .iter()
+        .map(|f| WorkFile { path: f.path.clone(), added: String::new(), symlink: f.symlink })
+        .collect();
+    let mut orphan = String::new();
+    for (path, added) in sections {
+        match files.iter_mut().find(|f| f.path == path) {
+            Some(f) => f.added.push_str(&added),
+            None => orphan.push_str(&added),
+        }
+    }
+    if !orphan.is_empty() {
+        files.push(WorkFile { path: "(diff)".into(), added: orphan, symlink: false });
+    }
+    files
+}
+
+/// `(percorso, righe aggiunte)` per ogni file della patch.
+pub fn added_by_file(patch: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut in_hunk = false;
+    for line in patch.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            out.push((header_path(rest), String::new()));
+            in_hunk = false;
+            continue;
+        }
+        let Some((path, added)) = out.last_mut() else { continue };
+        if !in_hunk {
+            if let Some(target) = line.strip_prefix("+++ ")
+                && target != "/dev/null"
+            {
+                let target = unquote(target);
+                *path = target.strip_prefix("b/").unwrap_or(&target).to_string();
+            } else if line.starts_with("@@") {
+                in_hunk = true;
+            }
+            continue;
+        }
+        if let Some(text) = line.strip_prefix('+') {
+            added.push_str(text);
+            added.push('\n');
+        }
+    }
+    out
+}
+
+/// Il percorso da `a/x b/x` (quando i due sono uguali, come nei diff di magi).
+fn header_path(rest: &str) -> String {
+    let rest = unquote(rest.split("\" \"").next().unwrap_or(rest));
+    let half = rest.strip_prefix("a/").unwrap_or(&rest);
+    // `x b/x`: due metà uguali separate da " b/".
+    match half.len().checked_sub(3).map(|n| n / 2) {
+        Some(n) if half.is_char_boundary(n) && half[n..].starts_with(" b/") && half[..n] == half[n + 3..] => {
+            half[..n].to_string()
+        }
+        _ => half.to_string(),
+    }
+}
+
+/// I percorsi con caratteri speciali arrivano fra virgolette, con escape in stile C.
+fn unquote(s: &str) -> String {
+    let Some(inner) = s.strip_prefix('"').map(|x| x.strip_suffix('"').unwrap_or(x)) else {
+        return s.to_string();
+    };
+    let mut bytes = Vec::new();
+    let mut chars = inner.bytes().peekable();
+    while let Some(b) = chars.next() {
+        if b != b'\\' {
+            bytes.push(b);
+            continue;
+        }
+        match chars.next() {
+            Some(b'n') => bytes.push(b'\n'),
+            Some(b't') => bytes.push(b'\t'),
+            Some(d @ b'0'..=b'7') => {
+                let mut value = u32::from(d - b'0');
+                for _ in 0..2 {
+                    if let Some(&n @ b'0'..=b'7') = chars.peek() {
+                        value = value * 8 + u32::from(n - b'0');
+                        chars.next();
+                    }
+                }
+                bytes.push(value as u8);
+            }
+            Some(other) => bytes.push(other),
+            None => {}
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Un estratto della patch lungo al massimo `max` byte, senza il contenuto dei
+/// binari (rumore in base85). Restituisce anche se è stato accorciato.
+pub fn excerpt(patch: &str, max: usize) -> (String, bool) {
+    let mut out = String::new();
+    let mut binary = false;
+    let mut cut = false;
+    for line in patch.lines() {
+        if line.starts_with("diff --git ") {
+            binary = false;
+        } else if line == "GIT binary patch" {
+            binary = true;
+            out.push_str("(contenuto binario omesso)\n");
+            continue;
+        }
+        if binary {
+            continue;
+        }
+        if out.len() + line.len() + 1 > max {
+            cut = true;
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if cut {
+        out.push_str(&format!("… (diff accorciato: {} byte in tutto)\n", patch.len()));
+    }
+    (out, cut)
+}
+
+/// Una riga per file: stato, percorso, righe aggiunte e tolte.
+pub fn stat_text(files: &[FileStat]) -> String {
+    files.iter().map(stat_line).collect::<Vec<_>>().join("\n")
+}
+
+/// Il percorso è ripulito: lo sceglie lo scrittore e finisce in un terminale.
+pub fn stat_line(f: &FileStat) -> String {
+    let lines = match (f.added, f.removed) {
+        _ if f.symlink => "collegamento simbolico".to_string(),
+        (Some(a), Some(0)) => format!("+{a}"),
+        (Some(0), Some(r)) => format!("−{r}"),
+        (Some(a), Some(r)) => format!("+{a} −{r}"),
+        _ => "binario".to_string(),
+    };
+    format!("{} {}  {lines}", f.status, magi_text::one_line(&f.path, 300))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PATCH: &str = "diff --git a/src/app.py b/src/app.py\n\
+        index 1..2 100644\n\
+        --- a/src/app.py\n\
+        +++ b/src/app.py\n\
+        @@ -1 +1,2 @@\n\
+         import os\n\
+        +TOKEN = 'ghp_0123456789abcdefABCDEF'\n\
+        diff --git \"a/dir/sp\\303\\250cial file.txt\" \"b/dir/sp\\303\\250cial file.txt\"\n\
+        new file mode 100644\n\
+        --- /dev/null\n\
+        +++ \"b/dir/sp\\303\\250cial file.txt\"\n\
+        @@ -0,0 +1 @@\n\
+        ++++ non è un'intestazione\n\
+        diff --git a/old.txt b/old.txt\n\
+        deleted file mode 100644\n\
+        --- a/old.txt\n\
+        +++ /dev/null\n\
+        @@ -1 +0,0 @@\n\
+        -via\n";
+
+    #[test]
+    fn added_lines_belong_to_their_file() {
+        let sections = added_by_file(PATCH);
+        let paths: Vec<&str> = sections.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["src/app.py", "dir/spècial file.txt", "old.txt"]);
+        assert_eq!(sections[0].1, "TOKEN = 'ghp_0123456789abcdefABCDEF'\n");
+        assert_eq!(sections[1].1, "+++ non è un'intestazione\n", "dentro un blocco +++ è contenuto");
+        assert!(sections[2].1.is_empty());
+    }
+
+    #[test]
+    fn nothing_escapes_the_alarms() {
+        let snap = Snapshot {
+            files: vec![FileStat {
+                path: "src/app.py".into(),
+                added: Some(1),
+                removed: Some(0),
+                status: 'M',
+                symlink: false,
+            }],
+            patch: PATCH.as_bytes().to_vec(),
+        };
+        let files = work_files(&snap);
+        assert!(files[0].added.contains("ghp_"));
+        let orphan = files.iter().find(|f| f.path == "(diff)").expect("testo senza file");
+        assert!(orphan.added.contains("non è un'intestazione"));
+    }
+
+    #[test]
+    fn excerpts_skip_binaries_and_say_when_they_cut() {
+        let patch =
+            "diff --git a/x.bin b/x.bin\nGIT binary patch\nliteral 6\nNcmZQzWMFm\n\ndiff --git a/a b/a\n+ciao\n";
+        let (text, cut) = excerpt(patch, 10_000);
+        assert!(!cut && text.contains("(contenuto binario omesso)") && !text.contains("NcmZQzWMFm"));
+        assert!(text.contains("+ciao"));
+        let (short, cut) = excerpt(&"+riga\n".repeat(100), 50);
+        assert!(cut && short.len() < 120 && short.contains("accorciato"));
+    }
+
+    #[test]
+    fn stat_lines_read_well() {
+        let f = |added, removed, status, symlink| FileStat { path: "p".into(), added, removed, status, symlink };
+        assert_eq!(stat_line(&f(Some(3), Some(0), 'A', false)), "A p  +3");
+        assert_eq!(stat_line(&f(Some(2), Some(1), 'M', false)), "M p  +2 −1");
+        assert_eq!(stat_line(&f(None, None, 'A', false)), "A p  binario");
+        assert_eq!(stat_line(&f(Some(1), Some(0), 'A', true)), "A p  collegamento simbolico");
+        let hostile = FileStat { path: "x\u{1b}]0;titolo\u{7}.txt".into(), ..f(Some(1), Some(0), 'A', false) };
+        assert_eq!(stat_line(&hostile), "A x.txt  +1", "niente escape verso il terminale");
+    }
+}

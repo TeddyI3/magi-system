@@ -1,6 +1,6 @@
 [package]
 name = "magi-shell"
-description = "I comandi dell'utente: esecuzione, interruzione, terminale diretto, git"
+description = "I comandi dell'utente: esecuzione, interruzione, terminale diretto"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

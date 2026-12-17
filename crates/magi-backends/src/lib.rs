@@ -8,6 +8,11 @@
 //! - `cmd:<nome>`        → qualsiasi altra CLI, definita in `[commands.<nome>]`
 //! - `mock`              → regole deterministiche, nessun modello
 //!
+//! Di norma un modello risponde e basta ([`Tools::None`]). Nelle missioni il
+//! revisore legge i file della copia di lavoro ([`Tools::Read`]) e lo scrittore
+//! li modifica ([`Tools::Edit`]): solo claude e codex, le CLI che restano nella
+//! cartella (verificato; agy in modalità accept-edits scrive anche fuori).
+//!
 //! Per aggiungere una CLI: un file con `argv()` e `parse()` (funzioni pure,
 //! testabili senza la CLI) e una voce in [`Backend`] e in [`spec::Spec`].
 
@@ -28,6 +33,7 @@ use magi_text as text;
 use process::{Output, PrivateDir};
 use serde_json::Value;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +51,8 @@ pub struct Reply {
     pub output_tokens: u64,
     /// Costo stimato riportato dalla CLI (a listino; con un abbonamento è indicativo).
     pub cost_usd: f64,
+    /// Azioni che la CLI ha negato al modello (fuori dalla cartella, file di git…).
+    pub denied: u32,
 }
 
 /// Dove gira la CLI.
@@ -56,6 +64,18 @@ pub enum Workdir<'a> {
     Project(&'a Path),
 }
 
+/// Cosa il modello può fare oltre a rispondere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tools {
+    /// Nessuno strumento: risponde e basta (consiglio, SEELE, domande).
+    #[default]
+    None,
+    /// Legge i file della cartella di lavoro, senza scrivere (il revisore di una missione).
+    Read,
+    /// Legge e modifica solo i file della cartella di lavoro, senza rete (lo scrittore).
+    Edit,
+}
+
 pub struct Call<'a> {
     pub system: &'a str,
     pub user: &'a str,
@@ -63,6 +83,9 @@ pub struct Call<'a> {
     pub schema: Option<&'a Value>,
     pub workdir: Workdir<'a>,
     pub timeout: Duration,
+    pub tools: Tools,
+    /// Se diventa vero, la CLI viene fermata.
+    pub cancel: Option<&'a AtomicBool>,
 }
 
 #[derive(Clone, Debug)]
@@ -78,6 +101,30 @@ pub enum Backend {
 impl Backend {
     pub fn is_mock(&self) -> bool {
         matches!(self, Backend::Mock)
+    }
+
+    /// Sa modificare file restando nella cartella di lavoro? claude in modalità
+    /// ristretta e codex nella sua sandbox sì (verificato); agy scrive anche
+    /// fuori, ollama e le CLI personalizzate non hanno strumenti.
+    pub fn can_edit(&self) -> bool {
+        matches!(self, Backend::Claude { .. } | Backend::Codex { .. })
+    }
+
+    /// Legge da sé i file della cartella di lavoro (altrimenti vede solo il prompt)?
+    pub fn reads_files(&self) -> bool {
+        matches!(self, Backend::Claude { .. } | Backend::Codex { .. } | Backend::Agy { .. })
+    }
+
+    /// La famiglia del modello: due nodi della stessa famiglia sbagliano in modo simile.
+    pub fn family(&self) -> &str {
+        match self {
+            Backend::Claude { .. } => "claude",
+            Backend::Codex { .. } => "codex",
+            Backend::Agy { .. } => "agy",
+            Backend::Ollama { model } => model.split(':').next().unwrap_or(model),
+            Backend::Cmd { name, .. } => name,
+            Backend::Mock => "mock",
+        }
     }
 
     pub fn place(&self) -> Place {
@@ -118,6 +165,14 @@ impl Backend {
     pub fn complete(&self, call: &Call) -> Result<Reply> {
         if self.is_mock() {
             bail!("backend mock: nessun modello");
+        }
+        if call.tools == Tools::Edit {
+            if !self.can_edit() {
+                bail!("{}: non sa modificare file restando nella cartella di lavoro", self.label());
+            }
+            if matches!(call.workdir, Workdir::Isolated) {
+                bail!("modifiche chieste senza una cartella di lavoro");
+            }
         }
         let dir = PrivateDir::new()?;
         let cwd = match call.workdir {
@@ -213,5 +268,25 @@ mod tests {
     fn errors_are_one_clean_line() {
         let o = Output { stdout: String::new(), stderr: "riga 1\n\x1b[31merrore finale\x1b[0m\n\n".into(), ok: false };
         assert_eq!(fail("x", &o).to_string(), "x: errore finale");
+    }
+
+    #[test]
+    fn only_contained_clis_may_edit() {
+        let call = Call {
+            system: "S",
+            user: "U",
+            effort: "low",
+            schema: None,
+            workdir: Workdir::Project(Path::new("/tmp")),
+            timeout: Duration::from_secs(1),
+            tools: Tools::Edit,
+            cancel: None,
+        };
+        let refused = Backend::Agy { model: None }.complete(&call).unwrap_err().to_string();
+        assert!(refused.contains("non sa modificare"), "{refused}");
+        assert!(Backend::Ollama { model: "qwen3:14b".into() }.complete(&call).is_err());
+        let isolated = Call { workdir: Workdir::Isolated, ..call };
+        let err = Backend::Claude { model: None }.complete(&isolated).unwrap_err().to_string();
+        assert!(err.contains("senza una cartella di lavoro"), "{err}");
     }
 }

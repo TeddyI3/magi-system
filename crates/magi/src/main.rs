@@ -7,6 +7,9 @@ use anyhow::Result;
 use magi_app::App;
 use magi_backends::Probe;
 use magi_council::engine;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 const HELP: &str = "magi — shell con un consiglio di modelli (via CLI locali)
 
@@ -14,6 +17,8 @@ const HELP: &str = "magi — shell con un consiglio di modelli (via CLI locali)
   magi --nodes         mostra le CLI trovate e il backend di ogni nodo
   magi --ask \"...\"     chiede al consiglio ed esce (senza TUI)
   magi --vote \"cmd\"    fa votare il consiglio su un comando ed esce (non lo esegue)
+  magi --missione \"…\"  un nodo scrive in una copia del progetto, un altro rivede;
+                       alla fine chiede se applicare (a), tenere la copia (t) o scartarla (r)
 
 configurazione: $MAGI_CONFIG oppure ~/.config/magi/magi.toml (mai la cartella corrente)";
 
@@ -48,6 +53,24 @@ fn main() -> Result<()> {
     if let Some(cmd) = value("--vote") {
         return cli::vote(&cmd, &nodes, &seele);
     }
+    // Da qui le CLI possono lavorare a lungo: un segnale di chiusura le ferma in
+    // ordine (sono in un loro gruppo di processi, il segnale non le raggiunge).
+    // Il primo segnale ferma in ordine; se `stop` è già vero (secondo segnale, o la domanda
+    // finale di una missione) si esce subito.
+    let stop = Arc::new(AtomicBool::new(false));
+    let on = |signals: &[i32]| -> Result<()> {
+        for &signal in signals {
+            signal_hook::flag::register_conditional_shutdown(signal, 130, stop.clone())?;
+            signal_hook::flag::register(signal, stop.clone())?;
+        }
+        Ok(())
+    };
+    if has("--missione") || has("--mission") {
+        let brief = value("--missione").or_else(|| value("--mission")).unwrap_or_default();
+        on(&[SIGINT, SIGTERM, SIGHUP])?;
+        return cli::mission(&brief, &loaded.config, &nodes, &seele, &stop);
+    }
+    on(&[SIGTERM, SIGHUP])?;
 
     let mut app = App::new(loaded.config.clone(), nodes, seele);
     magi_tui::banner(
@@ -59,5 +82,5 @@ fn main() -> Result<()> {
             probe: &probe,
         },
     );
-    magi_tui::run(app)
+    magi_tui::run(app, stop)
 }

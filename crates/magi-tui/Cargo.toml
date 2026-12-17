@@ -13,6 +13,7 @@ unicode-width.workspace = true
 magi-app.workspace = true
 magi-backends.workspace = true
 magi-council.workspace = true
+magi-mission.workspace = true
 magi-shell.workspace = true
 
 [lints]

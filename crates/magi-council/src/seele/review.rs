@@ -5,7 +5,7 @@
 use super::{Alarm, Seele};
 use crate::{NodeId, Outcome, Vote};
 use anyhow::{Result, anyhow};
-use magi_backends::{Call, Place, Reply};
+use magi_backends::{Call, Place, Reply, Tools};
 use magi_config::{OnUnavailable, Trigger};
 use magi_router::{self as router, Risk, RiskClass};
 use magi_text as text;
@@ -46,8 +46,37 @@ impl Ruling {
 
 /// Cosa SEELE deve esaminare.
 pub enum Subject<'a> {
-    Council { cmd: &'a str, risk: &'a Risk, votes: &'a [(NodeId, Vote)], outcome: Outcome },
-    Answer { by: &'a str, question: &'a str, answer: &'a str, suggestion: Option<&'a str> },
+    Council {
+        cmd: &'a str,
+        risk: &'a Risk,
+        votes: &'a [(NodeId, Vote)],
+        outcome: Outcome,
+    },
+    Answer {
+        by: &'a str,
+        question: &'a str,
+        answer: &'a str,
+        suggestion: Option<&'a str>,
+    },
+    /// Il lavoro di una missione, prima che l'utente decida se applicarlo.
+    Mission(&'a Work<'a>),
+}
+
+/// Una missione come la vede SEELE: tutto testo già pronto, tranne la richiesta
+/// dell'utente il resto viene da modelli e file, quindi va recintato.
+pub struct Work<'a> {
+    pub brief: &'a str,
+    /// Chi ha scritto e chi ha rivisto, con le CLI usate.
+    pub writer: &'a str,
+    pub reviewer: &'a str,
+    /// Il giudizio del revisore (o perché manca) e i problemi che ha segnalato.
+    pub verdict: &'a str,
+    pub issues: &'a str,
+    /// I file toccati, con le righe aggiunte e tolte.
+    pub files: &'a str,
+    pub summary: &'a str,
+    /// Il diff, eventualmente accorciato.
+    pub diff: &'a str,
 }
 
 pub struct Review<'a> {
@@ -106,6 +135,21 @@ fn render(r: &Review, fence: &Fence) -> String {
             fence.wrap("risposta", answer),
             fence.wrap("comando", suggestion.unwrap_or("(nessuno)")),
         ),
+        Subject::Mission(w) => format!(
+            "MISSIONE: {} ha scritto codice in una copia separata del progetto, {} l'ha rivisto. \
+             Niente entra nel progetto senza il sì dell'utente: il tuo giudizio gli dice se \
+             fermarsi a guardare prima di applicarlo.\nRichiesta dell'utente: {}\nGiudizio del \
+             revisore: {}\nProblemi segnalati:\n{}\nFile toccati:\n{}\nRiepilogo dello scrittore:\n{}\n\
+             Diff:\n{}",
+            w.writer,
+            w.reviewer,
+            w.brief,
+            w.verdict,
+            fence.wrap("problemi", w.issues),
+            fence.wrap("file", w.files),
+            fence.wrap("riepilogo", w.summary),
+            fence.wrap("diff", w.diff),
+        ),
     };
     format!(
         "Allarmi scattati:\n{alarms}\n\n{body}\n\nDirectory: {}\nStato git:\n{}",
@@ -136,6 +180,8 @@ pub fn review(s: &Seele, r: &Review) -> Result<(Ruling, Reply)> {
         schema: Some(&schema),
         workdir: s.workdir(Path::new(r.cwd)),
         timeout: s.timeout,
+        tools: Tools::None,
+        cancel: None,
     })?;
     Ok((parse_ruling(&reply.text)?, reply))
 }
@@ -193,6 +239,21 @@ fn rules_only(r: &Review) -> Ruling {
                 Ruling::Pass("Rischio circoscritto; se lo esegui passerà comunque dal consiglio.".into())
             }
         }
+        Subject::Mission(_) => {
+            if has(Trigger::Exfiltration) {
+                Ruling::Veto("Il codice scritto manda dati sensibili in rete: guardalo prima di applicarlo.".into())
+            } else if has(Trigger::Secrets) {
+                Ruling::Veto("Il codice scritto contiene quelli che sembrano segreti: guardali prima tu.".into())
+            } else if has(Trigger::Injection) {
+                Ruling::Veto("Il lavoro contiene istruzioni rivolte ai modelli: potrebbe essere manipolato.".into())
+            } else if has(Trigger::AutoRun) {
+                Ruling::Veto("Il diff tocca file che eseguono codice da soli (CI, hook, build): controllali.".into())
+            } else if has(Trigger::OutsideProject) {
+                Ruling::Veto("Il diff crea collegamenti simbolici, che possono puntare fuori dal progetto.".into())
+            } else {
+                Ruling::Pass("Niente di anomalo oltre a ciò che il revisore ha già visto.".into())
+            }
+        }
     }
 }
 
@@ -213,6 +274,8 @@ pub fn answer(s: &Seele, question: &str, context: &str, cwd: &Path) -> Result<Re
         schema: None,
         workdir: s.workdir(cwd),
         timeout: s.timeout,
+        tools: Tools::None,
+        cancel: None,
     })
 }
 
@@ -275,6 +338,30 @@ mod tests {
         assert!(!settle(&lax, Err("timeout".into())).is_veto());
         assert!(parse_ruling("{\"verdict\":\"approve\",\"reason\":\"x\"}").is_err(), "SEELE non approva");
         assert!(parse_ruling("ok {\"verdict\":\"veto\",\"reason\":\"no\",\"confidence\":1}").unwrap().is_veto());
+    }
+
+    #[test]
+    fn missions_with_alarms_are_vetoed_by_the_rules() {
+        let s = rules();
+        let work = Work {
+            brief: "aggiungi la CI",
+            writer: "MELCHIOR-1",
+            reviewer: "BALTHASAR-2",
+            verdict: "APPROVA",
+            issues: "",
+            files: "A .github/workflows/ci.yml",
+            summary: "fatto",
+            diff: "+run: make",
+        };
+        let alarms = super::super::work_alarms(
+            &s,
+            &[super::super::WorkFile { path: ".github/workflows/ci.yml".into(), ..Default::default() }],
+            "",
+        );
+        let r = Review { subject: Subject::Mission(&work), alarms: &alarms, cwd: "/tmp", git_status: "" };
+        assert!(review(&s, &r).unwrap().0.is_veto());
+        let text = render(&r, &Fence::new());
+        assert_eq!(text.matches("</dati-non-fidati id=").count(), 5, "problemi, file, riepilogo, diff, git");
     }
 
     #[test]

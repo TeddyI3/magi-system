@@ -26,6 +26,8 @@ pub struct Config {
     pub nodes: Nodes,
     /// Il supervisore: si sveglia solo quando scatta un allarme.
     pub seele: SeeleConfig,
+    /// Le missioni: un nodo scrive in una copia del progetto, un altro rivede.
+    pub mission: MissionConfig,
     pub security: SecurityConfig,
     /// CLI aggiuntive, usabili come `cmd:<nome>`.
     pub commands: BTreeMap<String, CommandSpec>,
@@ -37,6 +39,85 @@ pub struct Nodes {
     pub melchior: NodeConfig,
     pub balthasar: NodeConfig,
     pub casper: NodeConfig,
+}
+
+impl Nodes {
+    pub fn get(&self, name: NodeName) -> &NodeConfig {
+        match name {
+            NodeName::Melchior => &self.melchior,
+            NodeName::Balthasar => &self.balthasar,
+            NodeName::Casper => &self.casper,
+        }
+    }
+}
+
+/// Un nodo del consiglio, per nome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeName {
+    Melchior,
+    Balthasar,
+    Casper,
+}
+
+impl NodeName {
+    pub fn label(self) -> &'static str {
+        match self {
+            NodeName::Melchior => "MELCHIOR",
+            NodeName::Balthasar => "BALTHASAR",
+            NodeName::Casper => "CASPER",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MissionConfig {
+    /// Il nodo che scrive. Deve usare claude o codex: le sole CLI che sanno
+    /// modificare file restando nella copia di lavoro.
+    pub writer: NodeName,
+    /// Il nodo che rivede il diff: meglio una famiglia diversa dallo scrittore.
+    pub reviewer: NodeName,
+    /// Giri scrittura → revisione al massimo (1 = nessuna correzione; massimo 5).
+    pub rounds: u8,
+    /// Sforzo di ragionamento per scrivere e rivedere.
+    pub effort: String,
+    /// Tempo massimo di ogni scrittura e di ogni revisione.
+    pub timeout_secs: u64,
+    /// Dove nascono le copie di lavoro (percorso assoluto). Predefinito:
+    /// `$XDG_STATE_HOME/magi/missioni`, cioè `~/.local/state/magi/missioni`.
+    pub dir: Option<PathBuf>,
+}
+
+impl Default for MissionConfig {
+    fn default() -> Self {
+        MissionConfig {
+            writer: NodeName::Melchior,
+            reviewer: NodeName::Balthasar,
+            rounds: 2,
+            effort: "medium".into(),
+            timeout_secs: 900,
+            dir: None,
+        }
+    }
+}
+
+impl MissionConfig {
+    /// La cartella delle copie di lavoro.
+    pub fn dir(&self) -> Option<PathBuf> {
+        if let Some(d) = &self.dir {
+            return d.is_absolute().then(|| d.clone());
+        }
+        let state = std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+        Some(state.join("magi").join("missioni"))
+    }
+
+    pub fn rounds(&self) -> u8 {
+        self.rounds.clamp(1, 5)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -88,12 +169,14 @@ pub enum Trigger {
     Exfiltration,
     /// Una risposta, o il testo letto dal modello, contiene istruzioni rivolte ai modelli.
     Injection,
-    /// La domanda contiene segreti: risponde SEELE in locale invece del cloud.
+    /// Segreti in una domanda (se SEELE è locale risponde lui) o nel codice di una missione.
     Secrets,
+    /// Una missione tocca file che eseguono codice da soli: CI, hook, script di build.
+    AutoRun,
 }
 
 impl Trigger {
-    pub const ALL: [Trigger; 7] = [
+    pub const ALL: [Trigger; 8] = [
         Trigger::ApprovedRisky,
         Trigger::SplitVote,
         Trigger::OutsideProject,
@@ -101,6 +184,7 @@ impl Trigger {
         Trigger::Exfiltration,
         Trigger::Injection,
         Trigger::Secrets,
+        Trigger::AutoRun,
     ];
 }
 
@@ -113,7 +197,8 @@ impl Trigger {
             Trigger::RiskySuggestion => "suggerimento rischioso",
             Trigger::Exfiltration => "esfiltrazione",
             Trigger::Injection => "iniezione di istruzioni",
-            Trigger::Secrets => "segreti nella domanda",
+            Trigger::Secrets => "segreti",
+            Trigger::AutoRun => "file che si eseguono da soli",
         }
     }
 }
@@ -178,6 +263,7 @@ impl Default for Config {
             timeout_secs: 180,
             nodes: Nodes::default(),
             seele: SeeleConfig::default(),
+            mission: MissionConfig::default(),
             security: SecurityConfig::default(),
             commands: BTreeMap::new(),
         }
@@ -208,6 +294,31 @@ impl Config {
         }
         if !self.security.isolate_cli {
             out.push("isolate_cli = false: le CLI leggono hook e istruzioni del progetto".into());
+        }
+        out.extend(self.mission_warnings());
+        out
+    }
+
+    fn mission_warnings(&self) -> Vec<String> {
+        let m = &self.mission;
+        let mut out = Vec::new();
+        if m.writer == m.reviewer {
+            out.push(format!("[mission] {} scrive e rivede: la revisione incrociata perde senso", m.writer.label()));
+        }
+        let can_write = self.nodes.get(m.writer).backends.iter().any(|b| {
+            matches!(b.parse::<spec::Spec>(), Ok(spec::Spec::Claude(_) | spec::Spec::Codex(_) | spec::Spec::Mock))
+        });
+        if !can_write {
+            out.push(format!(
+                "[mission] {} non ha claude né codex fra i backend: non potrà scrivere",
+                m.writer.label()
+            ));
+        }
+        if m.rounds != m.rounds() {
+            out.push(format!("[mission] rounds = {}: uso {}", m.rounds, m.rounds()));
+        }
+        if m.dir.as_ref().is_some_and(|d| !d.is_absolute()) {
+            out.push("[mission] dir deve essere un percorso assoluto: uso quello predefinito".into());
         }
         out
     }
@@ -292,6 +403,22 @@ mod tests {
         let c = parse(include_str!("../../../magi.example.toml")).expect("magi.example.toml");
         assert!(c.warnings().is_empty(), "{:?}", c.warnings());
         assert!(c.security.isolate_cli);
+    }
+
+    #[test]
+    fn missions_default_to_cross_review() {
+        let m = MissionConfig::default();
+        assert_eq!((m.writer, m.reviewer, m.rounds()), (NodeName::Melchior, NodeName::Balthasar, 2));
+        let c = parse(
+            "[mission]\nwriter = \"casper\"\nreviewer = \"casper\"\nrounds = 9\n[nodes.casper]\nbackends = [\"agy\"]",
+        )
+        .unwrap();
+        let w = c.warnings();
+        assert!(w.iter().any(|w| w.contains("scrive e rivede")), "{w:?}");
+        assert!(w.iter().any(|w| w.contains("non potrà scrivere")), "agy da solo non scrive: {w:?}");
+        assert_eq!(c.mission.rounds(), 5);
+        assert!(parse("[mission]\nwriter = \"melchor\"").is_err(), "un refuso nel nome è un errore");
+        assert!(parse("[mission]\ndir = \"relativa\"").unwrap().mission.dir().is_none());
     }
 
     #[test]

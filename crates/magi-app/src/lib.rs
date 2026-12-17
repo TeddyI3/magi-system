@@ -11,17 +11,20 @@
 //! - `deliberation`: le votazioni del consiglio
 //! - `questions`: le domande `??` e le risposte
 //! - `supervision`: SEELE (allarmi e giudizi)
+//! - [`mission`]: le missioni (`:missione`, F3)
 
 mod builtins;
 mod deliberation;
 pub mod editor;
 mod input;
+pub mod mission;
 mod questions;
 mod supervision;
 pub mod view;
 
 pub use editor::LineEditor;
 pub use input::Key;
+pub use mission::{Mission, MissionMsg, Stage};
 
 use magi_backends::{Place, Reply};
 use magi_config::Config;
@@ -46,6 +49,7 @@ pub enum Msg {
     Vote { case_id: u32, node: NodeId, result: Result<(Vote, Reply), String>, place: Place },
     Answer { by: Responder, question: String, context: String, result: Result<Reply, String>, place: Place },
     Ruling { target: Target, result: Result<(Ruling, Reply), String>, place: Place },
+    Mission { id: u32, msg: MissionMsg },
 }
 
 /// Su cosa SEELE sta dando il suo giudizio.
@@ -88,6 +92,10 @@ pub enum NodeState {
     Voting,
     Voted(Verdict),
     Error,
+    /// Scrive il codice di una missione.
+    Writing,
+    /// Rivede il codice di una missione.
+    Reviewing,
 }
 
 #[derive(Debug)]
@@ -124,7 +132,7 @@ impl Usage {
         (total > 0).then(|| self.calls_local * 100 / total)
     }
 
-    fn account(&mut self, reply: &Reply, place: Place) {
+    pub(crate) fn account(&mut self, reply: &Reply, place: Place) {
         match place {
             Place::Demo => {}
             Place::Local => self.calls_local += 1,
@@ -212,6 +220,10 @@ pub struct App {
     pub running: Option<Running>,
     pub deliberation: Option<Deliberation>,
     next_case: u32,
+    pub mission: Option<Mission>,
+    next_mission: u32,
+    /// Il primo Ctrl+D con una missione aperta avvisa; il secondo esce.
+    quit_armed: bool,
     pub suggestion: Option<Suggestion>,
     /// Un programma interattivo che vuole il terminale reale: lo esegue l'interfaccia.
     pub pending_direct: Option<String>,
@@ -224,7 +236,7 @@ impl App {
     pub fn new(cfg: Config, nodes: [Node; 3], seele: Seele) -> App {
         let (tx, rx) = std::sync::mpsc::channel();
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-        let branch = magi_shell::git_branch(&cwd);
+        let branch = magi_git::branch(&cwd);
         App {
             cfg,
             nodes,
@@ -243,6 +255,9 @@ impl App {
             running: None,
             deliberation: None,
             next_case: 1,
+            mission: None,
+            next_mission: 1,
+            quit_armed: false,
             suggestion: None,
             pending_direct: None,
             quit: false,
@@ -253,6 +268,35 @@ impl App {
 
     pub fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id.index()]
+    }
+
+    /// Lo stato da mostrare per un nodo: una domanda o un voto in corso vincono
+    /// sul lavoro di una missione, che continua sotto.
+    pub fn node_status(&self, id: NodeId) -> NodeState {
+        let base = self.node_state[id.index()];
+        let Some(m) = self.mission.as_ref().filter(|_| base == NodeState::Idle) else { return base };
+        match m.stage {
+            Stage::Writing if m.crew.writer.id == id => NodeState::Writing,
+            Stage::Reviewing if m.crew.reviewer.id == id => NodeState::Reviewing,
+            _ => base,
+        }
+    }
+
+    /// Ctrl+D o `exit`: con una missione aperta serve una conferma.
+    pub(crate) fn request_quit(&mut self) {
+        if let Some(m) = &self.mission
+            && !self.quit_armed
+        {
+            self.quit_armed = true;
+            let what = if m.running() {
+                "è in corso: uscendo viene annullata e la sua copia tolta"
+            } else {
+                "aspetta la tua decisione: uscendo la sua copia resta"
+            };
+            self.screen.say(format!("⟐ la missione #{:04} {what} · ripeti per uscire", m.id), Ink::Accent);
+            return;
+        }
+        self.quit = true;
     }
 
     /// Il prompt: cartella, ramo git, freccia che segnala l'ultimo codice d'uscita.
@@ -281,7 +325,7 @@ impl App {
 
     fn execute(&mut self, cmd: String) {
         let prog = magi_shell::program(&cmd);
-        if self.cfg.interactive.iter().any(|p| p == &prog) {
+        if magi_shell::needs_terminal(&cmd, &self.cfg.interactive) {
             self.screen.log(vec![Seg::new(format!("{prog} → terminale diretto"), Ink::Soft)]);
             self.pending_direct = Some(cmd);
             return;
@@ -299,7 +343,7 @@ impl App {
     /// Da chiamare quando un programma interattivo restituisce il terminale.
     pub fn after_direct(&mut self, cmd: &str, code: i32) {
         self.session.last_exit = code;
-        self.session.branch = magi_shell::git_branch(&self.session.cwd);
+        self.session.branch = magi_git::branch(&self.session.cwd);
         if code != 0 {
             self.screen.say(format!("[{cmd}: uscita {code}]"), Ink::Muted);
         }
@@ -318,7 +362,7 @@ impl App {
                     let prog = magi_shell::program(&r.cmd);
                     self.screen.log(vec![Seg::new(format!("{prog} → uscita {code}"), Ink::Alert)]);
                 }
-                self.session.branch = magi_shell::git_branch(&self.session.cwd);
+                self.session.branch = magi_git::branch(&self.session.cwd);
             }
         }
     }
@@ -333,6 +377,7 @@ impl App {
                     self.on_answer(by, question, context, result, place)
                 }
                 Msg::Ruling { target, result, place } => self.on_ruling(target, result, place),
+                Msg::Mission { id, msg } => self.on_mission(id, msg),
             }
         }
     }

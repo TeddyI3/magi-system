@@ -12,7 +12,7 @@ impl App {
     pub(super) fn start_deliberation(&mut self, cmd: String, risk: Risk) {
         let id = self.next_case;
         self.next_case += 1;
-        let git = magi_shell::git_status(&self.session.cwd);
+        let git = magi_git::status(&self.session.cwd);
         let cwd = self.session.cwd.display().to_string();
         self.screen.log(vec![
             Seg::new("審議 ", Ink::Alert),

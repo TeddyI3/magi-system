@@ -7,12 +7,14 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+signal-hook.workspace = true
 magi-app.workspace = true
 magi-backends.workspace = true
 magi-config.workspace = true
 magi-council.workspace = true
+magi-git.workspace = true
+magi-mission.workspace = true
 magi-router.workspace = true
-magi-shell.workspace = true
 magi-text.workspace = true
 magi-tui.workspace = true
 

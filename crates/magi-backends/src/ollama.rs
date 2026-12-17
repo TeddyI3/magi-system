@@ -1,7 +1,7 @@
 //! Ollama: `ollama run <modello>`, tutto in locale. Il prompt (sistema + utente)
 //! arriva su stdin; con uno schema chiede JSON con `--format json`.
 
-use super::process::run;
+use super::process::{Job, run};
 use super::{Call, Reply, fail, merged, plain_reply, strings};
 use anyhow::Result;
 use std::path::Path;
@@ -16,7 +16,8 @@ pub(super) fn argv(model: &str, json: bool) -> Vec<String> {
 }
 
 pub(super) fn complete(model: &str, call: &Call, cwd: &Path) -> Result<Reply> {
-    let o = run(&argv(model, call.schema.is_some()), Some(&merged(call)), cwd, call.timeout)?;
+    let (argv, prompt) = (argv(model, call.schema.is_some()), merged(call));
+    let o = run(&Job::new(&argv, cwd, call.timeout).stdin(&prompt).cancel(call.cancel))?;
     if !o.ok {
         return Err(fail("ollama", &o));
     }

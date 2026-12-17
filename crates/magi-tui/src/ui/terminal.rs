@@ -66,7 +66,8 @@ fn command_line(f: &mut Frame, app: &App, area: Rect) {
     let skip = typed_w.saturating_sub(avail);
     spans.push(Span::styled(skip_width(&shown, skip), Style::new().fg(TEXT)));
     f.render_widget(Paragraph::new(Line::from(spans)), inner);
-    if app.deliberation.is_none() {
+    let covered = app.deliberation.is_some() || app.mission.as_ref().is_some_and(|m| m.open);
+    if !covered {
         let x = inner.x + (prefix_w + typed_w - skip) as u16;
         f.set_cursor_position(Position { x: x.min(inner.right().saturating_sub(1)), y: inner.y });
     }

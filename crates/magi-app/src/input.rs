@@ -1,6 +1,7 @@
 //! Tasti e invio. I tasti arrivano già tradotti dall'interfaccia in [`Key`]:
 //! l'app non sa quale libreria di terminale li ha letti. Durante una
-//! deliberazione vanno alla finestra del consiglio, altrimenti alla riga di comando.
+//! deliberazione vanno alla finestra del consiglio, con la finestra della
+//! missione aperta vanno a lei, altrimenti alla riga di comando.
 
 use super::view::{Ink, Seg};
 use super::{App, Lamp};
@@ -34,12 +35,16 @@ impl App {
             self.on_deliberation_key(key);
             return;
         }
+        if self.mission.as_ref().is_some_and(|m| m.open) {
+            self.on_mission_key(key);
+            return;
+        }
         match key {
             Key::Ctrl('c') => match &self.running {
                 Some(r) => magi_shell::interrupt(r.pid),
                 None => self.editor.clear(),
             },
-            Key::Ctrl('d') if self.editor.is_empty() => self.quit = true,
+            Key::Ctrl('d') if self.editor.is_empty() => self.request_quit(),
             Key::Ctrl('u') => self.editor.clear(),
             Key::Ctrl('l') => self.screen.clear(),
             Key::Ctrl(' ') => self.editor.prefix("?? "),
@@ -57,6 +62,10 @@ impl App {
             Key::Tab => self.take_suggestion(),
             Key::Esc => self.suggestion = None,
             Key::F(2) => self.screen.show_council = !self.screen.show_council,
+            Key::F(3) => match self.mission.as_mut() {
+                Some(m) => m.open = true,
+                None => self.screen.log(vec![Seg::new("nessuna missione · :missione <richiesta>", Ink::Soft)]),
+            },
             Key::Enter => self.submit(),
             _ => {}
         }
@@ -93,6 +102,10 @@ impl App {
             Intent::Ask(q) => {
                 self.echo(&line);
                 self.ask(q);
+            }
+            Intent::Mission(brief) => {
+                self.echo(&line);
+                self.start_mission(brief);
             }
             Intent::Bypass(cmd) => {
                 self.echo(&line);
