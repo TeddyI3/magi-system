@@ -7,8 +7,10 @@
 //! - [`compact`]: the same things for a small terminal.
 
 use super::glyphs::{KANJI_SIZE, hazard, large};
-use super::text::{ends, fit, wrap};
-use super::widgets::{badge, boxed, button, gauge, hexagon, key, pulse, rule, spaced, spinner, verdict_color};
+use super::text::{ends, fit, truncate, wrap};
+use super::widgets::{
+    Hue, badge, boxed, button, framed, gauge, hexagon, key, plate, pulse, rule, spaced, spinner, verdict_color,
+};
 use super::{View, page_title};
 use crate::theme::*;
 use magi_app::{Deliberation, Watch};
@@ -40,9 +42,15 @@ fn class_color(d: &Deliberation) -> Color {
     if d.risk.class == RiskClass::Irreversible { RED } else { AMBER }
 }
 
+/// Rows of the top: a low terminal does without the rule under the title.
+fn top_rows(area: Rect) -> u16 {
+    if area.height >= 34 { 3 } else { 2 }
+}
+
 /// Tape, title and the facts of the request: the top of both large pages.
 fn top(f: &mut Frame, d: &Deliberation, area: Rect, kanji: &str, title: &str, colors: (Color, Color), tape: Color) {
-    let [stripe, head, under] = Layout::vertical([Constraint::Length(1); 3]).areas(area);
+    let [stripe, head, under] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0)]).areas(area);
     f.render_widget(Paragraph::new(hazard(stripe.width, tape)), stripe);
     let right = vec![
         Span::styled(format!("request #{:04} · class ", d.id), fg(DIM)),
@@ -61,13 +69,13 @@ fn caught(f: &mut Frame, d: &Deliberation, area: Rect) -> u16 {
         wrap(vec![Span::styled("❯ ", bold(AMBER)), Span::styled(d.cmd.replace('\n', " ↵ "), bold(TEXT))], width, 2);
     cmd.truncate(3);
     let rows = cmd.len() as u16 + 2;
-    f.render_widget(Paragraph::new(Line::styled("COMMAND INTERCEPTED", fg(DIM))), Rect { height: 1, ..area });
-    let frame = Rect { y: area.y + 1, height: rows, ..area };
-    let inner = boxed(f, frame, "", class_color(d), mix(BG, class_color(d), 0.06));
+    let frame = Rect { height: rows, ..area };
+    let inner = boxed(f, frame, "COMMAND INTERCEPTED", class_color(d), BG);
     f.render_widget(Paragraph::new(cmd), inner);
     let why = Line::styled(format!("detected: {}", d.risk.reasons.join(" · ")), fg(DIM));
-    f.render_widget(Paragraph::new(fit(why, area.width as usize)), Rect { y: frame.bottom(), height: 1, ..area });
-    rows + 2
+    let below = Rect { y: frame.bottom(), height: 1, ..inset(area) };
+    f.render_widget(Paragraph::new(fit(why, below.width as usize)), below);
+    rows + 1
 }
 
 fn inset(area: Rect) -> Rect {
@@ -76,21 +84,24 @@ fn inset(area: Rect) -> Rect {
 
 fn council(f: &mut Frame, v: &View, d: &Deliberation, area: Rect) {
     let [head, body, foot] =
-        Layout::vertical([Constraint::Length(3), Constraint::Min(10), Constraint::Length(5)]).areas(area);
+        Layout::vertical([Constraint::Length(top_rows(area)), Constraint::Min(10), Constraint::Length(5)]).areas(area);
     let (kanji, title) = if d.outcome.is_some() { ("決議", "RESOLUTION") } else { ("審議中", "DELIBERATION") };
     top(f, d, head, kanji, title, (RED, AMBER), AMBER);
 
     let body = inset(body);
     let used = caught(f, d, body) + 1;
     let rest = Rect { y: body.y + used, height: body.height.saturating_sub(used), ..body };
-    let columns = Layout::horizontal([Constraint::Ratio(1, 3); 3]).spacing(3).split(rest);
-    // Large kanji need a hexagon of twelve rows and five more for the reasons.
-    let tall = rest.height >= 17 && columns.iter().all(|c| c.width >= KANJI_SIZE.0 + 10);
+    let columns = Layout::horizontal([Constraint::Ratio(1, 3); 3]).spacing(2).split(rest);
+    // Large kanji need a hexagon of twelve rows, as long as no reason is cut for them.
+    let reasons = NodeId::ALL.into_iter().zip(columns.iter()).map(|(id, c)| says(d, id, c.width).len() as u16 + 2);
+    let reasons = reasons.max().unwrap_or(0).max(6);
+    let tall = rest.height >= 12 + reasons && columns.iter().all(|c| c.width >= KANJI_SIZE.0 + 8);
     let rows = if tall { 12 } else { 6 };
     for (id, column) in NodeId::ALL.into_iter().zip(columns.iter()) {
         let hex = Rect { height: rows.min(column.height), ..*column };
         node(f, v, d, id, hex, tall);
-        let below = Rect { y: column.y + rows, height: column.height.saturating_sub(rows), ..*column };
+        let top = rows + (rest.height > rows + reasons) as u16;
+        let below = Rect { y: column.y + top, height: column.height.saturating_sub(top), ..*column };
         reason(f, v, d, id, below);
     }
     bottom(f, v, d, foot);
@@ -119,7 +130,7 @@ fn node(f: &mut Frame, v: &View, d: &Deliberation, id: NodeId, area: Rect, tall:
         Some(x) => {
             let color = verdict_color(x.verdict);
             if tall {
-                content.extend(large(x.verdict.kanji(), color, 2));
+                content.extend(large(x.verdict.kanji(), color, fill, 2));
             } else {
                 content.push(Line::styled(spaced_wide(x.verdict.kanji()), bold(color)));
             }
@@ -129,32 +140,37 @@ fn node(f: &mut Frame, v: &View, d: &Deliberation, id: NodeId, area: Rect, tall:
             }
         }
     }
-    f.render_widget(
-        Paragraph::new(hexagon(area.width as usize, area.height as usize, edge, Some(fill), content)),
-        area,
-    );
+    let hue = Hue { edge, fill, behind: BG };
+    f.render_widget(Paragraph::new(hexagon(area.width as usize, area.height as usize, hue, content)), area);
 }
 
 fn spaced_wide(kanji: &str) -> String {
     kanji.chars().map(String::from).collect::<Vec<_>>().join(" ")
 }
 
-fn reason(f: &mut Frame, v: &View, d: &Deliberation, id: NodeId, area: Rect) {
-    let Some(x) = &d.votes[id.index()] else { return };
-    let denied = x.verdict == Verdict::Deny;
-    let width = area.width.saturating_sub(4) as usize;
-    let about =
-        format!("{} · {} · confidence {:.2}", id.role().to_uppercase(), v.app.node(id).backend.label(), x.confidence);
-    let mut lines = vec![fit(Line::styled(about, fg(DIM)), width)];
-    lines.extend(wrap(vec![Span::styled(x.reason.clone(), fg(if denied { TEXT } else { SOFT }))], width, 0));
+/// What a node says about its vote, for a box of this width. Empty until it votes.
+fn says(d: &Deliberation, id: NodeId, width: u16) -> Vec<Line<'static>> {
+    let Some(x) = &d.votes[id.index()] else { return Vec::new() };
+    let width = width.saturating_sub(4) as usize;
+    let color = if x.verdict == Verdict::Deny { TEXT } else { SOFT };
+    let mut lines = wrap(vec![Span::styled(x.reason.clone(), fg(color))], width, 0);
     // The proposal that `s` would take is already at the bottom of the page.
     if let Some(s) = x.safer.as_ref().filter(|s| d.safer.as_ref() != Some(s)) {
         let cmd = Span::styled(s.replace('\n', " ↵ "), fg(TEAL));
         lines.extend(wrap(vec![Span::styled("proposes ", fg(DIM)), cmd], width, 2));
     }
+    lines
+}
+
+fn reason(f: &mut Frame, v: &View, d: &Deliberation, id: NodeId, area: Rect) {
+    let Some(x) = &d.votes[id.index()] else { return };
+    let lines = says(d, id, area.width);
     let frame = Rect { height: (lines.len() as u16 + 2).min(area.height), ..area };
-    let (edge, fill) = if denied { (RED, mix(BG, RED, 0.06)) } else { (RULE, BG) };
-    let inner = boxed(f, frame, "", edge, fill);
+    let edge = if x.verdict == Verdict::Deny { RED } else { RULE };
+    let sure = format!(" · {:.2}", x.confidence);
+    let who = format!("{} · {}", id.role().to_uppercase(), v.app.node(id).backend.label());
+    let title = format!("{}{sure}", truncate(&who, (area.width as usize).saturating_sub(6 + sure.len())));
+    let inner = boxed(f, frame, &title, edge, BG);
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -231,7 +247,7 @@ fn verdict(v: &View, d: &Deliberation) -> (String, Color) {
 
 fn watcher(f: &mut Frame, v: &View, d: &Deliberation, area: Rect) {
     let [head, body, foot] =
-        Layout::vertical([Constraint::Length(3), Constraint::Min(10), Constraint::Length(5)]).areas(area);
+        Layout::vertical([Constraint::Length(top_rows(area)), Constraint::Min(10), Constraint::Length(5)]).areas(area);
     let (alarms, ruling) = match &d.seele {
         Watch::Ruled(a, r) => (a, Some(r)),
         Watch::Reviewing(a) => (a, None),
@@ -241,51 +257,39 @@ fn watcher(f: &mut Frame, v: &View, d: &Deliberation, area: Rect) {
     top(f, d, head, kanji, title, (CRIMSON, CRIMSON), CRIMSON);
     let [left, right] = Layout::horizontal([Constraint::Min(40), Constraint::Length(46)]).spacing(3).areas(inset(body));
 
-    // What the council said, as a list: the stage is SEELE's now.
-    let mut y = left.y + caught(f, d, left) + 1;
-    let mut line = |f: &mut Frame, l: Line<'static>| {
-        if y < left.bottom() {
-            f.render_widget(Paragraph::new(l), Rect { y, height: 1, ..left });
+    // What the council said, as a list: the stage is SEELE's now. Every vote and every
+    // alarm stays in sight: in a low terminal the longest reasons are cut first.
+    let mut y = left.y + caught(f, d, left);
+    let alarm_rows = alarms.len() as u16 + 2;
+    let votes: Vec<_> = NodeId::ALL.iter().filter(|id| d.votes[id.index()].is_some()).collect();
+    let mut texts: Vec<_> = votes.iter().map(|id| says(d, **id, left.width)).collect();
+    let free = left.bottom().saturating_sub(y + 1 + alarm_rows + 2 * votes.len() as u16) as usize;
+    let rows = |t: &[Vec<Line>]| t.iter().map(Vec::len).sum::<usize>();
+    while rows(&texts) > free
+        && let Some(t) = texts.iter_mut().max_by_key(|t| t.len()).filter(|t| t.len() > 1)
+    {
+        t.pop();
+        if let Some(last) = t.last_mut() {
+            let style = last.spans.first().map_or(Style::new(), |s| s.style);
+            *last = Line::styled(truncate(&format!("{last} …"), left.width.saturating_sub(4) as usize), style);
         }
-        y += 1;
+    }
+    let mut spare = free.saturating_sub(rows(&texts)) as u16;
+    let mut blank = || {
+        let one = spare.min(1);
+        spare -= one;
+        one
     };
-    line(f, Line::styled("COUNCIL VOTE", fg(DIM)));
-    for id in NodeId::ALL {
+    y += blank();
+    for (id, lines) in votes.into_iter().zip(texts) {
         let Some(x) = &d.votes[id.index()] else { continue };
-        let denied = x.verdict == Verdict::Deny;
-        let width = left.width.saturating_sub(4) as usize;
-        let says = wrap(
-            vec![Span::styled(x.reason.clone(), fg(if denied { TEXT } else { SOFT }))],
-            width.saturating_sub(34),
-            0,
-        );
-        let frame = Rect { y, height: says.len() as u16 + 2, ..left };
-        if frame.bottom() > left.bottom() {
-            break;
-        }
-        let (edge, fill) = if denied { (RED, mix(BG, RED, 0.06)) } else { (RULE, BG) };
-        let inner = boxed(f, frame, "", edge, fill);
-        let who = format!("{:<15}", id.title());
-        let what = format!("{} {}", x.verdict.kanji(), x.verdict.label());
-        let pad = 18usize.saturating_sub(Line::raw(what.clone()).width());
-        let rows: Vec<Line> = says
-            .into_iter()
-            .enumerate()
-            .map(|(i, l)| {
-                let mut spans = if i == 0 {
-                    vec![
-                        Span::styled(who.clone(), bold(node_color(id))),
-                        Span::styled(what.clone(), bold(verdict_color(x.verdict))),
-                        Span::raw(" ".repeat(pad + 1)),
-                    ]
-                } else {
-                    vec![Span::raw(" ".repeat(34))]
-                };
-                spans.extend(l.spans);
-                Line::from(spans)
-            })
-            .collect();
-        f.render_widget(Paragraph::new(rows), inner);
+        let title = vec![
+            Span::styled(id.title(), bold(node_color(*id))),
+            Span::styled(format!("  {} {}", x.verdict.kanji(), x.verdict.label()), bold(verdict_color(x.verdict))),
+        ];
+        let frame = Rect { y, height: lines.len() as u16 + 2, ..left }.intersection(left);
+        let inner = framed(f, frame, title, if x.verdict == Verdict::Deny { RED } else { RULE }, BG);
+        f.render_widget(Paragraph::new(lines), inner);
         y = frame.bottom();
     }
     let yes = d.votes.iter().flatten().filter(|x| x.verdict == Verdict::Approve).count();
@@ -299,58 +303,54 @@ fn watcher(f: &mut Frame, v: &View, d: &Deliberation, area: Rect) {
         Span::styled(format!("{word} {yes}/3"), bold(color)),
         Span::styled(" → execution suspended", fg(DIM)),
     ]);
-    if y < left.bottom() {
-        f.render_widget(Paragraph::new(said), Rect { y, height: 1, ..left });
-    }
-    let frame = Rect { y: y + 2, height: alarms.len() as u16 + 2, ..left };
-    if frame.bottom() <= left.bottom() {
-        let inner = boxed(f, frame, "ALARMS FIRED · rules in the code", mix(BG, CRIMSON, 0.5), mix(BG, CRIMSON, 0.04));
-        let rows: Vec<Line> = alarms
-            .iter()
-            .map(|a| {
-                let name = Span::styled(format!("{} ", a.trigger.label()), bold(CRIMSON));
-                fit(Line::from(vec![name, Span::styled(a.detail.clone(), fg(SOFT))]), inner.width as usize)
-            })
-            .collect();
-        f.render_widget(Paragraph::new(rows), inner);
-    }
+    f.render_widget(Paragraph::new(said), Rect { y, height: 1, ..inset(left) }.intersection(left));
+    let frame = Rect { y: y + 1 + blank(), height: alarm_rows, ..left }.intersection(left);
+    let inner = boxed(f, frame, "ALARMS FIRED · rules in the code", mix(BG, CRIMSON, 0.5), BG);
+    let rows: Vec<Line> = alarms
+        .iter()
+        .map(|a| {
+            let name = Span::styled(format!("{} ", a.trigger.label()), bold(CRIMSON));
+            fit(Line::from(vec![name, Span::styled(a.detail.clone(), fg(SOFT))]), inner.width as usize)
+        })
+        .collect();
+    f.render_widget(Paragraph::new(rows), inner);
 
     monolith(f, v, d, right);
     bottom(f, v, d, foot);
 }
 
-/// The black slab, and below it what SEELE has to say.
+/// The black slab, and below it what SEELE has to say. The slab gives up its number
+/// when the ruling needs the room.
 fn monolith(f: &mut Frame, v: &View, d: &Deliberation, area: Rect) {
     let black = Color::Rgb(0, 0, 0);
     let ruling = if let Watch::Ruled(_, r) = &d.seele { Some(r) } else { None };
     let glow = if ruling.is_some() { CRIMSON } else { mix(mix(black, CRIMSON, 0.45), CRIMSON, pulse(v)) };
-    let slab = Rect { height: 16.min(area.height), ..area };
-    let inner = boxed(f, slab, "", mix(BG, CRIMSON, 0.5), black);
-    let mut art = vec![Line::raw("")];
-    art.extend(large("SEELE", glow, 2));
-    art.push(Line::raw(""));
-    art.extend(large("01", glow, 2));
-    art.extend([Line::raw(""), Line::styled(spaced("SOUND ONLY"), bold(glow))]);
-    let art: Vec<Line> = art.into_iter().map(|l| l.centered()).collect();
-    f.render_widget(Paragraph::new(art), inner);
-
-    let below = Rect { y: slab.bottom() + 1, height: area.height.saturating_sub(slab.height + 1), ..area };
-    let width = below.width as usize;
     let seele = &v.app.supervisor.seele;
     let mut lines = match ruling {
         Some(r) => {
-            let mut l = vec![Line::from(vec![
-                Span::styled("拒否  ", bold(CRIMSON)),
-                Span::styled(spaced("VETO"), bold(CRIMSON)),
-            ])];
-            l.push(Line::raw(""));
-            l.extend(wrap(vec![Span::styled(r.reason().to_string(), fg(TEXT))], width, 0));
+            let head = Line::styled(format!("拒否  {}", spaced("VETO")), bold(CRIMSON));
+            let mut l = vec![head, Line::raw("")];
+            l.extend(wrap(vec![Span::styled(r.reason().to_string(), fg(TEXT))], area.width as usize, 0));
             l
         }
         None => vec![Line::styled(format!("{} {}", spinner(v), spaced("REVIEWING")), bold(CRIMSON))],
     };
+    let whole = area.height as usize > 16 + lines.len();
     lines.push(Line::raw(""));
     lines.push(Line::styled(format!("{} · {}", seele.label(), seele.place_label()), fg(DIM)));
+
+    let mut art = vec![Line::raw("")];
+    art.extend(large("SEELE", glow, black, 2));
+    if whole {
+        art.push(Line::raw(""));
+        art.extend(large("01", glow, black, 2));
+        art.push(Line::raw(""));
+    }
+    art.push(Line::styled(spaced(if whole { "SOUND ONLY" } else { "01 · SOUND ONLY" }), bold(glow)));
+    let slab = Rect { height: (if whole { 16 } else { art.len() as u16 + 3 }).min(area.height), ..area };
+    let inner = plate(f, slab, mix(BG, CRIMSON, 0.5), black);
+    f.render_widget(Paragraph::new(art.into_iter().map(Line::centered).collect::<Vec<_>>()), inner);
+    let below = Rect { y: slab.bottom() + 1, height: area.height.saturating_sub(slab.height + 1), ..area };
     f.render_widget(Paragraph::new(lines), below);
 }
 

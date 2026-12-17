@@ -4,7 +4,7 @@
 
 use super::View;
 use super::text::{ends, fit, spans, truncate};
-use super::widgets::{boxed, busy, hexagon, pulse, spaced, spinner, verdict_color};
+use super::widgets::{Hue, boxed, busy, hexagon, plate, pulse, spaced, spinner, verdict_color};
 use crate::theme::*;
 use magi_app::{Lamp, Mission, NodeState, Stage};
 use magi_council::NodeId;
@@ -32,10 +32,12 @@ pub(super) fn draw(f: &mut Frame, v: &View, area: Rect, air: u16) {
     let task_rows = take(card, 5);
     let load_rows = take(true, bars + 2);
     let gap = take(true, 1);
-    let [title, watcher, top, bottom, _, load_area, task, log] = Layout::vertical([
+    let between = take(true, 1);
+    let [title, watcher, top, _, bottom, _, load_area, task, log] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(4),
         Constraint::Length(6),
+        Constraint::Length(between),
         Constraint::Length(6),
         Constraint::Length(gap),
         Constraint::Length(load_rows),
@@ -51,9 +53,8 @@ pub(super) fn draw(f: &mut Frame, v: &View, area: Rect, air: u16) {
     );
     f.render_widget(Paragraph::new(head), title);
     seele(f, v, watcher);
-    let wide = (top.width * 3 / 5).clamp(24, 30).min(top.width);
-    node(f, v, NodeId::Balthasar, Rect { x: top.x + (top.width - wide) / 2, width: wide, ..top });
     let half = bottom.width / 2;
+    node(f, v, NodeId::Balthasar, Rect { x: top.x + (top.width - half) / 2, width: half, ..top });
     node(f, v, NodeId::Casper, Rect { width: half, ..bottom });
     node(f, v, NodeId::Melchior, Rect { x: bottom.right() - half, width: half, ..bottom });
     if load_rows > 0 {
@@ -80,23 +81,24 @@ fn seele(f: &mut Frame, v: &View, area: Rect) {
     let working = sup.seele.enabled && matches!(sup.lamp, Lamp::Reviewing | Lamp::Answering);
     let awake = sup.seele.enabled && sup.lamp != Lamp::Asleep;
     let fill = mix(PANEL, CRIMSON, if working { 0.10 + pulse(v) * 0.12 } else { 0.04 });
-    let inner = boxed(f, area, "", if awake { CRIMSON } else { mix(PANEL, CRIMSON, 0.35) }, fill);
+    let inner = plate(f, area, if awake { CRIMSON } else { mix(PANEL, CRIMSON, 0.45) }, fill);
     let width = inner.width as usize;
+    // The monolith: 音声, "sound", under its number.
     let slab = |s: &'static str| {
-        Span::styled(s, Style::new().fg(if awake { CRIMSON } else { mix(PANEL, CRIMSON, 0.5) }).bg(Color::Rgb(0, 0, 0)))
+        Span::styled(s, bold(Color::Rgb(0, 0, 0)).bg(if awake { CRIMSON } else { mix(PANEL, CRIMSON, 0.7) }))
     };
     let vetoes = match sup.vetoes {
         1 => "1 veto".to_string(),
         n => format!("{n} vetoes"),
     };
     let mut model = format!("  supervisor · {} · {} · {vetoes}", sup.seele.label(), sup.seele.place_label());
-    if model.chars().count() + 2 > width {
+    if model.chars().count() + 4 > width {
         model = model.replacen("supervisor · ", "", 1);
     }
-    let name = if width >= 38 { "  SEELE 01 · SOUND ONLY" } else { "  SEELE 01" };
+    let name = if width >= 36 { "  SEELE · SOUND ONLY" } else { "  SEELE" };
     let lines = vec![
-        ends(vec![slab("┌┐"), Span::styled(name, bold(CRIMSON))], vec![Span::styled(state, bold(color))], width),
-        fit(Line::from(vec![slab("└┘"), Span::styled(model, fg(DIM))]), width),
+        ends(vec![slab(" 01 "), Span::styled(name, bold(CRIMSON))], vec![Span::styled(state, bold(color))], width),
+        fit(Line::from(vec![slab("音声"), Span::styled(model, fg(DIM))]), width),
     ];
     f.render_widget(Paragraph::new(lines), inner);
 }
@@ -110,12 +112,9 @@ fn node(f: &mut Frame, v: &View, id: NodeId, area: Rect) {
         s if busy(s) => (mix(own, TEXT, pulse(v) * 0.5), mix(PANEL, own, 0.08 + pulse(v) * 0.10)),
         NodeState::Voted(verdict) => (verdict_color(verdict), mix(PANEL, verdict_color(verdict), 0.11)),
         NodeState::Error => (RED, mix(PANEL, RED, 0.14)),
-        _ => (own, mix(PANEL, own, 0.05)),
+        // At rest the outline is a little darker, so that work lights it up.
+        _ => (mix(PANEL, own, 0.7), mix(PANEL, own, 0.05)),
     };
-    let cli = node.backend.label();
-    let room = area.width.saturating_sub(2) as usize;
-    let who = format!("{} · {cli}", id.role());
-    let who = if who.chars().count() <= room { who } else { cli };
     let spin = spinner(v);
     let at_work = |what: &str| Line::styled(format!("{spin} {what}"), bold(TEXT));
     let status = match state {
@@ -131,15 +130,14 @@ fn node(f: &mut Frame, v: &View, id: NodeId, area: Rect) {
         NodeState::Voted(x) => Line::styled(format!("{} {}", x.kanji(), x.label()), bold(verdict_color(x))),
         NodeState::Error => Line::styled("✕ ERROR", bold(RED)),
     };
-    let mut content = vec![Line::styled(id.title(), bold(own)), Line::styled(who, fg(SOFT))];
-    if let Some(r) = mission_role {
-        content.push(Line::styled(r.to_uppercase(), bold(TEXT)));
-    }
-    content.push(status);
-    if content.len() < 4 {
-        content.push(Line::styled(node.backend.place_label(), fg(DIM)));
-    }
-    f.render_widget(Paragraph::new(hexagon(area.width as usize, 6, edge, Some(fill), content)), area);
+    let role = match mission_role {
+        Some(r) => Line::styled(r.to_uppercase(), bold(TEXT)),
+        None => Line::styled(id.role(), fg(SOFT)),
+    };
+    let cli = Line::styled(node.backend.label(), fg(DIM));
+    let content = vec![Line::styled(id.title(), bold(own)), role, status, cli];
+    let hue = Hue { edge, fill, behind: PANEL };
+    f.render_widget(Paragraph::new(hexagon(area.width as usize, 6, hue, content)), area);
 }
 
 /// What a node has done for the mission, once its part is over.

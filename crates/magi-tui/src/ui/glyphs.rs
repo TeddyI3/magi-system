@@ -3,6 +3,7 @@
 //! from Noto Sans CJK (SIL Open Font License) at 16 pixels; SEELE's letters are
 //! drawn here.
 
+use super::widgets::RISING;
 use crate::theme::*;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -81,45 +82,40 @@ fn glyph(c: char) -> Option<Pixels> {
     Some(rows.iter().map(|r| r.chars().map(|p| p == '#').collect()).collect())
 }
 
-/// `text` in large pixels, `gap` columns apart. Empty if a character has no picture.
-pub(super) fn large(text: &str, color: Color, gap: usize) -> Vec<Line<'static>> {
+/// `text` in large pixels on `fill`, `gap` columns apart, one span per cell. Empty
+/// if a character has no picture. Only lower halves are drawn, the rest is background:
+/// a block that starts at the top of its cell leaves a hairline above it.
+pub(super) fn large(text: &str, color: Color, fill: Color, gap: usize) -> Vec<Line<'static>> {
     let Some(glyphs) = text.chars().map(glyph).collect::<Option<Vec<Pixels>>>() else { return Vec::new() };
     let height = glyphs.iter().map(Vec::len).max().unwrap_or(0);
     let lit = |g: &Pixels, x: usize, y: usize| g.get(y).is_some_and(|r| r[x]);
+    let ink = Style::new().fg(fill).bg(color);
     (0..height)
         .step_by(2)
         .map(|y| {
-            let mut s = String::new();
+            let mut spans = Vec::new();
             for (i, g) in glyphs.iter().enumerate() {
                 if i > 0 {
-                    s.push_str(&" ".repeat(gap));
+                    spans.extend(vec![Span::raw(" "); gap]);
                 }
-                for x in 0..g[0].len() {
-                    s.push(match (lit(g, x, y), lit(g, x, y + 1)) {
-                        (true, true) => '█',
-                        (true, false) => '▀',
-                        (false, true) => '▄',
-                        (false, false) => ' ',
-                    });
-                }
+                spans.extend((0..g[0].len()).map(|x| match (lit(g, x, y), lit(g, x, y + 1)) {
+                    (true, true) => Span::styled(" ", ink),
+                    (true, false) => Span::styled("▄", ink),
+                    (false, true) => Span::styled("▄", fg(color)),
+                    (false, false) => Span::raw(" "),
+                }));
             }
-            Line::styled(s, fg(color))
+            Line::from(spans)
         })
         .collect()
 }
 
 /// The hazard tape: slanted bands, one row high.
 pub(super) fn hazard(width: u16, color: Color) -> Line<'static> {
-    let band = |x: usize| x % 6 < 3;
-    let s: String = (0..width as usize)
-        .map(|x| match (band(x + 5), band(x)) {
-            (true, true) => '█',
-            (true, false) => '▀',
-            (false, true) => '▄',
-            (false, false) => ' ',
-        })
-        .collect();
-    Line::from(Span::styled(s, Style::new().fg(color).bg(INK)))
+    let band = [(RISING, color, INK), (' ', INK, color), (' ', INK, color), (RISING, INK, color)];
+    let gap = [(' ', INK, INK); 2];
+    let cells = band.into_iter().chain(gap).cycle().take(width as usize);
+    Line::from(cells.map(|(c, fg, bg)| Span::styled(c.to_string(), Style::new().fg(fg).bg(bg))).collect::<Vec<_>>())
 }
 
 #[cfg(test)]
@@ -129,12 +125,12 @@ mod tests {
     #[test]
     fn every_verdict_has_its_large_kanji() {
         for word in ["承認", "否決", "条件", "拒否"] {
-            let art = large(word, TEAL, 2);
+            let art = large(word, TEAL, BG, 2);
             assert_eq!(art.len() as u16, KANJI_SIZE.1, "{word}");
             assert!(art.iter().all(|l| l.width() as u16 == KANJI_SIZE.0), "{word}");
-            assert!(art.iter().any(|l| l.to_string().contains('█')));
+            assert!(art.iter().flat_map(|l| &l.spans).any(|s| s.style.bg == Some(TEAL)));
         }
-        assert_eq!(large("SEELE", CRIMSON, 2)[0].width(), 38);
-        assert!(large("01?", CRIMSON, 2).is_empty());
+        assert_eq!(large("SEELE", CRIMSON, BG, 2)[0].width(), 38);
+        assert!(large("01?", CRIMSON, BG, 2).is_empty());
     }
 }

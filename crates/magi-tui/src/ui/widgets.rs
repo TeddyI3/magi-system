@@ -9,6 +9,7 @@ use magi_council::Verdict;
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 
@@ -66,43 +67,77 @@ pub(super) fn verdict_color(v: Verdict) -> Color {
     }
 }
 
-/// A hexagon with its corners at the sides, filled, with the content centred in it.
-/// `height` is even; the sides slant by one column per row.
-pub(super) fn hexagon(
-    width: usize,
-    height: usize,
-    edge: Color,
-    fill: Option<Color>,
-    content: Vec<Line<'static>>,
-) -> Vec<Line<'static>> {
+/// The colours of a hexagon: its outline, its inside, what lies around it.
+#[derive(Clone, Copy)]
+pub(super) struct Hue {
+    pub edge: Color,
+    pub fill: Color,
+    pub behind: Color,
+}
+
+/// Triangles that fill half a cell, corner to corner: `◢` and `◣`. These are the
+/// Powerline ones, because terminals draw them to the pixel and the sides come out
+/// straight; the geometric `◢◣` come from the font and leave gaps.
+pub(super) const RISING: char = '\u{e0ba}';
+pub(super) const FALLING: char = '\u{e0b8}';
+
+/// A hexagon with its corners at the sides and a solid outline, the content centred
+/// in it. `height` is even; the sides slant by one column per row.
+///
+/// A slanted side takes two cells: half outline and half background, then half
+/// inside and half outline. The lower sides are the same triangles with the colours
+/// swapped: terminals leave a hairline above a shape that starts at the top of its
+/// cell, so nothing here does.
+pub(super) fn hexagon(width: usize, height: usize, hue: Hue, content: Vec<Line<'static>>) -> Vec<Line<'static>> {
+    let Hue { edge, fill, behind } = hue;
     let half = height / 2;
-    let side = bold(edge);
-    let inside = fill.map_or(Style::default(), |c| Style::new().bg(c));
+    let on = |fg: Color, bg: Color| Style::new().fg(fg).bg(bg);
+    let cell = |c: char, style: Style| Span::styled(c.to_string(), style);
     // With an odd number of free rows the content sits a little higher.
     let above = (height.saturating_sub(2 + content.len())) / 2;
     let mut content = content.into_iter();
     (0..height)
         .map(|r| {
-            let (indent, left, right) = if r < half { (half - 1 - r, "╱", "╲") } else { (r - half, "╲", "╱") };
-            let inner = width.saturating_sub(2 * indent + 2);
-            let mut spans = vec![Span::raw(" ".repeat(indent)), Span::styled(left, side)];
+            let upper = r < half;
+            let indent = if upper { half - 1 - r } else { r - half };
+            let inner = width.saturating_sub(2 * indent + 4);
+            let (outer, side) =
+                if upper { (on(edge, behind), on(fill, edge)) } else { (on(behind, edge), on(edge, fill)) };
+            let (left, right) = if upper { (RISING, FALLING) } else { (FALLING, RISING) };
+            let mut spans = vec![Span::raw(" ".repeat(indent)), cell(left, outer)];
             if r == 0 || r == height - 1 {
-                spans.push(Span::styled(if r == 0 { "▔" } else { "▁" }.repeat(inner), inside.patch(side)));
+                // Where the slanted side meets the flat one the triangle is cut short.
+                let (a, b) = if upper { ('🭊', '🬿') } else { ('🭏', '🭄') };
+                let (band, colors) = if upper { ("▅", on(fill, edge)) } else { ("▃", on(edge, fill)) };
+                spans.push(cell(a, side));
+                spans.push(Span::styled(band.repeat(inner), colors));
+                spans.push(cell(b, side));
             } else {
                 let line = if r > above { content.next().unwrap_or_default() } else { Line::default() };
-                let base = line.style;
-                let line = fit(line, inner);
+                let inside = Style::new().bg(fill);
+                let base = inside.patch(line.style);
+                let line = fit(crop(line, inner), inner);
                 let pad = inner - line.width();
+                spans.push(cell(left, side));
                 spans.push(Span::styled(" ".repeat(pad / 2), inside));
-                for s in line.spans {
-                    spans.push(Span::styled(s.content, inside.patch(base).patch(s.style)));
-                }
+                spans.extend(line.spans.into_iter().map(|s| Span::styled(s.content, base.patch(s.style))));
                 spans.push(Span::styled(" ".repeat(pad - pad / 2), inside));
+                spans.push(cell(right, side));
             }
-            spans.push(Span::styled(right, side));
+            spans.push(cell(right, outer));
             Line::from(spans)
         })
         .collect()
+}
+
+/// Takes the same number of blank cells off both ends of a line that is too wide.
+fn crop(mut line: Line<'static>, max: usize) -> Line<'static> {
+    let blank = |s: Option<&Span>| s.is_some_and(|s| s.content == " " && s.style.bg.is_none());
+    while line.width() > max && blank(line.spans.first()) && blank(line.spans.last()) {
+        line.spans.pop();
+        line.spans.remove(0);
+    }
+    line
 }
 
 /// `COUNCIL` → `C O U N C I L`, the wide lettering of the titles.
@@ -119,12 +154,27 @@ pub(super) fn spaced(s: &str) -> String {
 
 /// A thin box with its title on the border. Returns the inside, one column in.
 pub(super) fn boxed(f: &mut Frame, area: Rect, title: &str, edge: Color, fill: Color) -> Rect {
-    let mut block = Block::bordered().border_style(fg(edge)).style(Style::new().bg(fill));
-    if !title.is_empty() {
-        block = block.title(Span::styled(format!(" {title} "), fg(DIM)));
-    }
+    framed(f, area, vec![Span::styled(title.to_string(), fg(DIM))], edge, fill)
+}
+
+/// The same, with a title of several colours.
+pub(super) fn framed(f: &mut Frame, area: Rect, mut title: Vec<Span<'static>>, edge: Color, fill: Color) -> Rect {
+    title.insert(0, Span::raw(" "));
+    title.push(Span::raw(" "));
+    let block = Block::bordered().border_style(fg(edge)).style(Style::new().bg(fill)).title(Line::from(title));
     let inner = block.inner(area);
     f.render_widget(block, area);
+    Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner }.intersection(area)
+}
+
+/// A filled box without a title: the thin border hugs the filling, which never
+/// shows outside it. Returns the inside, one column in.
+pub(super) fn plate(f: &mut Frame, area: Rect, edge: Color, fill: Color) -> Rect {
+    let block = Block::bordered().border_set(symbols::border::ONE_EIGHTH_WIDE).border_style(fg(edge));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let filled = Rect { y: inner.y, height: inner.height, ..area };
+    f.buffer_mut().set_style(filled, Style::new().bg(fill));
     Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner }.intersection(area)
 }
 
@@ -132,9 +182,14 @@ pub(super) fn boxed(f: &mut Frame, area: Rect, title: &str, edge: Color, fill: C
 pub(super) fn button(f: &mut Frame, area: Rect, k: &str, label: &str, color: Color, solid: bool) {
     let text = format!("[{k}] {label}");
     if solid {
+        // Half rows above and below: as tall as the buttons with a border.
         let style = Style::new().bg(color).fg(INK).add_modifier(Modifier::BOLD);
-        let lines = vec![Line::raw(""), Line::raw(text).centered(), Line::raw("")];
-        f.render_widget(Paragraph::new(lines).style(style), area);
+        let half = |style: Style| Line::styled("▄".repeat(area.width as usize), style);
+        let text = format!("{text:^w$}", w = area.width as usize);
+        f.render_widget(
+            Paragraph::new(vec![half(fg(color)), Line::styled(text, style), half(fg(PANEL).bg(color))]),
+            area,
+        );
     } else {
         let block = Block::bordered().border_style(fg(color));
         f.render_widget(Paragraph::new(Line::styled(text, bold(color)).centered()).block(block), area);
@@ -188,17 +243,27 @@ pub(super) fn scrollbar(f: &mut Frame, area: Rect, total: usize, at: usize) {
 mod tests {
     use super::*;
 
+    const HUE: Hue = Hue { edge: TEAL, fill: RAISED, behind: BG };
+
     #[test]
     fn hexagons_have_a_fixed_shape() {
         let text = || vec![Line::raw("CASPER · 3"), Line::raw("a text too long to fit inside")];
-        let widths = |h| hexagon(20, h, TEAL, Some(RAISED), text()).iter().map(|r| r.width()).collect::<Vec<_>>();
+        let widths = |h| hexagon(20, h, HUE, text()).iter().map(|r| r.width()).collect::<Vec<_>>();
         assert_eq!(widths(6), [18, 19, 20, 20, 19, 18], "the slanted sides step in, the content never spills");
         assert_eq!(widths(8), [17, 18, 19, 20, 20, 19, 18, 17]);
-        let rows = hexagon(20, 6, TEAL, None, text());
+        let rows = hexagon(20, 6, HUE, text());
         assert!(rows[2].to_string().contains("CASPER"), "centred: {rows:?}");
         for w in 0..12 {
-            assert_eq!(hexagon(w, 6, TEAL, Some(BG), text()).len(), 6);
+            assert_eq!(hexagon(w, 6, HUE, text()).len(), 6);
         }
+    }
+
+    #[test]
+    fn pictures_give_up_their_blank_margins_first() {
+        let line = || Line::from([" ", " ", "#", " ", "#", " "].map(Span::raw).to_vec());
+        assert_eq!(crop(line(), 4).to_string(), " # #");
+        assert_eq!(crop(line(), 2).to_string(), " # #", "what is drawn stays");
+        assert_eq!(crop(line(), 9).width(), 6);
     }
 
     #[test]

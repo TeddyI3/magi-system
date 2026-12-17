@@ -38,7 +38,7 @@ pub fn deliberate(node: &Node, case: &Case) -> Result<(Vote, Reply)> {
     let system = format!(
         "{}\nYou are part of a shell. The user typed a command that the router judged risky; you and the \
          other two nodes vote independently. {}\nReply only with JSON: verdict (approve | deny | \
-         conditional), reason (one or two concrete sentences in English), safer_command (a safer alternative \
+         conditional), reason (one or two short, concrete sentences in English, 30 words at most), safer_command (a safer alternative \
          command that achieves the goal, or an empty string), confidence (0–1).",
         node.id.persona(),
         prompt::RULE

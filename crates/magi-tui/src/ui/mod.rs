@@ -39,7 +39,7 @@ use widgets::{badge, spinner};
 const PANEL_MIN_WIDTH: u16 = 104;
 const PANEL_WIDTH: u16 = 46;
 /// From this width on the panel gets a little more room.
-const PANEL_WIDE_FROM: u16 = 140;
+const PANEL_WIDE_FROM: u16 = 130;
 const MIN_WIDTH: u16 = 50;
 const MIN_HEIGHT: u16 = 14;
 
@@ -284,12 +284,44 @@ mod tests {
         settle(&mut a, |a| a.deliberation.as_ref().is_some_and(|d| d.outcome.is_some()));
         let text = everywhere(&a);
         assert!(text.contains("B L O C K E D") && text.contains("--force-with-lease"), "{text}");
-        assert!(text.contains("[y] Run anyway") && text.contains('█'), "large kanji and buttons:\n{text}");
+        assert!(text.contains("[y] Run anyway") && text.contains('🭊'), "hexagons and buttons:\n{text}");
         let text = screen(&a, 120, 30);
         assert!(text.contains("D E N I E S") && text.contains("[s] Safer version"), "medium size:\n{text}");
         for (w, h) in [(80, 24), (60, 20), (50, 14)] {
             let text = screen(&a, w, h);
             assert!(text.contains("BLOCKED") && text.contains("run anyway"), "cut at {w}×{h}:\n{text}");
+        }
+    }
+
+    /// 134×31 is a common window: the large kanji and the whole reasons both fit.
+    #[test]
+    fn a_usual_window_shows_everything() {
+        let state = PrivateDir::new().unwrap();
+        let mut a = app(&state);
+        type_line(&mut a, "git push --force origin main");
+        settle(&mut a, |a| a.deliberation.as_ref().is_some_and(|d| d.outcome.is_some()));
+        let tall = |text: &str| text.lines().filter(|l| l.contains('▄')).count() > 8;
+        let say = |a: &mut App, words: usize| {
+            for vote in a.deliberation.as_mut().unwrap().votes.iter_mut().flatten() {
+                vote.reason = format!("{}finish", "reason ".repeat(words));
+                vote.safer = None;
+            }
+        };
+        say(&mut a, 24);
+        let text = screen(&a, 134, 31);
+        assert!(tall(&text) && text.matches("finish").count() == 3, "{text}");
+        say(&mut a, 50);
+        let text = screen(&a, 134, 31);
+        assert!(!tall(&text) && text.matches("finish").count() == 3, "reasons come before the kanji:\n{text}");
+
+        let alarm = Alarm { trigger: Trigger::SplitVote, detail: "one approves, one denies".into() };
+        let veto = format!("{}conclusion", "because ".repeat(40));
+        let d = a.deliberation.as_mut().unwrap();
+        d.outcome = Some(Outcome::Approved);
+        d.seele = Watch::Ruled(vec![alarm.clone(), alarm], Ruling::Veto(veto));
+        let text = screen(&a, 134, 31);
+        for part in ["MELCHIOR", "BALTHASAR", "CASPER", "split vote", "conclusion", "…"] {
+            assert!(text.contains(part), "{part} is missing:\n{text}");
         }
     }
 

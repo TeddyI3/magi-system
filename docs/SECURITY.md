@@ -125,7 +125,7 @@ removes the copy.
 
 ## Checks done
 
-- `cargo test --workspace`: 160 tests in 11 crates (units, git on real repositories, flows of the app
+- `cargo test --workspace`: 162 tests in 11 crates (units, git on real repositories, flows of the app
   without a terminal, views at nine sizes, real binary, architecture), no calls to the models.
 - `cargo clippy --workspace --all-targets`: no warnings. `unsafe` code forbidden in the whole workspace
   (`unsafe_code = "deny"`), with a single declared exception in a test.

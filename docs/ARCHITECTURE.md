@@ -155,7 +155,7 @@ for the purpose.
 | crates | 1 | 9 → 11 with the missions |
 | source files | 10 | 43 → 61 (plus 3 integration test files) |
 | largest file | 918 lines (`app.rs`) | about 640 lines (`magi-mission/src/lib.rs`, a quarter of it tests) |
-| tests | 20 | 89 → 160 |
+| tests | 20 | 89 → 162 |
 | clippy warnings | 0 | 0 (tests included) |
 
 **With the missions.** git left `magi-shell` (which now only runs the user's commands) and became
