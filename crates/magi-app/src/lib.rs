@@ -6,7 +6,7 @@
 //! - [`editor`]: the command line (cursor, history)
 //! - [`view`]: rows and semantic inks
 //! - `input`: keys and submission
-//! - `builtins`: cd, export, unset, :nodes, :help
+//! - `builtins`: cd, export, unset, :nodes, :angels, :help
 //! - `deliberation`: the council's votes
 //! - `questions`: the `??` questions and their answers
 //! - `supervision`: SEELE (alarms and rulings)
@@ -23,11 +23,11 @@ pub mod view;
 
 pub use editor::LineEditor;
 pub use input::Key;
-pub use mission::{Mission, MissionMsg, Stage, Tab};
+pub use mission::{AgentRun, Mission, MissionMsg, Stage, Tab};
 
+use magi_angels::{Angel, Choir};
 use magi_backends::{Place, Reply};
 use magi_config::Config;
-use magi_council::casting::Dispatcher;
 use magi_council::engine::Responder;
 use magi_council::seele::{Alarm, Ruling, Seele};
 use magi_council::{Node, NodeId, Outcome, Verdict, Vote};
@@ -92,12 +92,8 @@ pub enum NodeState {
     Voting,
     Voted(Verdict),
     Error,
-    /// Designs a mission.
-    Planning,
-    /// Writes the code of a mission.
-    Writing,
-    /// Reviews the code of a mission.
-    Reviewing,
+    /// Plays an archangel in a mission.
+    Playing(Angel),
 }
 
 #[derive(Debug)]
@@ -221,7 +217,7 @@ pub struct App {
     pub nodes: [Node; 3],
     pub node_state: [NodeState; 3],
     pub supervisor: Supervisor,
-    pub dispatcher: Dispatcher,
+    pub choir: Choir,
     pub session: Session,
     pub screen: Screen,
     pub editor: LineEditor,
@@ -245,7 +241,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cfg: Config, nodes: [Node; 3], seele: Seele, dispatcher: Dispatcher) -> App {
+    pub fn new(cfg: Config, nodes: [Node; 3], seele: Seele, choir: Choir) -> App {
         let (tx, rx) = std::sync::mpsc::channel();
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         let branch = magi_git::branch(&cwd);
@@ -254,7 +250,7 @@ impl App {
             nodes,
             node_state: [NodeState::Idle; 3],
             supervisor: Supervisor { seele, lamp: Lamp::Asleep, vetoes: 0, next_review: 1 },
-            dispatcher,
+            choir,
             session: Session {
                 cwd,
                 home: std::env::var("HOME").unwrap_or_default(),
@@ -290,13 +286,7 @@ impl App {
     pub fn node_status(&self, id: NodeId) -> NodeState {
         let base = self.node_state[id.index()];
         let Some(m) = self.mission.as_ref().filter(|_| base == NodeState::Idle) else { return base };
-        let Some(crew) = m.casting.as_ref().map(|c| &c.crew) else { return base };
-        match m.stage {
-            Stage::Planning if crew.planner.as_ref().is_some_and(|n| n.id == id) => NodeState::Planning,
-            Stage::Writing if crew.writer.id == id => NodeState::Writing,
-            Stage::Reviewing if crew.reviewer.id == id => NodeState::Reviewing,
-            _ => base,
-        }
+        m.at_work().filter(|a| a.node == id).last().map_or(base, |a| NodeState::Playing(a.angel))
     }
 
     /// What Enter would do with the line as it is now.

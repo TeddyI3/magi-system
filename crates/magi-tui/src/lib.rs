@@ -2,11 +2,13 @@
 //! with Ratatui what the app describes, and hands the real terminal over to
 //! interactive programs. It is the only crate that knows the graphics library.
 //!
+//! - `input`: the keyboard, in a thread of its own
 //! - `keys`: Crossterm keys → [`magi_app::Key`]
 //! - `meters`: the video memory, for the LOAD box
 //! - `theme`: palette and inks → colours
 //! - `ui`: the drawing (transcript, command line, council, vote, mission, help)
 
+mod input;
 mod keys;
 mod meters;
 mod theme;
@@ -16,8 +18,9 @@ use anyhow::Result;
 use magi_app::App;
 use magi_app::view::{Ink, Row, Seg};
 use magi_backends::Probe;
-use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
+use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
 use ratatui::crossterm::{execute, terminal};
+use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,7 +65,7 @@ pub fn banner(app: &mut App, s: &Startup) {
     }
     for (key, what) in [
         ("?? question", "ask the council"),
-        (":mission work", "have it planned, written and reviewed, then decide"),
+        (":mission work", "the archangels plan, write, test and review it; you decide"),
         ("F1", "everything else"),
     ] {
         screen.push(Row::new(vec![Seg::new(format!("{key:<16}"), Ink::Accent), Seg::new(what, Ink::Soft)]).hang(16));
@@ -80,9 +83,10 @@ pub fn run(mut app: App, stop: Arc<AtomicBool>) -> Result<()> {
     // A running mission is cancelled and its copy removed before leaving.
     let farewell = app.shutdown();
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
-    ratatui::restore();
+    // The terminal may be gone: what cannot be written is not an error.
+    let _ = ratatui::try_restore();
     for line in farewell {
-        eprintln!("{line}");
+        let _ = writeln!(std::io::stderr(), "{line}");
     }
     result
 }
@@ -91,6 +95,7 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App, stop: &AtomicB
     // The animation counter belongs to the interface, not to the app.
     let start = Instant::now();
     let mut meters = meters::Meters::default();
+    let keyboard = input::Keyboard::start();
     loop {
         meters.refresh();
         let tick = (start.elapsed().as_millis() / 50) as u64;
@@ -99,8 +104,9 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App, stop: &AtomicB
         app.clamp_scroll(limits.transcript, limits.mission);
         // Everything already typed goes in before the next drawing.
         let mut wait = Duration::from_millis(50);
-        while app.pending_direct.is_none() && !app.quit && event::poll(wait)? {
-            match event::read()? {
+        while app.pending_direct.is_none() && !app.quit {
+            let Some(e) = keyboard.next(wait)? else { break };
+            match e {
                 Event::Key(k) if k.kind == KeyEventKind::Press => {
                     if let Some(key) = keys::translate(k) {
                         app.on_key(key);
@@ -114,7 +120,7 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App, stop: &AtomicB
         app.drain();
 
         if let Some(cmd) = app.pending_direct.take() {
-            hand_over(term, app, &cmd)?;
+            keyboard.lend(|| hand_over(term, app, &cmd))?;
         }
         if app.quit || stop.load(Ordering::Relaxed) {
             return Ok(());

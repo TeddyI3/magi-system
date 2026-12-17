@@ -8,6 +8,7 @@ use super::widgets::{Hue, boxed, busy, hexagon, plate, pulse, spaced, spinner, v
 use crate::theme::*;
 use magi_app::{Lamp, Mission, NodeState, Stage};
 use magi_council::NodeId;
+use magi_mission::Verdict;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
@@ -106,7 +107,7 @@ fn seele(f: &mut Frame, v: &View, area: Rect) {
 fn node(f: &mut Frame, v: &View, id: NodeId, area: Rect) {
     let node = v.app.node(id);
     let state = v.app.node_status(id);
-    let mission_role = v.app.mission.as_ref().and_then(|m| m.roles(id));
+    let angels = v.app.mission.as_ref().map(|m| m.angels_of(id)).unwrap_or_default();
     let own = node_color(id);
     let (edge, fill) = match state {
         s if busy(s) => (mix(own, TEXT, pulse(v) * 0.5), mix(PANEL, own, 0.08 + pulse(v) * 0.10)),
@@ -124,15 +125,17 @@ fn node(f: &mut Frame, v: &View, id: NodeId, area: Rect) {
         },
         NodeState::Thinking => at_work("THINKING"),
         NodeState::Voting => at_work("VOTING"),
-        NodeState::Planning => at_work("PLANNING"),
-        NodeState::Writing => at_work("WRITING"),
-        NodeState::Reviewing => at_work("REVIEWING"),
+        NodeState::Playing(angel) => at_work(&angel.doing().to_uppercase()),
         NodeState::Voted(x) => Line::styled(format!("{} {}", x.kanji(), x.label()), bold(verdict_color(x))),
         NodeState::Error => Line::styled("✕ ERROR", bold(RED)),
     };
-    let role = match mission_role {
-        Some(r) => Line::styled(r.to_uppercase(), bold(TEXT)),
-        None => Line::styled(id.role(), fg(SOFT)),
+    // In a mission a node is the archangel it is playing, or the ones it supplies.
+    let names = angels.iter().map(|a| a.name()).collect::<Vec<_>>().join(" · ");
+    let role = match (state, angels.len()) {
+        (NodeState::Playing(angel), _) => Line::styled(angel.name(), bold(TEXT)),
+        (_, 0) => Line::styled(id.role(), fg(SOFT)),
+        (_, n) if names.chars().count() + 4 > area.width as usize => Line::styled(format!("{n} archangels"), fg(TEXT)),
+        _ => Line::styled(names, fg(TEXT)),
     };
     let cli = Line::styled(node.backend.label(), fg(DIM));
     let content = vec![Line::styled(id.title(), bold(own)), role, status, cli];
@@ -140,21 +143,21 @@ fn node(f: &mut Frame, v: &View, id: NodeId, area: Rect) {
     f.render_widget(Paragraph::new(hexagon(area.width as usize, 6, hue, content)), area);
 }
 
-/// What a node has done for the mission, once its part is over.
+/// What a node has done for the mission: its ruling, or the last thing it finished.
 fn done(m: &Mission, id: NodeId) -> Option<(String, Color)> {
-    let crew = &m.casting.as_ref()?.crew;
-    if crew.reviewer.id == id
-        && let Some(v) = m.verdict()
-    {
-        return Some((format!("{} {}", v.kanji(), v.label()), super::mission::verdict_color(v)));
+    if let Some(v) = m.verdict_of(id) {
+        // "ASKS FOR CHANGES" does not fit in a hexagon.
+        let label = if v == Verdict::Changes { "CHANGES" } else { v.label() };
+        return Some((format!("{} {label}", v.kanji()), super::mission::verdict_color(v)));
     }
-    if crew.writer.id == id && m.stage > Stage::Writing {
-        return Some(("✓ WRITTEN".into(), TEAL));
+    if let Some(a) = m.agents.iter().rev().find(|a| a.node == id && !a.at_work()) {
+        return Some(if a.error.is_some() {
+            (format!("✕ {}", a.angel.name()), RED)
+        } else {
+            (format!("✓ {}", super::mission::did(a.angel).to_uppercase()), TEAL)
+        });
     }
-    if crew.planner.as_ref().is_some_and(|n| n.id == id) && m.plan.is_some() {
-        return Some(("✓ PLANNED".into(), TEAL));
-    }
-    (crew.writer.id == id || crew.reviewer.id == id).then(|| ("○ WAITING".into(), DIM))
+    (!m.angels_of(id).is_empty()).then(|| ("○ WAITING".into(), DIM))
 }
 
 /// The video memory (a local model lives there), the share of local calls, who is at work.
@@ -182,8 +185,12 @@ fn load(f: &mut Frame, v: &View, area: Rect) {
     let share = u.local_share().unwrap_or(0);
     let note = if calls == 0 { "no calls".into() } else { format!("{share}% of {calls}") };
     lines.push(bar("Local", share as f64 / 100.0, VIOLET, note));
-    let at_work = NodeId::ALL.iter().filter(|id| busy(v.app.node_status(**id))).count();
-    lines.push(bar("Agents", at_work as f64 / 3.0, TEAL, format!("{at_work}/3 active")));
+    // In a mission the archangels count, otherwise the nodes that think or vote.
+    let (at_work, of) = match v.app.mission.as_ref().filter(|m| m.running()) {
+        Some(m) => (m.at_work().count(), v.app.cfg.angels.bounded().at_once as usize),
+        None => (NodeId::ALL.iter().filter(|id| busy(v.app.node_status(**id))).count(), 3),
+    };
+    lines.push(bar("Agents", at_work as f64 / of as f64, TEAL, format!("{at_work}/{of} active")));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -196,12 +203,12 @@ fn mission(f: &mut Frame, v: &View, area: Rect) {
     let what = if ready {
         Span::styled("ready: your decision", bold(AMBER))
     } else {
-        Span::styled(format!("{} {}", spinner(v), super::mission::doing(m.stage)), bold(TEAL))
+        Span::styled(format!("{} {}", spinner(v), super::mission::doing(m)), bold(TEAL))
     };
     let time = Span::styled(super::mission::clock(m.elapsed()), fg(DIM));
     let lines = vec![
         ends(vec![what], vec![time], width),
-        fit(super::mission::steps(v, m, true), width),
+        fit(super::mission::steps(v, m, width), width),
         Line::styled(truncate(&m.brief, width), fg(DIM)),
     ];
     f.render_widget(Paragraph::new(lines), inner);

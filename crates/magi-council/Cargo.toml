@@ -1,6 +1,6 @@
 [package]
 name = "magi-council"
-description = "The council of the three nodes, the casting of the roles, the supervisor SEELE and the shared decisions"
+description = "The council of the three nodes, the supervisor SEELE and the shared decisions"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

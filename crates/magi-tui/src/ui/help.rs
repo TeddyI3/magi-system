@@ -12,9 +12,9 @@ use ratatui::widgets::Paragraph;
 const TYPE: &[(&str, &str)] = &[
     ("any command", "runs as in a normal shell; risky ones go to the council first"),
     ("?? question", "asks the council: the router picks who answers (also Ctrl+Space)"),
-    (":mission work", "the best planner designs, the best coder writes in a copy, another one supervises, you decide"),
+    (":mission work", "the archangels explore, plan, write, test and review it in a copy; you decide"),
     ("!command", "runs without asking the council"),
-    (":nodes", "which model sits where"),
+    (":nodes  :angels", "which model sits where, and who supplies each archangel"),
     ("cd, export, unset, clear, exit", "handled by the shell itself"),
 ];
 

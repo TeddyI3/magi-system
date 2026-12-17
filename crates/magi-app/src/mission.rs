@@ -5,11 +5,15 @@
 
 use super::view::{Ink, LogEntry, Row, Seg};
 use super::{App, Key, Lamp, Msg};
+use magi_angels::{AgentEvent, Angel};
 use magi_council::NodeId;
 use magi_council::engine::Responder;
 use magi_council::seele::{self, Alarm, Ruling};
 use magi_mission::diff::DiffLine;
-use magi_mission::{self as mission, CANCELLED, Casting, Event, Phase, Plan, Report, Review, Severity, Team, Verdict};
+use magi_mission::review::strictest;
+use magi_mission::{
+    self as mission, CANCELLED, Casting, Event, Finding, Phase, Plan, Report, Review, Severity, Team, Trial, Verdict,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,8 +27,11 @@ const DIFF_BYTES: usize = 2_000_000;
 pub enum Stage {
     Preparing,
     Casting,
+    Exploring,
     Planning,
+    /// Michael writes, or Raphael fixes.
     Writing,
+    Testing,
     Reviewing,
     Supervising,
     /// The work is ready: the user decides.
@@ -35,6 +42,7 @@ pub enum Stage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Activity,
+    Angels,
     Plan,
     Files,
     Review,
@@ -42,11 +50,12 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [Tab::Activity, Tab::Plan, Tab::Files, Tab::Review, Tab::Diff];
+    pub const ALL: [Tab; 6] = [Tab::Activity, Tab::Angels, Tab::Plan, Tab::Files, Tab::Review, Tab::Diff];
 
     pub fn label(self) -> &'static str {
         match self {
             Tab::Activity => "Activity",
+            Tab::Angels => "Angels",
             Tab::Plan => "Plan",
             Tab::Files => "Files",
             Tab::Review => "Review",
@@ -67,6 +76,30 @@ pub enum MissionMsg {
     Done(Result<Box<Report>, String>),
 }
 
+/// An agent of the mission, at work or done.
+#[derive(Clone, Debug)]
+pub struct AgentRun {
+    id: u32,
+    pub angel: Angel,
+    pub node: NodeId,
+    pub model: String,
+    pub task: String,
+    started: Instant,
+    /// How long it worked, once it is done.
+    pub took: Option<Duration>,
+    pub error: Option<String>,
+}
+
+impl AgentRun {
+    pub fn at_work(&self) -> bool {
+        self.took.is_none()
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.took.unwrap_or_else(|| self.started.elapsed())
+    }
+}
+
 pub struct Mission {
     pub id: u32,
     pub brief: String,
@@ -76,6 +109,9 @@ pub struct Mission {
     started: Instant,
     ended: Option<Duration>,
     pub casting: Option<Casting>,
+    /// Every agent sent so far, oldest first.
+    pub agents: Vec<AgentRun>,
+    pub findings: Vec<Finding>,
     pub plan: Option<Plan>,
     /// The folder of the copy, once it exists.
     pub copy: Option<PathBuf>,
@@ -83,8 +119,10 @@ pub struct Mission {
     pub dirty: bool,
     /// The files changed so far, while the writer works.
     pub files: Vec<String>,
-    /// Every review, oldest first.
-    pub reviews: Vec<(u8, Review)>,
+    /// The last report on the tests.
+    pub trial: Option<Trial>,
+    /// Every review with its round, oldest first.
+    pub reviews: Vec<(u8, NodeId, Review)>,
     pub alarms: Vec<Alarm>,
     pub ruling: Option<Ruling>,
     /// What happened, and when.
@@ -119,25 +157,42 @@ impl Mission {
         self.ended.unwrap_or_else(|| self.started.elapsed())
     }
 
-    /// The verdict of the last review.
+    /// The verdict of the last round: the strictest one.
     pub fn verdict(&self) -> Option<Verdict> {
-        self.reviews.last().map(|(_, r)| r.verdict)
+        let (last, ..) = self.reviews.last()?;
+        strictest(self.reviews.iter().filter(|(round, ..)| round == last).map(|(_, _, r)| r))
     }
 
-    /// The roles a node holds here, e.g. `planner + writer`.
-    pub fn roles(&self, id: NodeId) -> Option<String> {
-        let crew = &self.casting.as_ref()?.crew;
-        let mut roles = Vec::new();
-        if crew.planner.as_ref().is_some_and(|n| n.id == id) {
-            roles.push("planner");
+    /// The last verdict of a node.
+    pub fn verdict_of(&self, id: NodeId) -> Option<Verdict> {
+        self.reviews.iter().rev().find(|(_, by, _)| *by == id).map(|(_, _, r)| r.verdict)
+    }
+
+    /// The agents at work now.
+    pub fn at_work(&self) -> impl Iterator<Item = &AgentRun> {
+        self.agents.iter().filter(|a| a.at_work())
+    }
+
+    /// The archangels a node supplies here.
+    pub fn angels_of(&self, id: NodeId) -> Vec<Angel> {
+        self.casting.as_ref().map(|c| c.crew.angels_of(id)).unwrap_or_default()
+    }
+
+    fn agent_event(&mut self, e: AgentEvent) -> Option<magi_backends::Place> {
+        match e {
+            AgentEvent::Started { id, angel, node, model, task } => {
+                let started = Instant::now();
+                self.agents.push(AgentRun { id, angel, node, model, task, started, took: None, error: None });
+                None
+            }
+            AgentEvent::Ended { id, place, error } => {
+                if let Some(a) = self.agents.iter_mut().find(|a| a.id == id) {
+                    a.took = Some(a.started.elapsed());
+                    a.error = error.map(|e| magi_text::one_line(&e, 300));
+                }
+                Some(place)
+            }
         }
-        if crew.writer.id == id {
-            roles.push("writer");
-        }
-        if crew.reviewer.id == id {
-            roles.push("reviewer");
-        }
-        (!roles.is_empty()).then(|| roles.join(" + "))
     }
 
     fn note(&mut self, segs: Vec<Seg>) {
@@ -160,8 +215,12 @@ impl Mission {
     }
 }
 
-fn node(id: NodeId) -> Seg {
-    Seg::new(id.name(), Ink::Who(Responder::Node(id))).bold()
+/// `MICHAEL of MELCHIOR-1`, in the node's colour.
+fn who(angel: Angel, id: NodeId) -> Vec<Seg> {
+    vec![
+        Seg::new(angel.name(), Ink::Who(Responder::Node(id))).bold(),
+        Seg::new(format!(" of {}", id.name()), Ink::Muted),
+    ]
 }
 
 fn seele_name() -> Seg {
@@ -198,7 +257,7 @@ impl App {
         }
         if brief.is_empty() {
             self.screen.say(
-                "usage: :mission <request> — the best planner designs, the best coder writes, another one supervises, you decide",
+                "usage: :mission <request> — the archangels explore, plan, write, test and review it in a copy; you decide",
                 Ink::Muted,
             );
             return;
@@ -222,7 +281,7 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let team = Team {
             nodes: self.nodes.clone(),
-            dispatcher: self.dispatcher.clone(),
+            choir: self.choir.clone(),
             seele: self.supervisor.seele.clone(),
             cfg: self.cfg.clone(),
         };
@@ -254,10 +313,13 @@ impl App {
             started: Instant::now(),
             ended: None,
             casting: None,
+            agents: Vec::new(),
+            findings: Vec::new(),
             plan: None,
             copy: None,
             dirty: false,
             files: Vec::new(),
+            trial: None,
             reviews: Vec::new(),
             alarms: Vec::new(),
             ruling: None,
@@ -305,38 +367,34 @@ impl App {
 
     fn mission_event(&mut self, e: Event) {
         let Some(m) = self.mission.as_mut() else { return };
-        let crew = m.casting.as_ref().map(|c| (c.crew.writer.id, c.crew.reviewer.id));
         match e {
             Event::Phase(phase, round) => {
                 m.round = round;
                 m.stage = match phase {
                     Phase::Casting => Stage::Casting,
+                    Phase::Exploring => Stage::Exploring,
                     Phase::Planning => Stage::Planning,
-                    Phase::Writing => Stage::Writing,
+                    Phase::Writing | Phase::Fixing => Stage::Writing,
+                    Phase::Testing => Stage::Testing,
                     Phase::Reviewing => Stage::Reviewing,
                     Phase::Supervising => Stage::Supervising,
                 };
-                if phase == Phase::Writing && round > 1 {
-                    m.note(vec![Seg::new(format!("round {round}: fixing what the review found"), Ink::Soft)]);
+                if phase == Phase::Fixing {
+                    m.note(vec![Seg::new(format!("round {round}: fixing what tests and reviews found"), Ink::Soft)]);
                 }
             }
             Event::Cast(c) => {
                 m.note(vec![
-                    Seg::new(format!("roles by {}", c.by), Ink::Text).bold(),
+                    Seg::new(format!("a {} request, archangels by {}", c.size.label(), c.by), Ink::Text).bold(),
                     Seg::new(if c.reason.is_empty() { String::new() } else { format!(": {}", c.reason) }, Ink::Soft),
                 ]);
                 let mut seats = Vec::new();
-                for (role, n) in [
-                    ("plans", c.crew.planner.as_ref()),
-                    ("writes", Some(&c.crew.writer)),
-                    ("reviews", Some(&c.crew.reviewer)),
-                ] {
-                    let Some(n) = n else { continue };
+                for a in c.crew.all() {
                     if !seats.is_empty() {
                         seats.push(Seg::new(" · ", Ink::Muted));
                     }
-                    seats.push(node(n.id));
-                    seats.push(Seg::new(format!(" {role}"), Ink::Soft));
+                    seats.push(Seg::new(a.angel.name(), Ink::Who(Responder::Node(a.id()))).bold());
+                    seats.push(Seg::new(format!(" {}", a.node.backend.label()), Ink::Soft));
                 }
                 m.note(seats);
                 if c.crew.same_family() {
@@ -350,52 +408,83 @@ impl App {
                 }
                 m.casting = Some(*c);
             }
-            Event::Planned { plan, place } => {
-                let who = m.casting.as_ref().and_then(|c| c.crew.planner.as_ref()).map(|n| n.id);
-                let mut segs: Vec<Seg> = who.map(node).into_iter().collect();
-                segs.push(Seg::new(format!(" planned {} steps", plan.steps.len()), Ink::Soft));
+            Event::Agent(e) => {
+                if let Some(place) = m.agent_event(e) {
+                    self.usage.count(place);
+                }
+            }
+            Event::Explored(f) => {
+                let mut segs = who(Angel::Uriel, f.by);
+                segs.push(Seg::new(
+                    format!(" explored {}: {}", f.focus, magi_text::one_line(&f.summary, 240)),
+                    Ink::Soft,
+                ));
+                m.note(segs);
+                m.findings.push(f);
+            }
+            Event::Planned { by, plan } => {
+                let mut segs = who(Angel::Gabriel, by);
+                let parts =
+                    if plan.parts.len() > 1 { format!(" in {} parts", plan.parts.len()) } else { String::new() };
+                segs.push(Seg::new(format!(" planned {} steps{parts}", plan.steps()), Ink::Soft));
                 m.note(segs);
                 m.plan = Some(plan);
                 m.show(Tab::Plan);
-                self.usage.count(place);
             }
             Event::PlanFailed { error } => {
                 let why = magi_text::one_line(&error, 200);
                 m.note(vec![Seg::new(format!("no plan ({why}): the writer works from the request"), Ink::Accent)]);
             }
-            // The writer chooses the names: cleaned before they reach the terminal.
+            // The models choose the names: cleaned before they reach the terminal.
             Event::Files(files) => {
                 m.files = files.iter().map(|f| magi_text::one_line(f, 300)).collect();
                 if !m.files.is_empty() && m.reviews.is_empty() {
                     m.show(Tab::Files);
                 }
             }
-            Event::Wrote { summary, denied, place, .. } => {
-                let Some((writer, _)) = crew else { return };
-                let mut segs = vec![node(writer), Seg::new(format!(" {}", mission::headline(&summary)), Ink::Soft)];
+            Event::Wrote { by, angel, summary, denied } => {
+                let mut segs = who(angel, by);
+                segs.push(Seg::new(format!(" {}", mission::headline(&summary)), Ink::Soft));
                 if denied > 0 {
                     segs.push(Seg::new(format!(" · {denied} actions denied by the sandbox"), Ink::Privacy));
                 }
                 m.note(segs);
-                self.usage.count(place);
             }
-            Event::Reviewed { round, review, place } => {
-                let Some((_, reviewer)) = crew else { return };
-                m.note(vec![
-                    node(reviewer),
+            Event::Tested { by, trial, .. } => {
+                let ink = match (trial.ran, trial.passed) {
+                    (false, _) => Ink::Accent,
+                    (true, true) => Ink::Good,
+                    (true, false) => Ink::Alert,
+                };
+                let mut segs = who(Angel::Remiel, by);
+                segs.push(Seg::new(format!(" {}", trial.label()), ink).bold());
+                segs.push(Seg::new(format!(" · {}", magi_text::one_line(&trial.summary, 240)), Ink::Soft));
+                m.note(segs);
+                m.trial = Some(trial);
+            }
+            Event::TestFailed { error, .. } => {
+                let why = magi_text::one_line(&error, 200);
+                m.note(vec![Seg::new(format!("no report on the tests: {why}"), Ink::Accent)]);
+                m.trial = None;
+            }
+            Event::Reviewed { by, round, review } => {
+                let mut segs = who(Angel::Raguel, by);
+                segs.push(
                     Seg::new(
                         format!(" {} {}", review.verdict.kanji(), review.verdict.label().to_lowercase()),
                         verdict_ink(review.verdict),
                     )
                     .bold(),
-                    Seg::new(format!(" · {}", count_issues(&review)), Ink::Soft),
-                ]);
-                m.reviews.push((round, review));
+                );
+                segs.push(Seg::new(format!(" · {}", count_issues(&review)), Ink::Soft));
+                m.note(segs);
+                m.reviews.push((round, by, review));
                 m.show(Tab::Review);
-                self.usage.count(place);
             }
-            Event::ReviewFailed { error, .. } => {
-                m.note(vec![Seg::new(format!("the review failed: {}", magi_text::one_line(&error, 200)), Ink::Alert)]);
+            Event::ReviewFailed { by, error, .. } => {
+                let mut segs = who(Angel::Raguel, by);
+                segs.push(Seg::new(format!(" gave no ruling: {}", magi_text::one_line(&error, 200)), Ink::Alert));
+                m.note(segs);
             }
             Event::Alarms(alarms) => {
                 m.note(vec![seele_name(), Seg::new(format!(" wakes: {}", seele::describe(&alarms)), Ink::Soft)]);
@@ -450,7 +539,7 @@ impl App {
             }
             Err(e) => {
                 let (cancelled, brief) = (m.cancelling(), m.brief.clone());
-                let writer = m.casting.as_ref().map(|c| c.crew.writer.id.name()).unwrap_or("the writer");
+                let writer = m.casting.as_ref().map(|c| c.crew.michael.id().name()).unwrap_or("the writer");
                 self.mission = None;
                 self.mission_failed(id, &e, cancelled, &brief, writer);
             }
@@ -484,7 +573,7 @@ impl App {
             );
             say(
                 self,
-                format!("Rephrase the request, or choose another writer than {writer} in [mission]."),
+                format!("Rephrase the request, or give michael to another node than {writer} in [angels]."),
                 Ink::Accent,
                 Ink::Alert,
             );
@@ -505,7 +594,7 @@ impl App {
             Key::Esc | Key::F(3) => m.open = false,
             Key::Tab | Key::Right => m.choose(m.tab.step(1)),
             Key::Left => m.choose(m.tab.step(-1)),
-            Key::Char(c @ '1'..='5') => m.choose(Tab::ALL[c as usize - '1' as usize]),
+            Key::Char(c @ '1'..='6') => m.choose(Tab::ALL[c as usize - '1' as usize]),
             Key::Char('d') => m.choose(Tab::Diff),
             Key::Down => m.scroll = m.scroll.saturating_add(1),
             Key::Up => m.scroll = m.scroll.saturating_sub(1),
@@ -540,7 +629,10 @@ impl App {
                 let Some(m) = self.mission.take() else { return };
                 let Some(report) = m.report else { return };
                 let ink = if forced { Ink::Accent } else { Ink::Good };
-                let how = if forced { " against the reviewer's or SEELE's opinion" } else { "" };
+                let how = match report.objection() {
+                    Some(why) if forced => format!(" although {why}"),
+                    _ => String::new(),
+                };
                 self.screen.push(
                     Row::new(vec![
                         Seg::new(format!("mission #{:04} applied{how}", m.id), ink).bold(),

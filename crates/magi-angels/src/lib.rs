@@ -1,0 +1,127 @@
+//! The archangels: the agents that carry out a mission. Each one is a trade, the same
+//! for every model; a node of the council supplies the model behind it.
+//!
+//! - [`casting`]: which node supplies which archangel, and how many are needed;
+//! - [`choir`]: what is decided at startup: the dispatcher, and the models that a node
+//!   uses for some of its archangels;
+//! - [`host`]: the agents at work: several at once up to a cap, one writer at a time.
+//!
+//! What they are asked to do belongs to the mission (`magi-mission`).
+
+pub mod casting;
+pub mod choir;
+pub mod host;
+
+pub use casting::{Casting, Size, cast};
+pub use choir::{Choir, Dispatcher};
+pub use host::{AgentEvent, Host, Order};
+pub use magi_config::Angel;
+
+use magi_backends::Tools;
+use magi_council::{Node, NodeId};
+
+/// An archangel with the node that supplies its model.
+#[derive(Debug, Clone)]
+pub struct Agent {
+    pub angel: Angel,
+    /// The node, with the model, effort and time limit of this job.
+    pub node: Node,
+}
+
+impl Agent {
+    pub fn id(&self) -> NodeId {
+        self.node.id
+    }
+
+    /// `MICHAEL of MELCHIOR-1`
+    pub fn name(&self) -> String {
+        format!("{} of {}", self.angel.name(), self.node.id.name())
+    }
+
+    /// `MICHAEL of MELCHIOR-1 (claude opus)`
+    pub fn full_name(&self) -> String {
+        format!("{} ({})", self.name(), self.node.backend.label())
+    }
+
+    pub fn is_mock(&self) -> bool {
+        self.node.backend.is_mock()
+    }
+
+    /// What it may do with the files of the copy.
+    pub fn tools(&self) -> Tools {
+        if self.angel.writes() { Tools::Edit } else { Tools::Read }
+    }
+}
+
+/// Who an archangel is, in one sentence: the start of its system prompt.
+pub fn persona(angel: Angel) -> &'static str {
+    match angel {
+        Angel::Uriel => {
+            "You are URIEL, the archangel of MAGI who brings light: you read a project and report what matters, \
+             precisely and without opinions."
+        }
+        Angel::Gabriel => {
+            "You are GABRIEL, the messenger archangel of MAGI: you turn a request into a clear plan that others \
+             can carry out."
+        }
+        Angel::Michael => {
+            "You are MICHAEL, the archangel of MAGI who leads the work: you write focused, correct code in the \
+             style of the project."
+        }
+        Angel::Raphael => {
+            "You are RAPHAEL, the healing archangel of MAGI: you repair what is broken with the smallest change \
+             that truly solves it."
+        }
+        Angel::Remiel => {
+            "You are REMIEL, the archangel of MAGI who watches over what comes back to life: you prove with tests \
+             whether the code works."
+        }
+        Angel::Raguel => {
+            "You are RAGUEL, the archangel of MAGI who keeps the others just: you judge their work independently \
+             and fairly."
+        }
+    }
+}
+
+/// The agents of a mission.
+#[derive(Debug, Clone)]
+pub struct Crew {
+    /// The scouts. Empty when the request needs no exploration.
+    pub uriel: Vec<Agent>,
+    /// `None` when the request is small enough to go straight to the code.
+    pub gabriel: Option<Agent>,
+    pub michael: Agent,
+    pub raphael: Agent,
+    /// `None` when the request is small, or tests are switched off.
+    pub remiel: Option<Agent>,
+    /// The reviewers: at least one.
+    pub raguel: Vec<Agent>,
+    pub rounds: u8,
+    /// Parts into which the plan may be split, at most.
+    pub parts: u8,
+}
+
+impl Crew {
+    /// Everybody, in the order in which they work.
+    pub fn all(&self) -> impl Iterator<Item = &Agent> {
+        self.uriel
+            .iter()
+            .chain(&self.gabriel)
+            .chain([&self.michael, &self.raphael])
+            .chain(&self.remiel)
+            .chain(&self.raguel)
+    }
+
+    /// The archangels that a node supplies.
+    pub fn angels_of(&self, id: NodeId) -> Vec<Angel> {
+        let mut out: Vec<Angel> = self.all().filter(|a| a.id() == id).map(|a| a.angel).collect();
+        out.dedup();
+        out
+    }
+
+    /// Every reviewer is of the writer's family: the cross-check is worth less.
+    pub fn same_family(&self) -> bool {
+        let family = self.michael.node.backend.family();
+        !self.michael.is_mock() && self.raguel.iter().all(|r| r.node.backend.family() == family)
+    }
+}

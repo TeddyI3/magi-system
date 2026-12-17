@@ -1,11 +1,9 @@
 //! The council of the three nodes: identity, votes and quorum.
 //!
 //! - `calls`: the requests to the models (vote on a command, free question)
-//! - [`casting`]: who does what in a mission
 //! - `mock`: the fixed replies when a node has no CLI
 
 mod calls;
-pub mod casting;
 pub mod engine;
 mod mock;
 pub mod seele;

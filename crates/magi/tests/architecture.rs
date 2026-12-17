@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// The layer of each crate: higher = closer to the user.
-const LAYERS: [(&str, u8); 11] = [
+const LAYERS: [(&str, u8); 12] = [
     ("magi-text", 0),
     ("magi-router", 0),
     ("magi-backends", 1),
@@ -15,10 +15,11 @@ const LAYERS: [(&str, u8); 11] = [
     ("magi-shell", 1),
     ("magi-config", 2),
     ("magi-council", 3),
-    ("magi-mission", 4),
-    ("magi-app", 5),
-    ("magi-tui", 6),
-    ("magi", 7),
+    ("magi-angels", 4),
+    ("magi-mission", 5),
+    ("magi-app", 6),
+    ("magi-tui", 7),
+    ("magi", 8),
 ];
 
 /// External libraries allowed only in some crates.

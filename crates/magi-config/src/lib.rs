@@ -33,6 +33,8 @@ pub struct Config {
     pub seele: SeeleConfig,
     /// Missions: planned, written in a copy of the project, reviewed.
     pub mission: MissionConfig,
+    /// The archangels: the agents that carry out a mission.
+    pub angels: AngelsConfig,
     pub security: SecurityConfig,
     /// Extra CLIs, usable as `cmd:<name>`.
     pub commands: BTreeMap<String, CommandSpec>,
@@ -46,7 +48,169 @@ pub struct Nodes {
     pub casper: NodeConfig,
 }
 
-/// Who holds a role in a mission: a fixed node, or whoever is most competent.
+/// The archangels: one trade each, the same for every model. A node supplies the
+/// model behind them, so "MELCHIOR's Michael" and "BALTHASAR's Michael" do the same job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Angel {
+    /// Explores the project and gathers what the others need to know.
+    Uriel,
+    /// Designs the solution and splits the work.
+    Gabriel,
+    /// Writes the code.
+    Michael,
+    /// Fixes what the tests and the reviews found.
+    Raphael,
+    /// Writes the missing tests and runs them.
+    Remiel,
+    /// Reviews the work of the others.
+    Raguel,
+}
+
+impl Angel {
+    /// In the order in which they work (Raphael comes back after a review).
+    pub const ALL: [Angel; 6] =
+        [Angel::Uriel, Angel::Gabriel, Angel::Michael, Angel::Raphael, Angel::Remiel, Angel::Raguel];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Angel::Uriel => "URIEL",
+            Angel::Gabriel => "GABRIEL",
+            Angel::Michael => "MICHAEL",
+            Angel::Raphael => "RAPHAEL",
+            Angel::Remiel => "REMIEL",
+            Angel::Raguel => "RAGUEL",
+        }
+    }
+
+    /// The name in the configuration and in the dispatcher's JSON.
+    pub fn key(self) -> &'static str {
+        match self {
+            Angel::Uriel => "uriel",
+            Angel::Gabriel => "gabriel",
+            Angel::Michael => "michael",
+            Angel::Raphael => "raphael",
+            Angel::Remiel => "remiel",
+            Angel::Raguel => "raguel",
+        }
+    }
+
+    pub fn kana(self) -> &'static str {
+        match self {
+            Angel::Uriel => "ウリエル",
+            Angel::Gabriel => "ガブリエル",
+            Angel::Michael => "ミカエル",
+            Angel::Raphael => "ラファエル",
+            Angel::Remiel => "レミエル",
+            Angel::Raguel => "ラグエル",
+        }
+    }
+
+    /// What it does, in the third person.
+    pub fn trade(self) -> &'static str {
+        match self {
+            Angel::Uriel => "explores",
+            Angel::Gabriel => "plans",
+            Angel::Michael => "writes",
+            Angel::Raphael => "fixes",
+            Angel::Remiel => "tests",
+            Angel::Raguel => "reviews",
+        }
+    }
+
+    /// What it is doing while it works.
+    pub fn doing(self) -> &'static str {
+        match self {
+            Angel::Uriel => "exploring",
+            Angel::Gabriel => "planning",
+            Angel::Michael => "writing",
+            Angel::Raphael => "fixing",
+            Angel::Remiel => "testing",
+            Angel::Raguel => "reviewing",
+        }
+    }
+
+    /// Does it change the files of the copy?
+    pub fn writes(self) -> bool {
+        matches!(self, Angel::Michael | Angel::Raphael | Angel::Remiel)
+    }
+}
+
+/// How a node plays one archangel, when it is not with its usual model.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AngelModel {
+    /// Another model of the same CLI (e.g. `claude:haiku` for quick exploration).
+    pub backend: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AngelsConfig {
+    /// Which node supplies each archangel: `auto` gives it to the most competent one
+    /// for the request. Only claude and codex may write (Michael, Raphael, Remiel).
+    pub uriel: Seat,
+    pub gabriel: Seat,
+    pub michael: Seat,
+    pub raphael: Seat,
+    pub remiel: Seat,
+    pub raguel: Seat,
+    /// Agents at work at the same moment, at most (1–6). Only one of them writes.
+    pub at_once: u8,
+    /// Uriels on a large request, each looking at something else (0–3).
+    pub scouts: u8,
+    /// Raguels on a large request, from different models (1–2).
+    pub reviewers: u8,
+    /// Parts into which Gabriel may split a large request (1–6).
+    pub parts: u8,
+    /// Whether Remiel writes and runs tests.
+    pub tests: bool,
+}
+
+impl Default for AngelsConfig {
+    fn default() -> Self {
+        AngelsConfig {
+            uriel: Seat::Auto,
+            gabriel: Seat::Auto,
+            michael: Seat::Auto,
+            raphael: Seat::Auto,
+            remiel: Seat::Auto,
+            raguel: Seat::Auto,
+            at_once: 3,
+            scouts: 2,
+            reviewers: 2,
+            parts: 3,
+            tests: true,
+        }
+    }
+}
+
+impl AngelsConfig {
+    pub fn seat(&self, angel: Angel) -> Seat {
+        match angel {
+            Angel::Uriel => self.uriel,
+            Angel::Gabriel => self.gabriel,
+            Angel::Michael => self.michael,
+            Angel::Raphael => self.raphael,
+            Angel::Remiel => self.remiel,
+            Angel::Raguel => self.raguel,
+        }
+    }
+
+    /// The same settings with every number inside its limits.
+    pub fn bounded(&self) -> AngelsConfig {
+        AngelsConfig {
+            at_once: self.at_once.clamp(1, 6),
+            scouts: self.scouts.min(3),
+            reviewers: self.reviewers.clamp(1, 2),
+            parts: self.parts.clamp(1, 6),
+            ..self.clone()
+        }
+    }
+}
+
+/// Who supplies an archangel: a fixed node, or whoever is most competent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Seat {
@@ -56,7 +220,7 @@ pub enum Seat {
     Casper,
 }
 
-/// How good a model is at each role, from 0 to 10, and what it is best at. A
+/// How good a model is at each trade, from 0 to 10, and what it is best at. A
 /// guide for the dispatcher and the tie-break without one: opinions, not measures.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,8 +228,26 @@ pub struct Skill {
     pub plan: u8,
     pub code: u8,
     pub review: u8,
+    /// Reading a project it does not know. Unset: as good as it plans.
+    #[serde(default)]
+    pub explore: Option<u8>,
+    /// Writing tests. Unset: as good as it codes.
+    #[serde(default)]
+    pub test: Option<u8>,
     #[serde(default)]
     pub good_at: String,
+}
+
+impl Skill {
+    pub fn at(&self, angel: Angel) -> u8 {
+        match angel {
+            Angel::Uriel => self.explore.unwrap_or(self.plan),
+            Angel::Gabriel => self.plan,
+            Angel::Michael | Angel::Raphael => self.code,
+            Angel::Remiel => self.test.unwrap_or(self.code),
+            Angel::Raguel => self.review,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -92,18 +274,13 @@ impl Default for DispatcherConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MissionConfig {
-    /// Who designs, writes and supervises: `auto` gives each role to the most
-    /// competent node for the request. Only claude and codex may write.
-    pub planner: Seat,
-    pub writer: Seat,
-    pub reviewer: Seat,
     /// Plan before writing: always, never, or (unset) when the dispatcher thinks it helps.
     pub plan: Option<bool>,
     /// Writing → review rounds at most (1 = no fixes; 5 at most).
     pub rounds: u8,
-    /// Reasoning effort of the three roles.
+    /// Reasoning effort of the archangels (Uriel explores with a low one).
     pub effort: String,
-    /// Longest wait for each step (plan, writing, review).
+    /// Longest wait for each agent (Uriel has a shorter one).
     pub timeout_secs: u64,
     /// Where the working copies are made (absolute path). Default:
     /// `$XDG_STATE_HOME/magi/missions`, that is `~/.local/state/magi/missions`.
@@ -112,16 +289,7 @@ pub struct MissionConfig {
 
 impl Default for MissionConfig {
     fn default() -> Self {
-        MissionConfig {
-            planner: Seat::Auto,
-            writer: Seat::Auto,
-            reviewer: Seat::Auto,
-            plan: None,
-            rounds: 2,
-            effort: "medium".into(),
-            timeout_secs: 900,
-            dir: None,
-        }
+        MissionConfig { plan: None, rounds: 2, effort: "medium".into(), timeout_secs: 900, dir: None }
     }
 }
 
@@ -150,6 +318,9 @@ pub struct NodeConfig {
     pub backends: Vec<String>,
     #[serde(default = "default_effort")]
     pub effort: String,
+    /// The archangels this node plays with another model than its usual one.
+    #[serde(default)]
+    pub angels: BTreeMap<Angel, AngelModel>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -239,13 +410,20 @@ pub struct SeeleConfig {
 
 /// Starting points, to be corrected in `[skills]` with your own experience.
 fn default_skill(key: &str, family: &str) -> Skill {
-    let s = |plan, code, review, good_at: &str| Skill { plan, code, review, good_at: good_at.into() };
+    let s = |[plan, code, review, explore, test]: [u8; 5], good_at: &str| Skill {
+        plan,
+        code,
+        review,
+        explore: Some(explore),
+        test: Some(test),
+        good_at: good_at.into(),
+    };
     match (key, family) {
-        ("claude:haiku", _) => s(5, 6, 5, "small, quick edits"),
-        (_, "claude") => s(9, 9, 8, "architecture, changes across many files, refactoring, clear explanations"),
-        (_, "codex") => s(8, 8, 9, "finding bugs, algorithms, tests, scripts and systems code"),
-        (_, "agy") => s(8, 7, 7, "web interfaces and visual design, reading very large codebases"),
-        _ => s(4, 4, 4, ""),
+        ("claude:haiku", _) => s([5, 6, 5, 7, 5], "small, quick edits"),
+        (_, "claude") => s([9, 9, 8, 8, 8], "architecture, changes across many files, refactoring, clear explanations"),
+        (_, "codex") => s([8, 8, 9, 8, 9], "finding bugs, algorithms, tests, scripts and systems code"),
+        (_, "agy") => s([8, 7, 7, 9, 6], "web interfaces and visual design, reading very large codebases"),
+        _ => s([4; 5], ""),
     }
 }
 
@@ -267,15 +445,23 @@ fn default_effort() -> String {
 }
 
 fn node(backends: &[&str], effort: &str) -> NodeConfig {
-    NodeConfig { backends: backends.iter().map(|s| s.to_string()).collect(), effort: effort.into() }
+    NodeConfig {
+        backends: backends.iter().map(|s| s.to_string()).collect(),
+        effort: effort.into(),
+        angels: BTreeMap::new(),
+    }
 }
 
 impl Default for Nodes {
     fn default() -> Self {
         // Three different families: the votes are more independent. The local model does
         // not sit on the council: it is reserved for SEELE and the dispatcher.
+        // MELCHIOR explores with a quick model: reading files does not need the best one.
+        let mut melchior = node(&["claude:opus", "agy", "codex", "mock"], "medium");
+        let quick = AngelModel { backend: Some("claude:haiku".into()), effort: None };
+        melchior.angels.insert(Angel::Uriel, quick);
         Nodes {
-            melchior: node(&["claude:opus", "agy", "codex", "mock"], "medium"),
+            melchior,
             balthasar: node(&["codex", "claude:haiku", "agy", "mock"], "low"),
             casper: node(&["agy", "claude:haiku", "codex", "mock"], "low"),
         }
@@ -301,6 +487,7 @@ impl Default for Config {
             skills: BTreeMap::new(),
             seele: SeeleConfig::default(),
             mission: MissionConfig::default(),
+            angels: AngelsConfig::default(),
             security: SecurityConfig::default(),
             commands: BTreeMap::new(),
         }
@@ -350,11 +537,30 @@ impl Config {
     fn mission_warnings(&self) -> Vec<String> {
         let m = &self.mission;
         let mut out = Vec::new();
-        if m.writer != Seat::Auto && m.writer == m.reviewer {
-            out.push("[mission] the same node writes and reviews: the cross-check is worth less".into());
+        let a = &self.angels;
+        if a.michael != Seat::Auto && a.michael == a.raguel {
+            out.push("[angels] the same node writes and reviews: the cross-check is worth less".into());
+        }
+        let b = a.bounded();
+        for (name, set, used) in [
+            ("at_once", a.at_once, b.at_once),
+            ("scouts", a.scouts, b.scouts),
+            ("reviewers", a.reviewers, b.reviewers),
+            ("parts", a.parts, b.parts),
+        ] {
+            if set != used {
+                out.push(format!("[angels] {name} = {set}: using {used}"));
+            }
+        }
+        let nodes = &self.nodes;
+        for (owner, n) in [("melchior", &nodes.melchior), ("balthasar", &nodes.balthasar), ("casper", &nodes.casper)] {
+            for (angel, model) in &n.angels {
+                let owner = format!("[nodes.{owner}.angels.{}]", angel.key());
+                out.extend(spec::problems(&owner, model.backend.as_slice(), &self.commands));
+            }
         }
         for (name, k) in &self.skills {
-            if k.plan.max(k.code).max(k.review) > 10 {
+            if Angel::ALL.into_iter().any(|a| k.at(a) > 10) {
                 out.push(format!("[skills.\"{name}\"] scores go from 0 to 10"));
             }
         }
@@ -451,13 +657,32 @@ mod tests {
 
     #[test]
     fn missions_assign_roles_by_default() {
-        let m = MissionConfig::default();
-        assert_eq!((m.planner, m.writer, m.reviewer, m.rounds()), (Seat::Auto, Seat::Auto, Seat::Auto, 2));
-        let c = parse("[mission]\nwriter = \"casper\"\nreviewer = \"casper\"\nrounds = 9").unwrap();
+        let c = Config::default();
+        assert!(Angel::ALL.into_iter().all(|a| c.angels.seat(a) == Seat::Auto));
+        let c = parse("[angels]\nmichael = \"casper\"\nraguel = \"casper\"\n[mission]\nrounds = 9").unwrap();
         assert!(c.warnings().iter().any(|w| w.contains("writes and reviews")), "{:?}", c.warnings());
         assert_eq!(c.mission.rounds(), 5);
-        assert!(parse("[mission]\nwriter = \"melchor\"").is_err(), "a typo in a name is an error");
+        assert!(parse("[angels]\nmichael = \"melchor\"").is_err(), "a typo in a name is an error");
         assert!(parse("[mission]\ndir = \"relative\"").unwrap().mission.dir().is_none());
+    }
+
+    #[test]
+    fn archangels_can_be_tuned() {
+        let c = parse(
+            "[angels]\nat_once = 40\nscouts = 0\n\n[nodes.casper]\nbackends = [\"agy\"]\n\n[nodes.casper.angels.uriel]\nbackend = \"agi:x\"",
+        )
+        .unwrap();
+        assert_eq!((c.angels.bounded().at_once, c.angels.bounded().scouts), (6, 0));
+        let w = c.warnings();
+        assert!(
+            w.iter().any(|w| w.contains("at_once")) && w.iter().any(|w| w.contains("casper.angels.uriel")),
+            "{w:?}"
+        );
+        assert!(parse("[angels]\nlucifer = \"casper\"").is_err());
+        assert_eq!(c.skill("codex", "codex").at(Angel::Remiel), 9);
+        let c = parse("[skills.codex]\nplan = 3\ncode = 4\nreview = 5").unwrap();
+        let s = c.skill("codex", "codex");
+        assert_eq!((s.at(Angel::Uriel), s.at(Angel::Remiel)), (3, 4), "unset trades follow the closest one");
     }
 
     #[test]

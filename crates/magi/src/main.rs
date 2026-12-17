@@ -4,6 +4,7 @@
 mod cli;
 
 use anyhow::Result;
+use magi_angels::Choir;
 use magi_app::App;
 use magi_backends::Probe;
 use magi_council::engine;
@@ -14,10 +15,10 @@ use std::sync::atomic::AtomicBool;
 const HELP: &str = "magi — a shell with a council of models (through local CLIs)
 
   magi                 start the shell
-  magi --nodes         show the CLIs found and the backend of every node
+  magi --nodes         show the CLIs found, the nodes and who supplies each archangel
   magi --ask \"...\"     ask the council and exit (no TUI)
   magi --vote \"cmd\"    have the council vote on a command and exit (it is never run)
-  magi --mission \"…\"   plan, write in a copy of the project, review; then it asks whether
+  magi --mission \"…\"   explore, plan, write in a copy of the project, test, review; then it asks whether
                        to apply (a), keep the copy (k) or discard it (x)
 
 configuration: $MAGI_CONFIG or ~/.config/magi/magi.toml (never the current folder)";
@@ -41,11 +42,12 @@ fn main() -> Result<()> {
     }
     let probe = Probe::detect(&loaded.config.commands);
     loaded.warnings.extend(probe.warnings());
-    let (nodes, seele, dispatcher) = engine::assemble(&loaded.config, &probe);
+    let (nodes, seele) = engine::assemble(&loaded.config, &probe);
+    let choir = Choir::assemble(&loaded.config, &probe, &nodes);
 
     if has("--nodes") {
         loaded.warnings.iter().for_each(|w| eprintln!("warning: {w}"));
-        cli::nodes(&nodes, &seele, &dispatcher, &probe);
+        cli::nodes(&nodes, &seele, &choir, &loaded.config, &probe);
         return Ok(());
     }
     if let Some(q) = value("--ask") {
@@ -69,11 +71,11 @@ fn main() -> Result<()> {
     if has("--mission") || has("--missione") {
         let brief = value("--mission").or_else(|| value("--missione")).unwrap_or_default();
         on(&[SIGINT, SIGTERM, SIGHUP])?;
-        return cli::mission(&brief, loaded.config, nodes, seele, dispatcher, &stop);
+        return cli::mission(&brief, loaded.config, nodes, seele, choir, &stop);
     }
     on(&[SIGTERM, SIGHUP])?;
 
-    let mut app = App::new(loaded.config.clone(), nodes, seele, dispatcher);
+    let mut app = App::new(loaded.config.clone(), nodes, seele, choir);
     magi_tui::banner(
         &mut app,
         &magi_tui::Startup {

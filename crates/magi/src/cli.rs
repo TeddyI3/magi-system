@@ -4,9 +4,9 @@
 //! sequences reach the terminal.
 
 use anyhow::{Result, anyhow, bail};
+use magi_angels::{AgentEvent, Choir};
 use magi_backends::Probe;
 use magi_config::Config;
-use magi_council::casting::Dispatcher;
 use magi_council::engine::{self, Responder};
 use magi_council::seele::{self, Review, Seele, Subject};
 use magi_council::{self as council, Case, Node, NodeId, Vote};
@@ -17,12 +17,23 @@ use std::io::BufRead;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
-pub fn nodes(nodes: &[Node; 3], seele: &Seele, dispatcher: &Dispatcher, probe: &Probe) {
+pub fn nodes(nodes: &[Node; 3], seele: &Seele, choir: &Choir, cfg: &Config, probe: &Probe) {
+    let dispatcher = &choir.dispatcher;
     for n in nodes {
         println!("{:<12} {:<10} {:<24} {}", n.id.name(), n.id.role(), n.backend.label(), n.backend.place_label());
     }
     println!("{:<12} {:<10} {:<24} {}", "SEELE", "watcher", seele.label(), seele.place_label());
     println!("{:<12} {:<10} {:<24} {}", "DISPATCHER", "casting", dispatcher.label(), dispatcher.backend.place_label());
+    match choir.roster(nodes, cfg) {
+        Ok(roster) => {
+            for (a, fixed) in roster {
+                let how = if fixed { "fixed in [angels]" } else { "by skill" };
+                let (name, trade) = (a.angel.name(), a.angel.trade());
+                println!("{name:<12} {trade:<10} {:<24} {} · {how}", a.node.backend.label(), a.id().name());
+            }
+        }
+        Err(e) => println!("no mission is possible: {e}"),
+    }
     let found = if probe.programs.is_empty() { "none".to_string() } else { probe.programs.join(", ") };
     println!("CLIs found: {found}");
     if let Some(models) = &probe.ollama_models {
@@ -145,14 +156,14 @@ pub fn vote(cmd: &str, nodes: &[Node; 3], seele: &Seele) -> Result<()> {
 }
 
 /// A mission without the TUI. Progress goes to stderr, the result to stdout; at
-/// the end a line from stdin decides: `a` applies (if the reviewer approves and
-/// SEELE does not object), `!` applies anyway, `x` discards, otherwise the copy stays.
+/// the end a line from stdin decides: `a` applies (if nothing stands in the
+/// way: see [`Report::objection`]), `!` applies anyway, `x` discards, otherwise the copy stays.
 pub fn mission(
     brief: &str,
     cfg: Config,
     nodes: [Node; 3],
     seele: Seele,
-    dispatcher: Dispatcher,
+    choir: Choir,
     cancel: &AtomicBool,
 ) -> Result<()> {
     if brief.trim().is_empty() {
@@ -164,7 +175,7 @@ pub fn mission(
         eprintln!("warning: the project has uncommitted changes; the copy starts from the last commit");
     }
     eprintln!("working copy: {}", prepared.worktree.path().display());
-    let team = Team { nodes, dispatcher, seele, cfg };
+    let team = Team { nodes, choir, seele, cfg };
     let started = Instant::now();
     let files_seen = AtomicUsize::new(0);
     let emit = |e: Event| progress(e, started, &files_seen);
@@ -183,25 +194,39 @@ fn issues(n: usize) -> String {
     }
 }
 
+fn who(id: NodeId, model: &str) -> String {
+    format!("{} · {model}", id.name())
+}
+
 fn progress(e: Event, started: Instant, files_seen: &AtomicUsize) {
     let t = started.elapsed().as_secs();
     let at = format!("[{:02}:{:02}]", t / 60, t % 60);
     match e {
-        Event::Phase(Phase::Casting, _) => eprintln!("{at} assigning the roles…"),
-        Event::Phase(Phase::Planning, _) => eprintln!("{at} planning…"),
-        Event::Phase(Phase::Writing, 1) => eprintln!("{at} writing…"),
-        Event::Phase(Phase::Writing, r) => eprintln!("{at} round {r}: fixing…"),
-        Event::Phase(Phase::Reviewing, _) => eprintln!("{at} reviewing…"),
+        // Planning, writing and the rest are told by the agents themselves.
+        Event::Phase(Phase::Casting, _) => eprintln!("{at} sizing the request and giving out the archangels…"),
         Event::Phase(Phase::Supervising, _) => eprintln!("{at} SEELE is looking at the diff…"),
+        Event::Phase(Phase::Fixing, r) => eprintln!("{at} round {r}"),
+        Event::Phase(..) => {}
         Event::Cast(c) => {
-            let who = |n: &Node| format!("{} ({})", n.id.name(), n.backend.label());
-            let plans = c.crew.planner.as_ref().map(who).unwrap_or_else(|| "nobody, it is a small change".into());
-            eprintln!("{at} roles by {}: {}", c.by, c.reason);
-            eprintln!("{at}   plans {plans} · writes {} · reviews {}", who(&c.crew.writer), who(&c.crew.reviewer));
+            eprintln!("{at} a {} request, archangels by {}: {}", c.size.label(), c.by, c.reason);
+            for a in c.crew.all() {
+                eprintln!(
+                    "{at}   {:<8} {:<9} {}",
+                    a.angel.name(),
+                    a.angel.trade(),
+                    who(a.id(), &a.node.backend.label())
+                );
+            }
             if c.crew.same_family() {
                 eprintln!("warning: writer and reviewer are of the same family, the cross-check is worth less");
             }
         }
+        Event::Agent(AgentEvent::Started { angel, node, model, task, .. }) => {
+            eprintln!("{at} {} ({}) {}: {task}…", angel.name(), who(node, &model), angel.doing());
+        }
+        // Success is told by what the agent brings back.
+        Event::Agent(AgentEvent::Ended { .. }) => {}
+        Event::Explored(f) => eprintln!("{at} URIEL of {}: {}", f.by.name(), f.summary),
         Event::Planned { plan, .. } => {
             for l in plan.as_text().lines() {
                 eprintln!("{at}   {l}");
@@ -215,14 +240,19 @@ fn progress(e: Event, started: Instant, files_seen: &AtomicUsize) {
                 eprintln!("{at}   files changed: {} (… {})", files.len(), text::one_line(last, 120));
             }
         }
-        Event::Wrote { summary, denied, .. } => {
+        Event::Wrote { angel, summary, denied, .. } => {
             let denied = if denied > 0 { format!(" · {denied} actions denied by the sandbox") } else { String::new() };
-            eprintln!("{at} {}{denied}", magi_mission::headline(&summary));
+            eprintln!("{at} {}: {}{denied}", angel.name(), magi_mission::headline(&summary));
         }
-        Event::Reviewed { review, .. } => {
-            eprintln!("{at} {} {} · {}", review.verdict.kanji(), review.verdict.label(), issues(review.issues.len()));
+        Event::Tested { trial, .. } => eprintln!("{at} REMIEL: {} · {}", trial.label(), trial.summary),
+        Event::TestFailed { error, .. } => eprintln!("{at} no report on the tests: {}", text::one_line(&error, 300)),
+        Event::Reviewed { by, review, .. } => {
+            let (kanji, label) = (review.verdict.kanji(), review.verdict.label());
+            eprintln!("{at} RAGUEL of {} {kanji} {label} · {}", by.name(), issues(review.issues.len()));
         }
-        Event::ReviewFailed { error, .. } => eprintln!("{at} the review failed: {}", text::one_line(&error, 300)),
+        Event::ReviewFailed { by, error, .. } => {
+            eprintln!("{at} RAGUEL of {} gave no ruling: {}", by.name(), text::one_line(&error, 300));
+        }
         Event::Alarms(alarms) => eprintln!("{at} SEELE wakes: {}", seele::describe(&alarms)),
         Event::Ruled { ruling, .. } => {
             eprintln!("{at} SEELE {} {}: {}", ruling.kanji(), ruling.label(), ruling.reason());
@@ -231,24 +261,32 @@ fn progress(e: Event, started: Instant, files_seen: &AtomicUsize) {
 }
 
 fn print_report(r: &Report) {
-    let reviewer = r.crew.reviewer.id.name();
-    let verdict = match &r.review {
-        Some(review) => format!("{reviewer} {} {}", review.verdict.kanji(), review.verdict.label()),
-        None => "no ruling from the reviewer".to_string(),
+    let verdict = match r.verdict() {
+        Some(v) => format!("{} {}", v.kanji(), v.label()),
+        None => "nobody reviewed it".to_string(),
     };
-    println!("\nresult: {} · {verdict} · round {}", r.stat(), r.rounds);
-    println!("\n{} says:", r.crew.writer.id.name());
-    for l in text::clean(&r.summary).lines() {
-        println!("  {l}");
+    let tests = r.trial.as_ref().map(|t| format!(" · {}", t.label())).unwrap_or_default();
+    println!("\nresult: {} · {verdict}{tests} · round {}", r.stat(), r.rounds);
+    for s in &r.said {
+        println!("\n{} says:", s.who());
+        for l in text::clean(&s.text).lines() {
+            println!("  {l}");
+        }
     }
-    if let Some(review) = &r.review {
-        println!("\n{reviewer} says: {}", review.summary);
+    if let Some(t) = &r.trial {
+        println!("\nREMIEL says: {}", t.summary);
+        for f in &t.failures {
+            println!("  - {f}");
+        }
+    }
+    for (by, review) in &r.reviews {
+        println!("\nRAGUEL of {} {} {}: {}", by.name(), review.verdict.kanji(), review.verdict.label(), review.summary);
         for i in &review.issues {
             println!("  [{}] {} — {}", i.severity.label(), i.place(), i.problem);
         }
     }
-    if let Some(note) = &r.note {
-        println!("\nwarning: {note}");
+    for p in &r.problems {
+        println!("\nwarning: {p}");
     }
     println!("\nfiles:");
     for f in &r.snapshot.files {
@@ -262,8 +300,10 @@ fn print_report(r: &Report) {
 
 fn decide(report: Report) -> Result<()> {
     let copy = report.worktree.path().display().to_string();
-    let apply_key =
-        if report.clean_approval() { "a apply" } else { "! apply anyway (the reviewer or SEELE is not convinced)" };
+    let apply_key = match report.objection() {
+        None => "a apply".to_string(),
+        Some(why) => format!("! apply anyway ({why})"),
+    };
     eprint!("\n{apply_key} · x discard · Enter: keep the copy > ");
     let mut answer = String::new();
     std::io::stdin().lock().read_line(&mut answer)?;
@@ -271,9 +311,8 @@ fn decide(report: Report) -> Result<()> {
         "a" if report.clean_approval() => apply(report, false),
         "!" => apply(report, true),
         "a" => {
-            println!(
-                "not applied: it takes ! (the reviewer did not approve, or SEELE vetoed). The copy stays in {copy}"
-            );
+            let why = report.objection().unwrap_or("not approved");
+            println!("not applied: {why}, so it takes !. The copy stays in {copy}");
             Ok(())
         }
         "x" => {
@@ -296,7 +335,7 @@ fn apply(report: Report, forced: bool) -> Result<()> {
         let path = report.worktree.keep();
         bail!("the diff does not apply to the project as it is now: {e}. The copy stays in {}", path.display());
     }
-    let how = if forced && !report.clean_approval() { " (against the reviewer's or SEELE's opinion)" } else { "" };
+    let how = report.objection().filter(|_| forced).map(|why| format!(" although {why}")).unwrap_or_default();
     println!("applied{how}: {} · no commit: check with git diff, commit when you like", report.stat());
     report.worktree.remove().map_err(|e| anyhow!(e))
 }

@@ -1,49 +1,50 @@
-//! Missions: the most competent node designs, the most competent one writes in
-//! a separate copy of the project, one from another family supervises, and
-//! nothing enters the project without the user's yes. Used by the TUI
+//! Missions: the archangels ([`magi_angels`]) work on a request in a separate copy of the
+//! project, and nothing enters the project without the user's yes. Used by the TUI
 //! (`:mission`) and by `magi --mission`.
 //!
 //! 1. [`prepare`]: a copy of the project (git worktree) at the last commit, outside the project;
-//! 2. casting: the dispatcher gives each role to a node ([`magi_council::casting`]);
-//! 3. planning: the planner reads the copy and designs the solution;
-//! 4. writing: the writer changes only the copy (restricted claude, or codex in its sandbox);
-//! 5. review: the reviewer reads the diff and the copy, read-only; if it asks for
-//!    changes the writer fixes them (up to `rounds` rounds);
-//! 6. SEELE wakes if the diff holds secrets, files that run by themselves, links…;
-//! 7. the user decides: apply (files only, no commit), keep the copy, discard.
+//! 2. casting: the dispatcher says how large the request is and which node supplies each
+//!    archangel ([`magi_angels::casting`]);
+//! 3. Uriel explores: one or more scouts read the copy side by side;
+//! 4. Gabriel designs the solution, and splits a large one into parts;
+//! 5. Michael writes, one part after the other: only he changes the copy meanwhile;
+//! 6. Remiel writes the missing tests and runs them;
+//! 7. Raguel reviews: one or two reviewers, side by side, read-only, from another family;
+//! 8. Raphael fixes what tests and reviews found, then 6 and 7 again (up to `rounds`);
+//! 9. SEELE wakes if the diff holds secrets, files that run by themselves, links…;
+//! 10. the user decides: apply (files only, no commit), keep the copy, discard.
 //!
+//! - `flow`: the course of a mission
+//! - [`scout`], [`plan`], [`trial`], [`review`]: what Uriel, Gabriel, Remiel and Raguel reply
 //! - [`diff`]: added lines, excerpts and statistics
-//! - [`plan`], [`review`]: what planner and reviewer reply
-//! - `prompts`: the texts for the three roles
-//! - `mock`: the three roles without models, for the demo and the tests
+//! - `prompts`: the texts for the archangels
+//! - `mock`: the archangels without models, for the demo and the tests
 
 pub mod diff;
+mod flow;
 mod mock;
 pub mod plan;
 mod prompts;
 pub mod review;
+pub mod scout;
+pub mod trial;
 
-pub use magi_council::casting::{Casting, Crew, Dispatcher};
+pub use magi_angels::{Agent, AgentEvent, Angel, Casting, Choir, Crew};
 pub use magi_git::{FileStat, Snapshot, Worktree};
-pub use plan::Plan;
+pub use plan::{Part, Plan};
 pub use review::{Issue, Review, Severity, Verdict};
+pub use scout::Finding;
+pub use trial::Trial;
 
-use magi_backends::{Call, Place, Reply, Tools, Workdir};
+use magi_backends::Place;
 use magi_config::Config;
-use magi_council::seele::{self, Alarm, Ruling, Seele, Subject, Work};
-use magi_council::{Node, casting};
-use magi_router as router;
+use magi_council::seele::{Alarm, Ruling, Seele};
+use magi_council::{Node, NodeId};
 use magi_text as text;
-use magi_text::fence::Fence;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
-/// How much of the diff the reviewer sees (the rest it reads from the files, if it can).
-const REVIEW_DIFF: usize = 60_000;
-/// How much of the diff SEELE sees.
-const SEELE_DIFF: usize = 20_000;
 /// The error of a mission stopped by the user.
 pub const CANCELLED: &str = "mission cancelled";
 
@@ -51,7 +52,7 @@ pub const CANCELLED: &str = "mission cancelled";
 #[derive(Clone)]
 pub struct Team {
     pub nodes: [Node; 3],
-    pub dispatcher: Dispatcher,
+    pub choir: Choir,
     pub seele: Seele,
     pub cfg: Config,
 }
@@ -108,12 +109,15 @@ fn project_files(paths: &[String]) -> String {
     format!("{} files: {}", paths.len(), top.join(", "))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Casting,
+    Exploring,
     Planning,
     Writing,
+    Testing,
     Reviewing,
+    Fixing,
     Supervising,
 }
 
@@ -123,29 +127,44 @@ pub enum Event {
     /// A phase of the given round begins.
     Phase(Phase, u8),
     Cast(Box<Casting>),
+    /// An agent starts or ends.
+    Agent(AgentEvent),
+    Explored(Finding),
     Planned {
+        by: NodeId,
         plan: Plan,
-        place: Place,
     },
-    /// No usable plan: the writer works from the request alone.
+    /// No usable plan: Michael works from the request and the findings.
     PlanFailed {
         error: String,
     },
-    /// The files changed so far in the copy, while the writer works.
+    /// The files changed so far in the copy, while somebody writes.
     Files(Vec<String>),
+    /// Michael finished a part, or Raphael the fixes.
     Wrote {
-        round: u8,
+        by: NodeId,
+        angel: Angel,
         summary: String,
         denied: u32,
-        place: Place,
+    },
+    Tested {
+        by: NodeId,
+        round: u8,
+        trial: Trial,
+    },
+    /// The tester gave no valid report: the reviewers judge without it.
+    TestFailed {
+        round: u8,
+        error: String,
     },
     Reviewed {
+        by: NodeId,
         round: u8,
         review: Review,
-        place: Place,
     },
-    /// The reviewer gave no valid ruling: the mission reaches the user without one.
+    /// A reviewer gave no valid ruling.
     ReviewFailed {
+        by: NodeId,
         round: u8,
         error: String,
     },
@@ -157,32 +176,79 @@ pub enum Event {
     },
 }
 
+/// What an agent that changed the files says about its work.
+#[derive(Debug, Clone)]
+pub struct Said {
+    pub angel: Angel,
+    pub by: NodeId,
+    pub round: u8,
+    pub text: String,
+}
+
+impl Said {
+    pub(crate) fn new(a: &Agent, round: u8, text: String) -> Said {
+        Said { angel: a.angel, by: a.id(), round, text }
+    }
+
+    /// `MICHAEL of MELCHIOR-1`
+    pub fn who(&self) -> String {
+        format!("{} of {}", self.angel.name(), self.by.name())
+    }
+}
+
 /// The result put in front of the user.
 #[derive(Debug)]
 pub struct Report {
     pub worktree: Worktree,
     pub crew: Crew,
+    pub findings: Vec<Finding>,
     pub plan: Option<Plan>,
     pub snapshot: Snapshot,
-    /// The writer's last summary.
-    pub summary: String,
-    /// The reviewer's last ruling.
-    pub review: Option<Review>,
-    /// Something did not go all the way (a failed review or fix).
-    pub note: Option<String>,
+    /// What Michael and Raphael said, oldest first.
+    pub said: Vec<Said>,
+    /// The last ruling of every reviewer that answered.
+    pub reviews: Vec<(NodeId, Review)>,
+    /// The last report on the tests.
+    pub trial: Option<Trial>,
+    /// What did not go all the way (a part not written, a failed fix, no reviewer).
+    pub problems: Vec<String>,
     pub alarms: Vec<Alarm>,
     pub ruling: Option<Ruling>,
-    /// Writing rounds done.
+    /// Rounds done.
     pub rounds: u8,
 }
 
 impl Report {
-    /// One key is enough to apply it: the reviewer approves, everything went all
-    /// the way and SEELE (if awake) does not object.
+    /// What the reviewers decide together: the strictest one counts.
+    pub fn verdict(&self) -> Option<Verdict> {
+        review::strictest(self.reviews.iter().map(|(_, r)| r))
+    }
+
+    pub fn tests_fail(&self) -> bool {
+        self.trial.as_ref().is_some_and(Trial::failed)
+    }
+
+    /// One key is enough to apply it: every reviewer approves, the tests do not fail,
+    /// everything went all the way and SEELE (if awake) does not object.
     pub fn clean_approval(&self) -> bool {
-        self.review.as_ref().is_some_and(|r| r.verdict == Verdict::Approve)
-            && self.note.is_none()
-            && !self.ruling.as_ref().is_some_and(Ruling::is_veto)
+        self.objection().is_none()
+    }
+
+    /// Why one key is not enough, if it is not.
+    pub fn objection(&self) -> Option<&'static str> {
+        if self.ruling.as_ref().is_some_and(Ruling::is_veto) {
+            Some("SEELE vetoed it")
+        } else if self.reviews.is_empty() {
+            Some("nobody reviewed it")
+        } else if self.verdict() != Some(Verdict::Approve) {
+            Some("a reviewer did not approve it")
+        } else if self.tests_fail() {
+            Some("the tests fail")
+        } else if !self.problems.is_empty() {
+            Some("the work is not complete")
+        } else {
+            None
+        }
     }
 
     /// `3 files · +120 −4`
@@ -202,16 +268,17 @@ pub fn run(
     cancel: &AtomicBool,
     emit: &(dyn Fn(Event) + Sync),
 ) -> Result<Report, String> {
-    let job = Job { brief, wt: &worktree, team, cancel, emit };
-    match job.work() {
+    match flow::run(brief, &worktree, team, cancel, emit) {
         Ok(d) => Ok(Report {
             worktree,
             crew: d.crew,
+            findings: d.findings,
             plan: d.plan,
             snapshot: d.snapshot,
-            summary: d.summary,
-            review: d.review,
-            note: d.note,
+            said: d.said,
+            reviews: d.reviews,
+            trial: d.trial,
+            problems: d.problems,
             alarms: d.alarms,
             ruling: d.ruling,
             rounds: d.rounds,
@@ -226,263 +293,15 @@ pub fn run(
     }
 }
 
-struct Done {
-    crew: Crew,
-    plan: Option<Plan>,
-    snapshot: Snapshot,
-    summary: String,
-    review: Option<Review>,
-    note: Option<String>,
-    alarms: Vec<Alarm>,
-    ruling: Option<Ruling>,
-    rounds: u8,
-}
-
-/// A mission under way: what every phase needs.
-struct Job<'a> {
-    brief: &'a str,
-    wt: &'a Worktree,
-    team: &'a Team,
-    cancel: &'a AtomicBool,
-    emit: &'a (dyn Fn(Event) + Sync),
-}
-
-impl Job<'_> {
-    fn emit(&self, e: Event) {
-        (self.emit)(e)
-    }
-
-    fn check_stop(&self) -> Result<(), String> {
-        if self.cancel.load(Ordering::Relaxed) { Err(CANCELLED.into()) } else { Ok(()) }
-    }
-
-    fn work(&self) -> Result<Done, String> {
-        self.check_stop()?;
-        let files = project_files(&self.wt.tracked());
-        self.emit(Event::Phase(Phase::Casting, 1));
-        let t = self.team;
-        let cast = casting::cast(self.brief, &files, &t.nodes, &t.cfg, &t.dispatcher, self.cancel)?;
-        self.check_stop()?;
-        self.emit(Event::Cast(Box::new(cast.clone())));
-        let crew = cast.crew;
-        let plan = self.plan(&crew, &files)?;
-
-        let mut summary = String::new();
-        let mut review: Option<Review> = None;
-        let mut note = None;
-        let mut rounds = 0;
-        for round in 1..=crew.rounds {
-            self.check_stop()?;
-            self.emit(Event::Phase(Phase::Writing, round));
-            let user = match &review {
-                None => prompts::first_round(self.brief, crew.planner.as_ref().zip(plan.as_ref()), &Fence::new()),
-                Some(r) => prompts::fix_round(self.brief, &crew.reviewer, r, &Fence::new()),
-            };
-            let written = self.watching(|| self.write(&crew, &user, round));
-            self.check_stop()?;
-            match written {
-                Ok(reply) => {
-                    summary = text::clean(&reply.text).trim().to_string();
-                    let place = crew.writer.backend.place();
-                    self.emit(Event::Wrote { round, summary: summary.clone(), denied: reply.denied, place });
-                }
-                Err(e) if round == 1 => return Err(e),
-                Err(e) => {
-                    note = Some(format!("the fix failed ({e}): the ruling is from the previous round"));
-                    break;
-                }
-            }
-            rounds = round;
-            let snapshot = self.wt.snapshot()?;
-            if snapshot.is_empty() {
-                let said = text::one_line(&summary, 400);
-                return Err(format!("{} did not change any file. {said}", crew.writer.id.name()));
-            }
-            self.emit(Event::Phase(Phase::Reviewing, round));
-            match self.judge(&crew, plan.as_ref(), &summary, &snapshot, review.as_ref(), round) {
-                Ok(r) => {
-                    let approved = r.verdict == Verdict::Approve;
-                    self.emit(Event::Reviewed { round, review: r.clone(), place: crew.reviewer.backend.place() });
-                    review = Some(r);
-                    if approved {
-                        break;
-                    }
-                }
-                Err(error) => {
-                    self.check_stop()?;
-                    self.emit(Event::ReviewFailed { round, error: error.clone() });
-                    note = Some(format!("the review failed: {error}"));
-                    review = None;
-                    break;
-                }
-            }
-        }
-        let snapshot = self.wt.snapshot()?;
-        let alarms = seele::work_alarms(&t.seele, &diff::work_files(&snapshot), &summary);
-        let mut done = Done { crew, plan, snapshot, summary, review, note, alarms, ruling: None, rounds };
-        if !done.alarms.is_empty() {
-            self.emit(Event::Alarms(done.alarms.clone()));
-            self.emit(Event::Phase(Phase::Supervising, rounds));
-            let ruling = self.supervise(&done);
-            self.emit(Event::Ruled { ruling: ruling.clone(), place: t.seele.backend.place() });
-            done.ruling = Some(ruling);
-        }
-        Ok(done)
-    }
-
-    /// The design, if the crew has a planner. A failed plan does not stop the mission.
-    fn plan(&self, crew: &Crew, files: &str) -> Result<Option<Plan>, String> {
-        let Some(planner) = &crew.planner else { return Ok(None) };
-        self.emit(Event::Phase(Phase::Planning, 1));
-        let plan = if planner.backend.is_mock() {
-            Ok(mock::plan())
-        } else {
-            let schema = plan::schema();
-            self.call(
-                planner,
-                &prompts::planner_system(planner),
-                &prompts::plan_request(self.brief, files),
-                Some(&schema),
-                Tools::Read,
-            )
-            .and_then(|r| plan::parse(&r.text))
-        };
-        self.check_stop()?;
-        match plan {
-            Ok(plan) => {
-                self.emit(Event::Planned { plan: plan.clone(), place: planner.backend.place() });
-                Ok(Some(plan))
-            }
-            Err(error) => {
-                self.emit(Event::PlanFailed { error });
-                Ok(None)
-            }
-        }
-    }
-
-    /// Runs `job` (the writer at work) and meanwhile, every second, tells which files changed.
-    fn watching<T>(&self, job: impl FnOnce() -> T) -> T {
-        let done = AtomicBool::new(false);
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                let mut last: Vec<String> = Vec::new();
-                while !done.load(Ordering::Relaxed) {
-                    let now = self.wt.changed();
-                    if now != last {
-                        self.emit(Event::Files(now.clone()));
-                        last = now;
-                    }
-                    for _ in 0..10 {
-                        if done.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                }
-            });
-            let out = job();
-            done.store(true, Ordering::Relaxed);
-            out
-        })
-    }
-
-    /// One call to a node, inside the working copy.
-    fn call(
-        &self,
-        node: &Node,
-        system: &str,
-        user: &str,
-        schema: Option<&serde_json::Value>,
-        tools: Tools,
-    ) -> Result<Reply, String> {
-        node.backend
-            .complete(&Call {
-                system,
-                user,
-                effort: &node.effort,
-                schema,
-                workdir: Workdir::Project(self.wt.path()),
-                timeout: node.timeout,
-                tools,
-                cancel: Some(self.cancel),
-            })
-            .map_err(|e| format!("{}: {e:#}", node.id.name()))
-    }
-
-    fn write(&self, crew: &Crew, user: &str, round: u8) -> Result<Reply, String> {
-        if crew.writer.backend.is_mock() {
-            return mock::write(self.wt.path(), self.brief, round);
-        }
-        self.call(&crew.writer, &prompts::writer_system(&crew.writer), user, None, Tools::Edit)
-    }
-
-    fn judge(
-        &self,
-        crew: &Crew,
-        plan: Option<&Plan>,
-        summary: &str,
-        snapshot: &Snapshot,
-        previous: Option<&Review>,
-        round: u8,
-    ) -> Result<Review, String> {
-        let reviewer = &crew.reviewer;
-        if reviewer.backend.is_mock() {
-            return Ok(mock::review(round));
-        }
-        // Real secrets are redacted on their way to the cloud; the code stays readable.
-        let cloud = reviewer.backend.place() == Place::Cloud;
-        let hide = |s: &str| if cloud { router::redact_code(s).0 } else { s.to_string() };
-        let (excerpt, truncated) = diff::excerpt(&snapshot.text(), REVIEW_DIFF);
-        let request = prompts::ReviewRequest {
-            brief: self.brief,
-            plan,
-            summary: &hide(summary),
-            files: &diff::stat_text(&snapshot.files),
-            diff: &hide(&excerpt),
-            truncated,
-            previous,
-        };
-        let user = prompts::review_request(&request, &Fence::new());
-        let system = prompts::reviewer_system(reviewer, &crew.writer);
-        let reply = self.call(reviewer, &system, &user, Some(&review::schema()), Tools::Read)?;
-        review::parse(&reply.text)
-    }
-
-    fn supervise(&self, d: &Done) -> Ruling {
-        let who = |n: &Node| format!("{} ({})", n.id.name(), n.backend.label());
-        let verdict = match (&d.review, &d.note) {
-            (Some(r), _) => format!("{} — {}", r.verdict.label(), r.summary),
-            (None, Some(n)) => n.clone(),
-            (None, None) => "no ruling".to_string(),
-        };
-        let (excerpt, _) = diff::excerpt(&d.snapshot.text(), SEELE_DIFF);
-        let work = Work {
-            brief: self.brief,
-            writer: &who(&d.crew.writer),
-            reviewer: &who(&d.crew.reviewer),
-            verdict: &verdict,
-            issues: &d.review.as_ref().map(Review::as_text).unwrap_or_default(),
-            files: &diff::stat_text(&d.snapshot.files),
-            summary: &d.summary,
-            diff: &excerpt,
-        };
-        let cwd = self.wt.repo().display().to_string();
-        let git = magi_git::status(self.wt.repo());
-        let case = seele::Review { subject: Subject::Mission(&work), alarms: &d.alarms, cwd: &cwd, git_status: &git };
-        let seele = &self.team.seele;
-        seele::settle(seele, seele::review(seele, &case).map(|(r, _)| r).map_err(|e| format!("{e:#}")))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use magi_backends::Backend;
     use magi_config::{Seat, SeeleConfig};
-    use magi_council::NodeId;
     use std::path::PathBuf;
     use std::process::Command;
     use std::sync::Mutex;
+    use std::time::Duration;
 
     struct TempDir(PathBuf);
 
@@ -538,7 +357,7 @@ mod tests {
                 timeout,
                 isolate: true,
             }),
-            dispatcher: Dispatcher { backend: Backend::Mock, effort: "low".into(), timeout },
+            choir: Choir::demo(),
             seele: Seele::new(&SeeleConfig::default(), Backend::Mock, timeout, true),
             cfg: Config::default(),
         }
@@ -563,6 +382,15 @@ mod tests {
             .filter_map(|e| if let Event::Reviewed { review, .. } = e { Some(review.verdict) } else { None })
             .collect();
         assert_eq!(verdicts, [Verdict::Changes, Verdict::Approve]);
+        let sent: Vec<Angel> = events
+            .iter()
+            .filter_map(|e| if let Event::Agent(AgentEvent::Started { angel, .. }) = e { Some(*angel) } else { None })
+            .collect();
+        use Angel::*;
+        assert_eq!(sent, [Uriel, Gabriel, Michael, Remiel, Raguel, Raphael, Remiel, Raguel], "each in its turn");
+        let ended = events.iter().filter(|e| matches!(e, Event::Agent(AgentEvent::Ended { error: None, .. }))).count();
+        assert_eq!(ended, sent.len());
+        assert_eq!((report.findings.len(), report.said.len()), (1, 2));
         assert!(!project.0.join(mock::FILE).exists(), "nothing enters the project by itself");
 
         report.worktree.apply(&report.snapshot).unwrap();
@@ -607,11 +435,62 @@ mod tests {
         let prepared = prepare(&project.0, &state.0).unwrap();
         let copy = prepared.worktree.path().to_path_buf();
         let mut t = demo_team();
-        t.cfg.mission.writer = Seat::Casper;
+        t.cfg.angels.michael = Seat::Casper;
         t.nodes[2].backend = Backend::Agy { model: None };
         let err = run("x", prepared.worktree, &t, &AtomicBool::new(false), &|_| {}).unwrap_err();
         assert!(err.contains("cannot be kept inside the working copy"), "{err}");
         assert!(!copy.exists());
+    }
+
+    /// A program that plays `claude`: it answers by looking at which archangel it is asked to be.
+    fn acting(dir: &TempDir, script: &str) -> Backend {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.0.join(format!("act-{}", text::ids::random_hex()));
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let argv = vec![path.display().to_string()];
+        let spec = magi_backends::CommandSpec { argv, stdin: true, local: true };
+        Backend::Cmd { name: "actor".into(), spec }
+    }
+
+    /// The demo writes; CASPER and BALTHASAR review with the given replies. Returns how many
+    /// rulings there are, the verdict, and what stands in the way of applying the work.
+    fn judged(replies: [&str; 2]) -> (usize, Option<Verdict>, Option<&'static str>) {
+        let (project, state) = (repo(), TempDir::new());
+        let wt = prepare(&project.0, &state.0).unwrap().worktree;
+        let mut t = demo_team();
+        let mut casting = Choir::demo();
+        casting.dispatcher = magi_angels::Dispatcher {
+            backend: acting(&state, "cat >/dev/null; echo '{\"size\":\"large\",\"reason\":\"x\"}'"),
+            effort: "low".into(),
+            timeout: Duration::from_secs(5),
+        };
+        t.choir = casting;
+        t.cfg.mission.rounds = 1;
+        t.cfg.mission.plan = Some(false);
+        t.cfg.angels.scouts = 0;
+        t.cfg.angels.michael = Seat::Melchior;
+        // With real nodes around, a demo one works only where its seat is fixed.
+        t.cfg.angels.raphael = Seat::Melchior;
+        t.cfg.angels.remiel = Seat::Melchior;
+        for (i, reply) in replies.iter().enumerate() {
+            t.nodes[i + 1].backend = acting(&state, &format!("cat >/dev/null; echo '{reply}'"));
+        }
+        let report = run("write a note", wt, &t, &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = (report.reviews.len(), report.verdict(), report.objection());
+        report.worktree.remove().unwrap();
+        out
+    }
+
+    #[test]
+    fn the_strictest_reviewer_counts_and_silence_is_not_a_yes() {
+        let yes = r#"{"verdict":"approve","summary":"good","issues":[]}"#;
+        let no = r#"{"verdict":"changes","summary":"not yet","issues":[]}"#;
+        let (good, bad) = (Some(Verdict::Approve), Some(Verdict::Changes));
+        assert_eq!(judged([yes, yes]), (2, good, None));
+        assert_eq!(judged([yes, no]), (2, bad, Some("a reviewer did not approve it")));
+        assert_eq!(judged([yes, "no idea"]), (1, good, None), "one valid ruling is enough");
+        assert_eq!(judged(["", "no idea"]), (0, None, Some("nobody reviewed it")));
     }
 
     #[test]

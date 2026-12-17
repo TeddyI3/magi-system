@@ -142,7 +142,7 @@ fn footer(f: &mut Frame, v: &View, area: Rect) {
     let keys: &[(&str, &str)] = if app.help {
         &[("any key", "back")]
     } else if app.mission.as_ref().is_some_and(|m| m.open) {
-        &[("1-5 Tab", "pages"), ("↑↓ PgUp PgDn", "scroll"), ("Esc", "back to the shell")]
+        &[("1-6 Tab", "pages"), ("↑↓ PgUp PgDn", "scroll"), ("Esc", "back to the shell")]
     } else if app.running.is_some() {
         &[("Ctrl+C", "interrupt"), ("PgUp PgDn", "scroll"), ("F2", "council"), ("F3", "mission")]
     } else if app.mission.is_some() {
@@ -184,11 +184,11 @@ fn page_title(kanji: &str, title: String, right: Vec<Span<'static>>, width: u16)
 mod tests {
     use super::*;
     use crate::meters::Vram;
+    use magi_angels::Choir;
     use magi_app::{Key, Watch};
     use magi_backends::Backend;
     use magi_backends::process::PrivateDir;
     use magi_config::{Config, Trigger};
-    use magi_council::casting::Dispatcher;
     use magi_council::seele::{Alarm, Ruling, Seele};
     use magi_council::{Node, NodeId, Outcome};
     use ratatui::Terminal;
@@ -206,7 +206,7 @@ mod tests {
         let nodes =
             NodeId::ALL.map(|id| Node { id, backend: Backend::Mock, effort: "low".into(), timeout, isolate: true });
         let seele = Seele::new(&cfg.seele, Backend::Mock, timeout, true);
-        let mut a = App::new(cfg, nodes, seele, Dispatcher { backend: Backend::Mock, effort: "low".into(), timeout });
+        let mut a = App::new(cfg, nodes, seele, Choir::demo());
         a.show_nodes();
         a
     }
@@ -369,11 +369,12 @@ mod tests {
         everywhere(&a);
         settle(&mut a, |a| a.mission.as_ref().is_some_and(|m| m.stage == Stage::Ready));
         for (key, expected) in [
-            ('1', "roles by skill table"),
-            ('2', "STEPS"),
-            ('3', "MISSION-DEMO.md"),
-            ('4', "ROUND 2"),
-            ('5', "# Mission (demo)"),
+            ('1', "archangels by skill table"),
+            ('2', "what tests and reviews found"),
+            ('3', "STEPS"),
+            ('4', "MISSION-DEMO.md"),
+            ('5', "ROUND 2"),
+            ('6', "# Mission (demo)"),
         ] {
             a.on_key(Key::Char(key));
             let text = everywhere(&a);

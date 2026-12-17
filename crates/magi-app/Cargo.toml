@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+magi-angels.workspace = true
 magi-backends.workspace = true
 magi-config.workspace = true
 magi-council.workspace = true

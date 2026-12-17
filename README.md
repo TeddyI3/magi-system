@@ -4,8 +4,8 @@ A terminal shell with a **council of three models** under the hood.
 The models are the CLIs you already have installed and logged in to (`claude`, `codex`, `agy`,
 `ollama`, or any other): no APIs, no keys. It works like a normal shell; on top of that you can ask
 the council questions (`??`), dangerous commands are put to a vote before they run, and you can hand
-work to a **mission**: the best planner designs it, the best coder writes it in a copy of the
-project, another one supervises, and you decide whether it goes in.
+work to a **mission**: six kinds of agents, the **archangels**, explore, plan, write, test and review it
+in a copy of the project, each with the most suitable model, and you decide whether it goes in.
 
 | Node | Role in the council | Backends, in order (the first one installed wins) |
 |---|---|---|
@@ -13,14 +13,14 @@ project, another one supervises, and you decide whether it goes in.
 | **BALTHASAR · 2** | the mother: safety, privacy | `codex` → claude haiku → agy |
 | **CASPER · 3** | the woman: practical intuition, quick answers | `agy` → claude haiku → codex |
 | **SEELE** | the supervisor: asleep until an alarm fires | local model → claude haiku → codex → agy → rules |
-| **Dispatcher** | gives each role of a mission to the most competent | local model → claude haiku → skill table |
+| **Dispatcher** | gives each archangel of a mission to the most competent | local model → claude haiku → skill table |
 
 ## Start
 
 ```sh
 cargo install --path crates/magi --locked   # installs `magi` in ~/.cargo/bin
 magi                                        # the shell
-magi --nodes                                # which CLIs were found, who sits where
+magi --nodes                                # which CLIs were found, who sits where, who supplies each archangel
 
 magi --ask "command to see the free space"        # a question, without the TUI
 magi --vote "git push --force origin main"        # a vote; the command is never run
@@ -40,9 +40,9 @@ To change models or behaviour: `cp magi.example.toml ~/.config/magi/magi.toml`.
 |---|---|
 | a command | runs with `/bin/sh -c`; risky ones go to the council first |
 | `?? question` or Ctrl+Space | the router picks who answers, by complexity |
-| `:mission request` | planned, written in a copy, reviewed; then you decide |
+| `:mission request` | the archangels work on it in a copy; then you decide |
 | `!command` | runs without asking the council |
-| `:nodes`, `:help` | who sits where; the help page (also F1) |
+| `:nodes`, `:angels`, `:help` | who sits where; who supplies each archangel; the help page (also F1) |
 
 The frame of the command line says what Enter will do *while you type*: a question, a mission, or a
 command the council will vote on, and why. `→` at the end of the line completes from the history, Tab
@@ -59,26 +59,44 @@ Each node votes 承認 approve, 否決 deny or 条件 conditional, and may propo
 it on the command line, to be read and confirmed with Enter. A node that does not answer never
 approves. Obvious secrets are redacted before anything goes to the cloud.
 
-## Missions: the right model for each role
+## Missions: the archangels
 
-1. **Roles.** The dispatcher reads the request, knows what each model is good at (`[skills]`) and
-   proposes a **planner**, a **writer** and a **reviewer**. The rules in the code have the last word:
+A mission is carried out by agents, the **archangels**. Each one is a trade, the same for every model:
+"MELCHIOR's Michael" and "BALTHASAR's Michael" do the same job with a different model behind.
+
+| Archangel | Trade | May change files? |
+|---|---|---|
+| **Uriel** ウリエル | explores the project and reports what matters | no |
+| **Gabriel** ガブリエル | plans, and splits a large request into parts | no |
+| **Michael** ミカエル | writes the code, one part after the other | only in the copy |
+| **Remiel** レミエル | writes the missing tests and runs them | only in the copy |
+| **Raguel** ラグエル | reviews: 承認 approves, 修正 asks for changes, 否決 rejects | no |
+| **Raphael** ラファエル | fixes what tests and reviews found | only in the copy |
+
+1. **Casting.** The dispatcher reads the request, says how large it is and proposes a node for each
+   archangel, knowing what every model is good at (`[skills]`). The rules in the code have the last word:
    - only **claude or codex** may write: they are the only CLIs verified to stay inside the copy;
-   - the reviewer comes from **another family** than the writer, so even if one model is the best at
+   - Raguel comes from **another family** than whoever wrote: even if one model is the best at
      everything, it does not grade its own work;
-   - a small, obvious change can skip the plan.
-2. **Plan.** The planner reads a copy of the project (a git worktree at the last commit, in
-   `~/.local/state/magi/missions`) and designs the solution: steps, files, risks.
-3. **Write.** The writer works only in the copy, without network.
-4. **Review.** The reviewer reads the diff: 承認 approves, 修正 asks for changes, 否決 rejects. If it
-   asks for changes the writer fixes them (`rounds = 2`).
-5. **SEELE** wakes if the diff holds secrets, files that run by themselves (CI, hooks, build scripts),
+   - Remiel goes to a CLI that can run the tests (codex), when there is one.
+2. **The size decides how many work**, because every agent uses quota. *Small*: Michael and one Raguel.
+   *Normal*: one agent for each trade. *Large*: several Uriels and Raguels from different models, and a
+   plan in parts.
+3. **Who reads works side by side** (Uriel, Raguel), up to `at_once` agents. **Who writes is alone**:
+   nobody else writes, or reads files while they change.
+4. They all work on a **copy of the project** (a git worktree at the last commit, in
+   `~/.local/state/magi/missions`), without network.
+5. If the tests fail or a reviewer asks for changes, Raphael fixes and the work is tested and reviewed
+   again (`rounds = 2`). The strictest reviewer counts; one that does not answer never approves.
+6. **SEELE** wakes if the diff holds secrets, files that run by themselves (CI, hooks, build scripts),
    symbolic links, exfiltration or instructions aimed at models.
-6. **You decide**: `a` applies (files only, never a commit), `k` keeps the copy, `x` twice discards. If
-   the reviewer did not approve or SEELE vetoed, only `!` applies.
+7. **You decide**: `a` applies (files only, never a commit), `k` keeps the copy, `x` twice discards. If a
+   reviewer did not approve, the tests fail, something was left undone or SEELE vetoed, only `!` applies.
 
-The mission has five pages (activity, plan, files, review, diff: keys 1–5) and goes on if you hide it
-with Esc. `[mission]` can fix any role to a node instead of `"auto"`.
+The mission has six pages (activity, angels, plan, files, review, diff: keys 1–6) and goes on if you hide
+it with Esc. `[angels]` can fix any archangel to a node instead of `"auto"` and sets how many may work;
+`[nodes.<name>.angels.<archangel>]` gives a node another model of its CLI for that trade (MELCHIOR
+explores with claude haiku). `:angels` shows who would supply each one.
 
 The built-in skill scores are a starting guess, not a measurement: correct them in `[skills]`. The
 dispatcher is meant for a **local model**: name it once, `local_model = "ollama:…"`, and both the
@@ -118,14 +136,15 @@ The full analysis, with the remaining risks, is in [docs/SECURITY.md](docs/SECUR
 
 ## Structure
 
-A Cargo workspace of eleven crates; dependencies only point down, and a test checks it.
+A Cargo workspace of twelve crates; dependencies only point down, and a test checks it.
 
 ```
 crates/magi            binary: arguments, --nodes, --ask, --vote, --mission
 crates/magi-tui        Ratatui and Crossterm: theme, views, event loop
 crates/magi-app        shell state and events, with no graphics library
-crates/magi-mission    missions: copy, plan, writing, review, SEELE, decision
-crates/magi-council    council, casting (who does what), SEELE, shared decisions
+crates/magi-mission    missions: copy, exploration, plan, writing, tests, review, SEELE, decision
+crates/magi-angels     the archangels: who supplies each one, how they work together
+crates/magi-council    council, SEELE, shared decisions
 crates/magi-config     magi.toml: schema, loading, warnings
 crates/magi-backends   the models' CLIs as isolated processes
 crates/magi-shell      the user's commands

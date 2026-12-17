@@ -1,13 +1,14 @@
-//! A mission, page by page: the request, where it stands, and five pages
-//! (activity, plan, files, review, diff). At the end, the decision.
+//! A mission, page by page: the request, where it stands, and six pages (activity,
+//! angels, plan, files, review, diff). At the end, the decision.
 
 use super::text::{ends, fit, spans, truncate, wrap};
 use super::widgets::{badge, key, rule, scrolled, section, short_path, spinner};
 use super::{View, page_title};
 use crate::theme::*;
+use magi_angels::Angel;
 use magi_app::view::markdown;
 use magi_app::{Mission, Stage, Tab};
-use magi_council::seele;
+use magi_council::{NodeId, seele};
 use magi_mission::diff::{DiffKind, DiffLine};
 use magi_mission::{FileStat, Report, Severity, Verdict};
 use ratatui::Frame;
@@ -17,16 +18,26 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::time::Duration;
 
-/// What the mission is doing, in one word.
-pub(super) fn doing(s: Stage) -> &'static str {
-    match s {
+/// What the mission is doing, in one word: the archangels at work say it best.
+pub(super) fn doing(m: &Mission) -> &'static str {
+    match m.stage {
         Stage::Preparing => "preparing",
-        Stage::Casting => "assigning the roles",
-        Stage::Planning => "planning",
-        Stage::Writing => "writing",
-        Stage::Reviewing => "reviewing",
+        Stage::Casting => "giving out the archangels",
         Stage::Supervising => "SEELE is looking",
         Stage::Ready => "ready",
+        _ => m.at_work().last().map_or("working", |a| a.angel.doing()),
+    }
+}
+
+/// What an archangel has done, once it is back.
+pub(super) fn did(a: Angel) -> &'static str {
+    match a {
+        Angel::Uriel => "explored",
+        Angel::Gabriel => "planned",
+        Angel::Michael => "written",
+        Angel::Raphael => "fixed",
+        Angel::Remiel => "tested",
+        Angel::Raguel => "reviewed",
     }
 }
 
@@ -34,41 +45,58 @@ pub(super) fn clock(d: Duration) -> String {
     format!("{:02}:{:02}", d.as_secs() / 60, d.as_secs() % 60)
 }
 
-/// `● roles ━ ● plan ━ ◐ write ━ ○ review ━ ○ decide`
-pub(super) fn steps(v: &View, m: &Mission, compact: bool) -> Line<'static> {
-    let skipped = m.casting.as_ref().is_some_and(|c| c.crew.planner.is_none());
+/// `● roles ━━ ● explore ━━ ● plan ━━ ◐ write ━━ ○ test ━━ ○ review ━━ ○ decide`, or only
+/// the marks and the current step if there is no room.
+pub(super) fn steps(v: &View, m: &Mission, width: usize) -> Line<'static> {
+    let crew = m.casting.as_ref().map(|c| &c.crew);
+    let skips = |s: Stage| match s {
+        Stage::Exploring => crew.is_some_and(|c| c.uriel.is_empty()),
+        Stage::Planning => crew.is_some_and(|c| c.gabriel.is_none()),
+        Stage::Testing => crew.is_some_and(|c| c.remiel.is_none()),
+        _ => false,
+    };
     let all = [
         ("roles", Stage::Casting),
+        ("explore", Stage::Exploring),
         ("plan", Stage::Planning),
         ("write", Stage::Writing),
+        ("test", Stage::Testing),
         ("review", Stage::Reviewing),
         ("decide", Stage::Ready),
     ];
     // SEELE looks between the review and the decision.
     let now = if m.stage == Stage::Supervising { Stage::Reviewing } else { m.stage.max(Stage::Casting) };
-    let mut out = Vec::new();
-    for (i, (name, stage)) in all.into_iter().enumerate() {
-        let skip = skipped && stage == Stage::Planning;
-        let (mark, style) = if skip {
-            ("–", fg(DIM))
-        } else if stage < now {
-            ("●", fg(TEAL))
-        } else if stage == now {
-            (if m.running() { spinner(v) } else { "◆" }, bold(AMBER))
-        } else {
-            ("○", fg(DIM))
-        };
-        if i > 0 {
-            let link = if compact { " " } else { " ━━ " };
-            out.push(Span::styled(link, fg(if stage <= now { mix(BG, TEAL, 0.6) } else { RULE })));
+    let line = |link: &'static str, names: bool| {
+        let mut out = Vec::new();
+        for (i, (name, stage)) in all.into_iter().enumerate() {
+            let (mark, style) = if skips(stage) {
+                ("–", fg(DIM))
+            } else if stage < now {
+                ("●", fg(TEAL))
+            } else if stage == now {
+                (if m.running() { spinner(v) } else { "◆" }, bold(AMBER))
+            } else {
+                ("○", fg(DIM))
+            };
+            if i > 0 {
+                out.push(Span::styled(link, fg(if stage <= now { mix(BG, TEAL, 0.6) } else { RULE })));
+            }
+            let again = names && stage == Stage::Writing && m.round > 1;
+            out.push(Span::styled(
+                match (names, again) {
+                    (true, true) => format!("{mark} {name} {}/{}", m.round, m.rounds),
+                    (true, false) => format!("{mark} {name}"),
+                    _ => mark.to_string(),
+                },
+                style,
+            ));
         }
-        let mut label = name.to_string();
-        if !compact && stage == Stage::Writing && m.round > 1 {
-            label = format!("write {}/{}", m.round, m.rounds);
+        if !names && let Some((name, _)) = all.iter().find(|(_, s)| *s == now) {
+            out.push(Span::styled(format!("  {name}"), bold(AMBER)));
         }
-        out.push(Span::styled(format!("{mark} {label}"), style));
-    }
-    Line::from(out)
+        Line::from(out)
+    };
+    [line(" ━━ ", true), line(" ", true)].into_iter().find(|l| l.width() <= width).unwrap_or_else(|| line("━", false))
 }
 
 /// Returns how far the page can scroll.
@@ -98,7 +126,7 @@ pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) -> usize {
     let time = vec![Span::styled(clock(m.elapsed()), fg(if m.running() { SOFT } else { DIM }))];
     f.render_widget(Paragraph::new(page_title("任務", format!("MISSION #{:04}", m.id), time, title.width)), title);
     f.render_widget(Paragraph::new(brief), request);
-    f.render_widget(Paragraph::new(fit(steps(v, m, width < 66), width)), stepper);
+    f.render_widget(Paragraph::new(fit(steps(v, m, width), width)), stepper);
     tab_bar(f, m, tabs, line);
 
     let max = match m.tab {
@@ -107,6 +135,7 @@ pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) -> usize {
         tab => {
             let lines = match tab {
                 Tab::Activity => activity(m, width),
+                Tab::Angels => angels(v, m, width, body.height as usize),
                 Tab::Plan => plan(m, width),
                 Tab::Files => files(v, m, width),
                 Tab::Review => review(m, width),
@@ -127,7 +156,8 @@ fn tab_bar(f: &mut Frame, m: &Mission, area: Rect, under: Rect) {
     for (i, t) in Tab::ALL.into_iter().enumerate() {
         let here = t == m.tab;
         let note = match t {
-            Tab::Plan => m.plan.as_ref().map(|p| p.steps.len().to_string()),
+            Tab::Angels => (!m.agents.is_empty()).then(|| m.agents.len().to_string()),
+            Tab::Plan => m.plan.as_ref().map(|p| p.steps().to_string()),
             Tab::Files => {
                 let n = m.report.as_ref().map_or(m.files.len(), |r| r.snapshot.files.len());
                 (n > 0).then(|| n.to_string())
@@ -172,26 +202,116 @@ fn activity(m: &Mission, width: usize) -> Vec<Line<'static>> {
     out
 }
 
+/// Every archangel with the agents that played it: where, on what, for how long. The
+/// blank lines go if without them everything is in sight.
+fn angels(v: &View, m: &Mission, width: usize, height: usize) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    let w = width as u16;
+    let room = width.saturating_sub(2 + 2 + 13 + 14 + 7);
+    let row = |mark: Span<'static>, id: NodeId, model: &str, task: &str, time: String| {
+        let left = vec![
+            Span::raw("  "),
+            mark,
+            Span::styled(format!(" {:<13}", id.name()), bold(node_color(id))),
+            Span::styled(format!("{:<14}", truncate(model, 13)), fg(SOFT)),
+            Span::styled(truncate(task, room), fg(TEXT)),
+        ];
+        ends(left, vec![Span::styled(time, fg(DIM))], width)
+    };
+    for angel in Angel::ALL {
+        out.push(section(angel.name(), &format!("{} · {}", angel.kana(), angel.trade()), w));
+        let runs: Vec<_> = m.agents.iter().filter(|a| a.angel == angel).collect();
+        for a in &runs {
+            let mark = match (&a.error, a.at_work()) {
+                (_, true) => Span::styled(spinner(v), bold(AMBER)),
+                (Some(_), _) => Span::styled("✕", bold(RED)),
+                _ => Span::styled("✓", bold(TEAL)),
+            };
+            out.push(row(mark, a.node, &a.model, &a.task, clock(a.elapsed())));
+            if let Some(e) = &a.error {
+                out.extend(wrap(vec![Span::raw("    "), Span::styled(e.clone(), fg(RED))], width, 4));
+            }
+        }
+        let cast: Vec<_> =
+            m.casting.iter().flat_map(|c| c.crew.all()).filter(|a| a.angel == angel && runs.is_empty()).collect();
+        for a in &cast {
+            let note = match (angel, m.running()) {
+                (Angel::Raphael, true) => "comes only if something is wrong",
+                (Angel::Raphael, false) => "nothing to fix",
+                (_, true) => "waiting",
+                _ => "not called",
+            };
+            out.push(row(Span::styled("○", fg(DIM)), a.id(), &a.node.backend.label(), note, String::new()));
+        }
+        if runs.is_empty() && cast.is_empty() {
+            let why = if m.casting.is_some() { "  not needed for this request" } else { "  not chosen yet" };
+            out.push(Line::styled(why, fg(DIM)));
+        }
+        out.push(Line::raw(""));
+    }
+    out.pop();
+    if out.len() > height {
+        out.retain(|l| l.width() > 0);
+    }
+    out
+}
+
+/// `    path: why it matters`, with the path in evidence.
+fn file_note(text: &str, width: usize) -> Vec<Line<'static>> {
+    let (path, why) = text.split_once(": ").unwrap_or((text, ""));
+    let mut line = vec![Span::raw("    "), Span::styled(path.to_string(), fg(TEAL))];
+    if !why.is_empty() {
+        line.push(Span::styled(format!("  {why}"), fg(SOFT)));
+    }
+    wrap(line, width, 6)
+}
+
+/// What Uriel found.
+fn findings(m: &Mission, width: usize, out: &mut Vec<Line<'static>>) {
+    for x in &m.findings {
+        if !out.is_empty() {
+            out.push(Line::raw(""));
+        }
+        out.push(section(
+            &format!("WHAT {} FOUND", Angel::Uriel.name()),
+            &format!("{} · {}", x.focus, x.by.name()),
+            width as u16,
+        ));
+        out.extend(wrap(spans(&markdown(&x.summary).segs), width, 0));
+        x.files.iter().for_each(|f| out.extend(file_note(f, width)));
+        for n in &x.notes {
+            let mut line = vec![Span::styled("  · ", fg(DIM))];
+            line.extend(spans(&markdown(n).segs));
+            out.extend(wrap(line, width, 4));
+        }
+    }
+}
+
 fn plan(m: &Mission, width: usize) -> Vec<Line<'static>> {
     let Some(p) = &m.plan else {
         let why = match &m.casting {
-            Some(c) if c.crew.planner.is_none() => {
+            Some(c) if c.crew.gabriel.is_none() => {
                 "The request is small: it went straight to the writer, without a plan."
             }
-            _ if m.stage <= Stage::Planning => "The plan appears here as soon as the planner is done.",
+            _ if m.stage <= Stage::Planning => "The plan appears here as soon as Gabriel is done.",
             _ => "There is no plan: the writer worked from the request.",
         };
-        return vec![Line::styled(why, fg(DIM))];
+        let mut out = vec![Line::styled(why, fg(DIM))];
+        findings(m, width, &mut out);
+        return out;
     };
     let mut out = wrap(vec![Span::styled(p.approach.clone(), fg(TEXT))], width, 0);
     let w = width as u16;
-    if !p.steps.is_empty() {
-        out.extend([Line::raw(""), section("STEPS", "", w)]);
-    }
-    for (i, step) in p.steps.iter().enumerate() {
-        let mut line = vec![Span::styled(format!("{:>2}  ", i + 1), bold(AMBER))];
-        line.extend(spans(&markdown(step).segs));
-        out.extend(wrap(line, width, 4));
+    let mut n = 0;
+    for (i, part) in p.parts.iter().enumerate() {
+        let title = if p.parts.len() > 1 { format!("PART {}", i + 1) } else { "STEPS".to_string() };
+        out.extend([Line::raw(""), section(&title, if p.parts.len() > 1 { &part.title } else { "" }, w)]);
+        for step in &part.steps {
+            n += 1;
+            let mut line = vec![Span::styled(format!("{n:>2}  "), bold(AMBER))];
+            line.extend(spans(&markdown(step).segs));
+            out.extend(wrap(line, width, 4));
+        }
     }
     if !p.files.is_empty() {
         out.extend([Line::raw(""), section("FILES", "", w)]);
@@ -205,6 +325,7 @@ fn plan(m: &Mission, width: usize) -> Vec<Line<'static>> {
         line.extend(spans(&markdown(r).segs));
         out.extend(wrap(line, width, 4));
     }
+    findings(m, width, &mut out);
     out
 }
 
@@ -271,10 +392,8 @@ pub(super) fn verdict_color(v: Verdict) -> Color {
 fn review(m: &Mission, width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let w = width as u16;
-    if let Some(r) = &m.report
-        && let Some(note) = &r.note
-    {
-        out.extend(wrap(vec![Span::styled(note.clone(), fg(AMBER))], width, 0));
+    for p in m.report.iter().flat_map(|r| &r.problems) {
+        out.extend(wrap(vec![Span::styled(p.clone(), fg(AMBER))], width, 0));
         out.push(Line::raw(""));
     }
     if let Some(ruling) = &m.ruling {
@@ -284,9 +403,22 @@ fn review(m: &Mission, width: usize) -> Vec<Line<'static>> {
         out.extend(wrap(vec![head, Span::styled(ruling.reason().to_string(), fg(SOFT))], width, 0));
         out.push(Line::raw(""));
     }
-    let name = m.casting.as_ref().map_or("reviewer", |c| c.crew.reviewer.id.name());
-    for (round, r) in m.reviews.iter().rev() {
-        out.push(section(&format!("ROUND {round}"), name, w));
+    if let Some(t) = &m.trial {
+        let color = match (t.ran, t.passed) {
+            (false, _) => AMBER,
+            (true, true) => TEAL,
+            (true, false) => RED,
+        };
+        out.push(section("TESTS", Angel::Remiel.name(), w));
+        let head = Span::styled(format!("{}  ", t.label()), bold(color));
+        out.extend(wrap(vec![head, Span::styled(t.summary.clone(), fg(SOFT))], width, 0));
+        for x in &t.failures {
+            out.extend(wrap(vec![Span::styled("  ✕ ", bold(RED)), Span::styled(x.clone(), fg(SOFT))], width, 4));
+        }
+        out.push(Line::raw(""));
+    }
+    for (round, by, r) in m.reviews.iter().rev() {
+        out.push(section(&format!("ROUND {round}"), &format!("{} of {}", Angel::Raguel.name(), by.name()), w));
         let head = Span::styled(
             format!("{} {}  ", r.verdict.kanji(), r.verdict.label().to_lowercase()),
             bold(verdict_color(r.verdict)),
@@ -309,12 +441,13 @@ fn review(m: &Mission, width: usize) -> Vec<Line<'static>> {
         }
         out.push(Line::raw(""));
     }
-    if let Some(r) = &m.report {
-        out.push(section("WHAT THE WRITER SAYS", r.crew.writer.id.name(), w));
-        for l in r.summary.lines().filter(|l| !l.trim_start().starts_with("```")) {
+    for said in m.report.iter().flat_map(|r| r.said.iter().rev()) {
+        out.push(section(&format!("WHAT {} SAYS", said.angel.name()), said.by.name(), w));
+        for l in said.text.lines().filter(|l| !l.trim_start().starts_with("```")) {
             let row = markdown(l);
             out.extend(wrap(spans(&row.segs), width, row.hang as usize));
         }
+        out.push(Line::raw(""));
     }
     if out.is_empty() {
         out.push(Line::styled("The review appears here when the reviewer is done.", fg(DIM)));
@@ -392,13 +525,8 @@ fn decision(v: &View, m: &Mission, width: usize) -> Vec<Line<'static>> {
                 keys.extend(key("k", "keep the copy", DIM));
                 keys.extend(key("x", "discard", DIM));
             }
-            if m.refused {
-                let who = if m.ruling.as_ref().is_some_and(|x| x.is_veto()) {
-                    "SEELE vetoed it"
-                } else {
-                    "the reviewer did not approve it"
-                };
-                vec![Span::styled(format!("not applied: {who}. Press ! if you want it anyway"), bold(RED))]
+            if let Some(why) = r.objection().filter(|_| m.refused) {
+                vec![Span::styled(format!("not applied: {why}. Press ! if you want it anyway"), bold(RED))]
             } else {
                 verdicts(r)
             }
@@ -409,20 +537,22 @@ fn decision(v: &View, m: &Mission, width: usize) -> Vec<Line<'static>> {
     vec![fit(Line::from(state), width), fit(Line::from(keys), width)]
 }
 
+/// Who is at work, and on what.
 fn working(v: &View, m: &Mission) -> Vec<Span<'static>> {
-    let crew = m.casting.as_ref().map(|c| &c.crew);
-    let who = match m.stage {
-        Stage::Planning => crew.and_then(|c| c.planner.as_ref()),
-        Stage::Writing => crew.map(|c| &c.writer),
-        Stage::Reviewing => crew.map(|c| &c.reviewer),
-        _ => None,
-    };
     let mut out = vec![Span::styled(format!("{} ", spinner(v)), bold(AMBER))];
-    if let Some(n) = who {
-        out.push(Span::styled(n.id.name(), bold(node_color(n.id))));
-        out.push(Span::styled(format!(" ({}) is ", n.backend.label()), fg(SOFT)));
+    let agents: Vec<_> = m.at_work().collect();
+    for (i, a) in agents.iter().enumerate() {
+        if i > 0 {
+            out.push(Span::styled(" · ", fg(DIM)));
+        }
+        out.push(Span::styled(a.angel.name(), bold(node_color(a.node))));
+        out.push(Span::styled(format!(" ({})", a.model), fg(SOFT)));
     }
-    out.push(Span::styled(doing(m.stage), fg(SOFT)));
+    match agents.as_slice() {
+        [] => out.push(Span::styled(doing(m), fg(SOFT))),
+        [a] => out.push(Span::styled(format!(" is {}: {}", a.angel.doing(), a.task), fg(SOFT))),
+        _ => out.push(Span::styled(format!(" are {}", doing(m)), fg(SOFT))),
+    }
     if m.stage == Stage::Writing && !m.files.is_empty() {
         let n = m.files.len();
         out.push(Span::styled(format!(" · {n} file{} changed", if n == 1 { "" } else { "s" }), fg(DIM)));
@@ -431,20 +561,32 @@ fn working(v: &View, m: &Mission) -> Vec<Span<'static>> {
 }
 
 fn verdicts(r: &Report) -> Vec<Span<'static>> {
-    let mut out = match &r.review {
-        Some(x) => vec![
-            Span::styled(format!("{} ", x.verdict.kanji()), bold(verdict_color(x.verdict))),
-            Span::styled(r.crew.reviewer.id.name(), bold(node_color(r.crew.reviewer.id))),
-            Span::styled(format!(" {}", x.verdict.label().to_lowercase()), fg(verdict_color(x.verdict))),
-        ],
-        None => vec![Span::styled("nobody reviewed this", bold(RED))],
-    };
+    let mut out = Vec::new();
+    for (by, x) in &r.reviews {
+        let color = verdict_color(x.verdict);
+        out.push(Span::styled(format!("{} ", x.verdict.kanji()), bold(color)));
+        out.push(Span::styled(by.name(), bold(node_color(*by))));
+        out.push(Span::styled(format!(" {} · ", x.verdict.label().to_lowercase()), fg(color)));
+    }
+    if r.reviews.is_empty() {
+        out.push(Span::styled("nobody reviewed this · ", bold(RED)));
+    }
+    if let Some(t) = &r.trial {
+        let color = if t.failed() {
+            RED
+        } else if t.ran {
+            TEAL
+        } else {
+            AMBER
+        };
+        out.push(Span::styled(format!("{} · ", t.label()), fg(color)));
+    }
     match &r.ruling {
-        Some(s) if s.is_veto() => out.push(Span::styled(" · SEELE vetoes it", bold(CRIMSON))),
-        Some(_) => out.push(Span::styled(" · SEELE does not object", fg(TEAL))),
+        Some(s) if s.is_veto() => out.push(Span::styled("SEELE vetoes it · ", bold(CRIMSON))),
+        Some(_) => out.push(Span::styled("SEELE does not object · ", fg(TEAL))),
         None => {}
     }
-    out.push(Span::styled(format!(" · {}", r.stat()), fg(SOFT)));
+    out.push(Span::styled(r.stat(), fg(SOFT)));
     out.push(Span::styled(" · applying never commits", fg(DIM)));
     out
 }

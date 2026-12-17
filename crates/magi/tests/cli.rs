@@ -194,3 +194,45 @@ fn a_safety_refusal_is_explained_and_leaves_nothing_behind() {
     let copies = std::fs::read_dir(home.file(".local/state/magi/missions")).map(|d| d.count()).unwrap_or(0);
     assert_eq!(copies, 0, "the copy was removed");
 }
+
+/// `script` gives magi a terminal of its own; killing it closes that terminal, like the
+/// window of an emulator.
+#[test]
+fn closing_the_terminal_ends_magi() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("script is not installed: skipped");
+        return;
+    }
+    let home = PrivateDir::new().unwrap();
+    std::fs::write(home.file("magi.toml"), ALL_MOCK).unwrap();
+    let pid_file = home.file("pid");
+    let inside = format!("echo $$ > {}; exec {}", pid_file.display(), env!("CARGO_BIN_EXE_magi"));
+    let mut terminal = Command::new("script")
+        .args(["-qfec", &inside, "/dev/null"])
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env("SHELL", "/bin/sh")
+        .env("TERM", "xterm-256color")
+        .env("MAGI_CONFIG", home.file("magi.toml"))
+        .env_remove("XDG_STATE_HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed().as_secs() < 10, "time is up: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    let pid = || std::fs::read_to_string(&pid_file).unwrap_or_default().trim().to_string();
+    let name = || std::fs::read_to_string(format!("/proc/{}/comm", pid())).unwrap_or_default();
+    wait("magi starts", &|| name().trim() == "magi");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert_eq!(name().trim(), "magi", "it is running, not gone by itself");
+    terminal.kill().unwrap();
+    terminal.wait().unwrap();
+    wait("magi leaves with its terminal", &|| name().trim() != "magi");
+}

@@ -119,6 +119,12 @@ impl Backend {
         matches!(self, Backend::Claude { .. } | Backend::Codex { .. })
     }
 
+    /// Can it run commands (builds, tests) inside the working folder? Only codex, in its
+    /// sandbox; claude works there without a shell.
+    pub fn runs_commands(&self) -> bool {
+        matches!(self, Backend::Codex { .. })
+    }
+
     /// Does it read the files of the working folder by itself (otherwise it only sees the prompt)?
     pub fn reads_files(&self) -> bool {
         matches!(self, Backend::Claude { .. } | Backend::Codex { .. } | Backend::Agy { .. })

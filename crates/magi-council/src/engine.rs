@@ -3,18 +3,17 @@
 //! how a vote is concluded and when a command may run by itself.
 //! No terminal and no threads: only logic, easy to test.
 
-use crate::casting::Dispatcher;
 use crate::seele::{self, Alarm, Ruling, Seele};
 use crate::{Node, NodeId, Outcome, Vote};
 use anyhow::Result;
-use magi_backends::{Backend, Place, Probe, Reply, resolve};
+use magi_backends::{Place, Probe, Reply, resolve};
 use magi_config::{Config, NodeConfig, Trigger};
 use magi_router::{self as router, Risk};
 use std::path::Path;
 use std::time::Duration;
 
-/// The three nodes, SEELE and the dispatcher, as the configuration describes them on this machine.
-pub fn assemble(cfg: &Config, probe: &Probe) -> ([Node; 3], Seele, Dispatcher) {
+/// The three nodes and SEELE, as the configuration describes them on this machine.
+pub fn assemble(cfg: &Config, probe: &Probe) -> ([Node; 3], Seele) {
     let timeout = Duration::from_secs(cfg.timeout_secs);
     let isolate = cfg.security.isolate_cli;
     let make = |id: NodeId, nc: &NodeConfig| Node {
@@ -30,13 +29,7 @@ pub fn assemble(cfg: &Config, probe: &Probe) -> ([Node; 3], Seele, Dispatcher) {
         make(NodeId::Casper, &cfg.nodes.casper),
     ];
     let seele_backend = resolve(&cfg.expand(&cfg.seele.backends), &cfg.commands, probe);
-    let d = &cfg.dispatcher;
-    let dispatcher = Dispatcher {
-        backend: if d.enabled { resolve(&cfg.expand(&d.backends), &cfg.commands, probe) } else { Backend::Mock },
-        effort: d.effort.clone(),
-        timeout: Duration::from_secs(d.timeout_secs),
-    };
-    (nodes, Seele::new(&cfg.seele, seele_backend, timeout, isolate), dispatcher)
+    (nodes, Seele::new(&cfg.seele, seele_backend, timeout, isolate))
 }
 
 // ── questions ───────────────────────────────────────────────────────────────
@@ -166,6 +159,7 @@ pub fn runs_automatically(outcome: Outcome, ruling: Option<&Ruling>) -> bool {
 mod tests {
     use super::*;
     use crate::Verdict;
+    use magi_backends::Backend;
     use magi_backends::CommandSpec;
     use magi_config::SeeleConfig;
 

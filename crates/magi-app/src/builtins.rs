@@ -34,6 +34,7 @@ impl App {
             }
             ["unset", names @ ..] => self.session.env.retain(|(k, _)| !names.contains(&k.as_str())),
             [":nodes" | ":nodi"] => self.show_nodes(),
+            [":angels"] => self.show_angels(),
             [":help" | ":aiuto" | "help"] => self.help = true,
             _ => return false,
         }
@@ -82,12 +83,30 @@ impl App {
             Seg::new(format!("{place} · wakes on alarms"), Ink::Muted),
         ]);
         self.screen.push(row);
-        let d = &self.dispatcher;
+        let d = &self.choir.dispatcher;
         self.screen.push(Row::new(vec![
             Seg::new(format!("{:<12}", "DISPATCHER"), Ink::Text).bold(),
             Seg::new(format!("{:<12}", "casting"), Ink::Muted),
             Seg::new(format!("{:<22}", d.label()), Ink::Text),
-            Seg::new("assigns the roles of a mission", Ink::Muted),
+            Seg::new("gives the archangels to the nodes", Ink::Muted),
         ]));
+    }
+
+    /// Who supplies each archangel on a large request, when the skills decide.
+    fn show_angels(&mut self) {
+        let roster = match self.choir.roster(&self.nodes, &self.cfg) {
+            Ok(r) => r,
+            Err(e) => return self.screen.say(format!("◆ no mission is possible: {e}"), Ink::Alert),
+        };
+        for (a, fixed) in roster {
+            self.screen.push(Row::new(vec![
+                Seg::new(format!("{:<9}", a.angel.name()), Ink::Who(Responder::Node(a.id()))).bold(),
+                Seg::new(format!("{:<10}", a.angel.trade()), Ink::Muted),
+                Seg::new(format!("{:<12}", a.id().name()), Ink::Text),
+                Seg::new(format!("{:<16}", a.node.backend.label()), Ink::Text),
+                Seg::new(if fixed { "fixed in [angels]" } else { "by skill" }, Ink::Muted),
+            ]));
+        }
+        self.screen.say("in a mission the dispatcher may choose others, and fewer for small requests", Ink::Muted);
     }
 }

@@ -2,8 +2,9 @@
 # below it (see docs/ARCHITECTURE.md; crates/magi/tests/architecture.rs checks it).
 #
 #   interfaces    magi (binary) · magi-tui · magi-app
-#   work          magi-mission (plan, writing in a copy, review)
-#   decisions     magi-council (council, casting, SEELE, engine)
+#   work          magi-mission (exploration, plan, writing in a copy, tests, review)
+#   agents        magi-angels (the archangels: who supplies them, how they work together)
+#   decisions     magi-council (council, SEELE, engine)
 #   processes     magi-backends (the models' CLIs) · magi-shell (the user's commands) · magi-git
 #   schema        magi-config
 #   analysis      magi-router (lexer, risk, privacy)
@@ -28,6 +29,7 @@ signal-hook = "0.3.18"
 toml = "1.2.3"
 unicode-width = "0.2.3"
 
+magi-angels = { path = "crates/magi-angels" }
 magi-app = { path = "crates/magi-app" }
 magi-backends = { path = "crates/magi-backends" }
 magi-config = { path = "crates/magi-config" }

@@ -1,11 +1,11 @@
 //! The whole app without a terminal and without models: simulated keys, council
 //! and SEELE in demo mode. Possible because the app does not depend on the interface.
 
+use magi_angels::{Angel, Choir};
 use magi_app::{App, Key, Mode, NodeState, Stage, Tab};
 use magi_backends::Backend;
 use magi_backends::process::PrivateDir;
 use magi_config::Config;
-use magi_council::casting::Dispatcher;
 use magi_council::seele::Seele;
 use magi_council::{Node, NodeId, Outcome};
 use std::path::Path;
@@ -20,8 +20,7 @@ fn demo_app_with(cfg: Config) -> App {
     let timeout = Duration::from_secs(5);
     let nodes = NodeId::ALL.map(|id| Node { id, backend: Backend::Mock, effort: "low".into(), timeout, isolate: true });
     let seele = Seele::new(&cfg.seele, Backend::Mock, timeout, true);
-    let dispatcher = Dispatcher { backend: Backend::Mock, effort: "low".into(), timeout };
-    App::new(cfg, nodes, seele, dispatcher)
+    App::new(cfg, nodes, seele, Choir::demo())
 }
 
 fn type_line(app: &mut App, line: &str) {
@@ -159,6 +158,8 @@ fn a_mission_waits_for_the_user_and_then_applies() {
     assert_eq!(m.round, 2, "the demo reviewer asks for a change, the writer fixes it");
     assert!(m.timeline.iter().any(|e| e.row.text().contains("asks for changes")));
     assert_eq!(m.tab, Tab::Review, "the page follows the mission");
+    assert!(m.at_work().next().is_none() && m.agents.len() == 8, "two rounds of agents, all back");
+    assert!(m.agents.iter().any(|a| a.angel == Angel::Raphael), "Raphael fixed what Raguel found");
     assert!(!m.diff.is_empty());
     assert!(!project.file("MISSION-DEMO.md").exists(), "nothing in the project before the yes");
 
@@ -179,7 +180,7 @@ fn escape_only_hides_a_mission_and_discarding_takes_two_keys() {
     assert!(app.mission.as_ref().is_some_and(|m| !m.open), "Esc hides it, the mission goes on");
     settle(&mut app, ready);
     assert!(app.mission.as_ref().is_some_and(|m| m.open), "ready and the user is idle: it opens again");
-    app.on_key(Key::Char('5'));
+    app.on_key(Key::Char('6'));
     assert_eq!(app.mission.as_ref().unwrap().tab, Tab::Diff);
     app.on_key(Key::Char('x'));
     assert!(app.mission.is_some(), "one x only asks");

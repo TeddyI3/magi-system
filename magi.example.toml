@@ -39,29 +39,47 @@ effort = "low"
 backends = ["agy", "claude:haiku", "codex", "mock"]
 effort = "low"
 
-# Missions (:mission in the shell, magi --mission): the most competent node designs the
-# solution, the most competent one writes it in a separate copy of the project (a git
-# worktree at the last commit), the most competent one from another family supervises.
-# SEELE looks if an alarm fires, and nothing enters the project without your yes (never as
-# a commit).
+# A node can play an archangel with another model of the same CLI: a quick one to explore
+# saves quota. Without [nodes.melchior] in your file this is already so for uriel.
+[nodes.melchior.angels.uriel]
+backend = "claude:haiku"
+# effort = "low"
+
+# Missions (:mission in the shell, magi --mission): the archangels work on a request in a
+# separate copy of the project (a git worktree at the last commit). SEELE looks if an alarm
+# fires, and nothing enters the project without your yes (never as a commit).
 [mission]
-# "auto" gives the role to the most competent node for the request; a name (melchior |
-# balthasar | casper) fixes it. Only claude and codex may write: claude runs in restricted
-# mode (no shell, no network, files only inside the copy), codex in its sandbox (writes only
-# inside the copy, no network, but its commands can read files outside). agy writes outside
-# the folder too, so it can only plan and review.
-planner = "auto"
-writer = "auto"
-reviewer = "auto"
-# plan = true           # always plan; false: never; unset: the dispatcher decides
-rounds = 2              # writing → review rounds at most (1 = no fixes)
-effort = "medium"       # reasoning effort of the three roles
-timeout_secs = 900      # longest wait for each step
+# plan = true           # always plan; false: never; unset: unless the request is small
+rounds = 2              # rounds of writing, tests and review at most (1 = no fixes)
+effort = "medium"       # reasoning effort of the archangels (uriel uses a low one)
+timeout_secs = 900      # longest wait for each agent (uriel: 240 at most)
 # dir = "/absolute/path"   # where the copies are made (default: ~/.local/state/magi/missions)
 
-# The dispatcher reads the request and proposes who does what. The rules in the code have the
-# last word: no writer outside claude and codex, no reviewer of the writer's own family when
-# there is another one. If it is disabled or does not answer, the highest skill wins.
+# The archangels: one trade each, the same for every model. "auto" gives an archangel to the
+# most competent node for the request; a name (melchior | balthasar | casper) fixes it.
+# Only claude and codex may write (michael, raphael, remiel): claude runs in restricted mode
+# (no shell, no network, files only inside the copy), codex in its sandbox (writes only inside
+# the copy, no network, but its commands can read files outside). agy writes outside the
+# folder too, so it can only explore, plan and review.
+[angels]
+uriel = "auto"     # explores the project; several on a large request, side by side
+gabriel = "auto"   # plans, and splits a large request into parts
+michael = "auto"   # writes the code
+raphael = "auto"   # fixes what tests and reviews found (normally the same model as michael)
+remiel = "auto"    # writes the missing tests and runs them (only codex can run them)
+raguel = "auto"    # reviews; from another family than whoever wrote, if there is one
+# How many, at most. Every agent uses quota: a small request gets only michael and raguel, a
+# normal one a single agent for each trade, a large one as many as these allow.
+at_once = 3        # agents at work at the same moment (1–6); only one of them writes
+scouts = 2         # uriels on a large request (0–3)
+reviewers = 2      # raguels on a large request (1–2)
+parts = 3          # parts into which a large request may be split (1–6)
+tests = true       # false: no remiel
+
+# The dispatcher reads the request, says how large it is and proposes who does what. The rules
+# in the code have the last word: no writer outside claude and codex, no reviewer of the
+# writer's own family when there is another one. If it is disabled or does not answer, the
+# highest skill wins.
 [dispatcher]
 enabled = true
 backends = ["local", "claude:haiku", "mock"]
@@ -71,24 +89,30 @@ timeout_secs = 60
 # What each model is good at, from 0 to 10. The dispatcher reads these lines, so good_at
 # counts as much as the numbers. The built-in values are only a starting guess, not a
 # measurement: correct them with what you see. A key is a family (claude, codex, agy) or a
-# model (claude:opus).
+# model (claude:opus). explore and test may be left out: they follow plan and code.
 #
 # [skills.claude]
 # plan = 9
 # code = 9
 # review = 8
+# explore = 8
+# test = 8
 # good_at = "architecture, changes across many files, refactoring, clear explanations"
 #
 # [skills.codex]
 # plan = 8
 # code = 8
 # review = 9
+# explore = 8
+# test = 9
 # good_at = "finding bugs, algorithms, tests, scripts and systems code"
 #
 # [skills.agy]
 # plan = 8
 # code = 7
 # review = 7
+# explore = 9
+# test = 6
 # good_at = "web interfaces and visual design, reading very large codebases"
 
 # SEELE: the supervisor above the council. It sleeps until an alarm fires (the rules are in

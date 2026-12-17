@@ -675,6 +675,7 @@ name = "magi"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "magi-angels",
  "magi-app",
  "magi-backends",
  "magi-config",
@@ -689,9 +690,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "magi-angels"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "magi-backends",
+ "magi-config",
+ "magi-council",
+ "magi-router",
+ "magi-text",
+ "serde_json",
+]
+
+[[package]]
 name = "magi-app"
 version = "0.1.0"
 dependencies = [
+ "magi-angels",
  "magi-backends",
  "magi-config",
  "magi-council",
@@ -745,6 +760,7 @@ dependencies = [
 name = "magi-mission"
 version = "0.1.0"
 dependencies = [
+ "magi-angels",
  "magi-backends",
  "magi-config",
  "magi-council",
@@ -776,6 +792,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "magi-angels",
  "magi-app",
  "magi-backends",
  "magi-config",

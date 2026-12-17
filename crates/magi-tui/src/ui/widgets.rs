@@ -53,10 +53,7 @@ pub(super) fn rule(width: u16) -> Line<'static> {
 }
 
 pub(super) fn busy(state: NodeState) -> bool {
-    matches!(
-        state,
-        NodeState::Thinking | NodeState::Voting | NodeState::Planning | NodeState::Writing | NodeState::Reviewing
-    )
+    matches!(state, NodeState::Thinking | NodeState::Voting | NodeState::Playing(_))
 }
 
 pub(super) fn verdict_color(v: Verdict) -> Color {

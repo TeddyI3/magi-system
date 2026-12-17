@@ -1,5 +1,5 @@
 //! The reviewer's ruling: JSON bound by a schema (where the CLI allows it), cleaned
-//! and bounded before it reaches the terminal, the writer or SEELE.
+//! and bounded before it reaches the terminal, Raphael or SEELE.
 
 use magi_text as text;
 use serde_json::{Value, json};
@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 /// Issues kept at most, the most serious first.
 const MAX_ISSUES: usize = 12;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// From the best to the worst.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Verdict {
     /// It can be applied as it is.
     Approve,
@@ -90,6 +91,11 @@ impl Review {
     pub fn count(&self, severity: Severity) -> usize {
         self.issues.iter().filter(|i| i.severity == severity).count()
     }
+}
+
+/// What several reviewers decide together: the strictest one counts. `None` without reviews.
+pub fn strictest<'a>(reviews: impl IntoIterator<Item = &'a Review>) -> Option<Verdict> {
+    reviews.into_iter().map(|r| r.verdict).max()
 }
 
 pub fn schema() -> Value {

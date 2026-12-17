@@ -65,10 +65,13 @@ The most important architectural decision is taken here:
 - [ ] Persistent sessions instead of one process per request: `agy acp` speaks the Agent Client Protocol; consider the same for the other CLIs (less start-up, context kept between questions)
 - [x] **Missions** (`:mission`, F3, `magi --mission`): written in a git copy of the project, reviewed read-only, up to two rounds of fixes, SEELE on the diff, the user decides (apply without a commit, keep, discard). 17 December 2026, tried with the real CLIs
 - [x] Roles by competence: the dispatcher (a local model once there is one, today Claude Haiku) picks planner, writer and reviewer; a plan before the code; editable `[skills]`. 17 December 2026
+- [x] **The archangels**: six trades (explore, plan, write, test, review, fix) supplied by any node, several agents at once for reading and one for writing, as many as the size of the request deserves. 17 December 2026
 - [x] Application in English and TUI rewritten (full-page views, browsable diff, word wrapping)
 - [ ] Record of the missions' outcomes (who wrote, verdict, applied or discarded) to correct `[skills]` with real data instead of guesses
 - [ ] Choose the local model: try 2–3 candidates that fit in 16 GB on the same requests and measure valid JSON, sensible roles and latency
-- [ ] Parallel reading by CASPER, several missions at once
+- [x] Parallel reading (the Uriels, the Raguels)
+- [ ] Several missions at once
+- [ ] Several Michaels at once, each in a copy of its own, for parts that do not touch the same files
 - [ ] Project context: an index of the repository and a local vector memory (embeddings through Ollama)
 - [ ] MCP client to connect external tools (GitHub, databases, browser)
 - [x] Missions that *write*: only in a worktree outside the project, with `claude -p --restricted` (verified: no reads or writes outside) or `codex --sandbox workspace-write` without `/tmp`; agy excluded because it writes outside too
