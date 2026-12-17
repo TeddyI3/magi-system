@@ -1,65 +1,107 @@
-//! Le missioni nell'app. `:missione richiesta` fa partire, in un thread, la
-//! copia del progetto e [`magi_mission::run`]; gli eventi aggiornano il
-//! pannello e la finestra della missione (F3). Alla fine decide l'utente:
-//! applica, guarda il diff, tieni la copia, scarta. Niente entra nel progetto
-//! da solo, e mai come commit.
+//! Missions in the app. `:mission request` starts, in a thread, the copy of the
+//! project and [`magi_mission::run`]; the events feed the mission view (F3).
+//! At the end the user decides: apply, keep the copy, discard. Nothing enters
+//! the project by itself, and never as a commit.
 
 use super::view::{Ink, LogEntry, Row, Seg};
 use super::{App, Key, Lamp, Msg};
+use magi_council::NodeId;
 use magi_council::engine::Responder;
-use magi_council::seele;
-use magi_mission::{self as mission, Crew, Event, Phase, Report, Verdict};
+use magi_council::seele::{self, Alarm, Ruling};
+use magi_mission::diff::DiffLine;
+use magi_mission::{self as mission, CANCELLED, Casting, Event, Phase, Plan, Report, Review, Severity, Team, Verdict};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-/// Righe del diff mostrate al massimo nella scrollback.
-const DIFF_ROWS_BYTES: usize = 200_000;
+/// How much of the diff the view holds, at most.
+const DIFF_BYTES: usize = 2_000_000;
 
-/// A che punto è la missione.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where the mission stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
     Preparing,
+    Casting,
+    Planning,
     Writing,
     Reviewing,
     Supervising,
-    /// Il lavoro è pronto: decide l'utente.
+    /// The work is ready: the user decides.
     Ready,
 }
 
-/// Una conferma in sospeso (il secondo tasto la completa).
+/// The pages of the mission view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Confirm {
-    Cancel,
+pub enum Tab {
+    Activity,
+    Plan,
+    Files,
+    Review,
+    Diff,
 }
 
-/// Ciò che arriva dal thread della missione.
+impl Tab {
+    pub const ALL: [Tab; 5] = [Tab::Activity, Tab::Plan, Tab::Files, Tab::Review, Tab::Diff];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Activity => "Activity",
+            Tab::Plan => "Plan",
+            Tab::Files => "Files",
+            Tab::Review => "Review",
+            Tab::Diff => "Diff",
+        }
+    }
+
+    fn step(self, by: isize) -> Tab {
+        let i = Tab::ALL.iter().position(|t| *t == self).unwrap_or(0) as isize;
+        Tab::ALL[(i + by).rem_euclid(Tab::ALL.len() as isize) as usize]
+    }
+}
+
+/// What arrives from the mission's thread.
 pub enum MissionMsg {
     Prepared { copy: PathBuf, dirty: bool },
     Event(Event),
-    Done(Result<Report, String>),
+    Done(Result<Box<Report>, String>),
 }
 
 pub struct Mission {
     pub id: u32,
     pub brief: String,
-    pub crew: Crew,
     pub stage: Stage,
     pub round: u8,
-    pub started: Instant,
-    /// La cartella della copia, quando c'è.
+    pub rounds: u8,
+    started: Instant,
+    ended: Option<Duration>,
+    pub casting: Option<Casting>,
+    pub plan: Option<Plan>,
+    /// The folder of the copy, once it exists.
     pub copy: Option<PathBuf>,
-    /// I file cambiati finora (mentre lo scrittore lavora).
+    /// The project had uncommitted changes, which the copy does not have.
+    pub dirty: bool,
+    /// The files changed so far, while the writer works.
     pub files: Vec<String>,
-    /// L'ultimo verdetto del revisore, appena arriva (prima che la missione sia pronta).
-    pub verdict: Option<Verdict>,
-    /// Ciò che è successo, con l'ora.
+    /// Every review, oldest first.
+    pub reviews: Vec<(u8, Review)>,
+    pub alarms: Vec<Alarm>,
+    pub ruling: Option<Ruling>,
+    /// What happened, and when.
     pub timeline: Vec<LogEntry>,
     pub report: Option<Report>,
-    /// La finestra della missione è aperta.
+    pub diff: Vec<DiffLine>,
+    /// The mission view is open.
     pub open: bool,
-    pub confirm: Option<Confirm>,
+    pub tab: Tab,
+    /// The user picked a page: the view stops following the mission.
+    tab_chosen: bool,
+    /// First line shown. The view clamps it to the content.
+    pub scroll: usize,
+    /// `x` pressed once: the second press confirms.
+    pub confirm: bool,
+    /// `a` pressed on work that nobody approved: the view explains.
+    pub refused: bool,
     cancel: Arc<AtomicBool>,
 }
 
@@ -72,13 +114,77 @@ impl Mission {
         self.cancel.load(Ordering::Relaxed)
     }
 
+    /// Time at work: it stops when the mission is ready.
+    pub fn elapsed(&self) -> Duration {
+        self.ended.unwrap_or_else(|| self.started.elapsed())
+    }
+
+    /// The verdict of the last review.
+    pub fn verdict(&self) -> Option<Verdict> {
+        self.reviews.last().map(|(_, r)| r.verdict)
+    }
+
+    /// The roles a node holds here, e.g. `planner + writer`.
+    pub fn roles(&self, id: NodeId) -> Option<String> {
+        let crew = &self.casting.as_ref()?.crew;
+        let mut roles = Vec::new();
+        if crew.planner.as_ref().is_some_and(|n| n.id == id) {
+            roles.push("planner");
+        }
+        if crew.writer.id == id {
+            roles.push("writer");
+        }
+        if crew.reviewer.id == id {
+            roles.push("reviewer");
+        }
+        (!roles.is_empty()).then(|| roles.join(" + "))
+    }
+
     fn note(&mut self, segs: Vec<Seg>) {
         self.timeline.push(LogEntry { at: SystemTime::now(), row: Row::new(segs) });
     }
+
+    fn show(&mut self, tab: Tab) {
+        if !self.tab_chosen && self.tab != tab {
+            self.tab = tab;
+            self.scroll = 0;
+        }
+    }
+
+    fn choose(&mut self, tab: Tab) {
+        self.tab_chosen = true;
+        if self.tab != tab {
+            self.tab = tab;
+            self.scroll = 0;
+        }
+    }
 }
 
-fn who(r: Responder) -> Ink {
-    Ink::Who(r)
+fn node(id: NodeId) -> Seg {
+    Seg::new(id.name(), Ink::Who(Responder::Node(id))).bold()
+}
+
+fn seele_name() -> Seg {
+    Seg::new("SEELE", Ink::Seele).bold()
+}
+
+pub(crate) fn verdict_ink(v: Verdict) -> Ink {
+    match v {
+        Verdict::Approve => Ink::Good,
+        Verdict::Changes => Ink::Accent,
+        Verdict::Reject => Ink::Alert,
+    }
+}
+
+/// `no issues`, `1 issue`, `4 issues, 2 serious`.
+fn count_issues(r: &Review) -> String {
+    let serious = r.count(Severity::High);
+    let all = match r.issues.len() {
+        0 => return "no issues".into(),
+        1 => "1 issue".to_string(),
+        n => format!("{n} issues"),
+    };
+    if serious > 0 { format!("{all}, {serious} serious") } else { all }
 }
 
 impl App {
@@ -86,47 +192,41 @@ impl App {
         if let Some(m) = &mut self.mission {
             m.open = true;
             if !brief.is_empty() {
-                self.screen.say("⟐ una missione è già in corso: F3 per seguirla", Ink::Accent);
+                self.screen.say("◆ a mission is already open: F3 to follow it", Ink::Accent);
             }
             return;
         }
         if brief.is_empty() {
             self.screen.say(
-                "uso: :missione <richiesta> — un nodo scrive in una copia del progetto, un altro rivede, decidi tu",
+                "usage: :mission <request> — the best planner designs, the best coder writes, another one supervises, you decide",
                 Ink::Muted,
             );
             return;
         }
-        let crew = match Crew::new(&self.cfg.mission, &self.nodes) {
-            Ok(c) => c,
-            Err(e) => {
-                self.screen.say(format!("⟐ missione: {e}"), Ink::Alert);
-                return;
-            }
-        };
         let Some(parent) = self.cfg.mission.dir() else {
-            self.screen.say("⟐ missione: non so dove creare la copia (HOME non impostata)", Ink::Alert);
+            self.screen.say("◆ mission: nowhere to create the copy (HOME is not set)", Ink::Alert);
             return;
         };
         let id = self.next_mission;
         self.next_mission += 1;
-        let (w, r) = (&crew.writer, &crew.reviewer);
-        self.screen.push(Row::new(vec![
-            Seg::new(format!("⟐ 任務 MISSIONE #{id:04} · "), Ink::Accent).bold(),
-            Seg::new(w.id.name(), who(Responder::Node(w.id))).bold(),
-            Seg::new(format!(" ({}) scrive · ", w.backend.label()), Ink::Muted),
-            Seg::new(r.id.name(), who(Responder::Node(r.id))).bold(),
-            Seg::new(format!(" ({}) rivede · fino a {} giri · F3", r.backend.label(), crew.rounds), Ink::Muted),
-        ]));
-        if crew.same_family() {
-            self.screen
-                .say("  stessa famiglia per scrittore e revisore: la revisione incrociata vale meno", Ink::Accent);
-        }
-        self.screen.log(vec![Seg::new("任務 ", Ink::Accent), Seg::new(format!("#{id:04} avviata"), Ink::Soft)]);
+        self.screen.push(
+            Row::new(vec![
+                Seg::new("任務 ", Ink::Accent).bold(),
+                Seg::new(format!("mission #{id:04} started"), Ink::Text),
+                Seg::new(" · F3 opens it", Ink::Muted),
+            ])
+            .gutter(Ink::Accent),
+        );
+        self.screen.log(vec![Seg::new("任務 ", Ink::Accent), Seg::new(format!("#{id:04} started"), Ink::Soft)]);
 
         let cancel = Arc::new(AtomicBool::new(false));
-        let (tx, cwd, seele) = (self.tx.clone(), self.session.cwd.clone(), self.supervisor.seele.clone());
-        let (thread_crew, flag, text) = (crew.clone(), cancel.clone(), brief.clone());
+        let team = Team {
+            nodes: self.nodes.clone(),
+            dispatcher: self.dispatcher.clone(),
+            seele: self.supervisor.seele.clone(),
+            cfg: self.cfg.clone(),
+        };
+        let (tx, cwd, flag, text) = (self.tx.clone(), self.session.cwd.clone(), cancel.clone(), brief.clone());
         std::thread::spawn(move || {
             let send = |msg: MissionMsg| {
                 let _ = tx.send(Msg::Mission { id, msg });
@@ -142,32 +242,43 @@ impl App {
                     let _ = t.send(Msg::Mission { id, msg: MissionMsg::Event(e) });
                 }
             };
-            let result = mission::run(&text, prepared.worktree, &thread_crew, &seele, &flag, &emit);
-            send(MissionMsg::Done(result));
+            let result = mission::run(&text, prepared.worktree, &team, &flag, &emit);
+            send(MissionMsg::Done(result.map(Box::new)));
         });
         let mut m = Mission {
             id,
             brief,
-            crew,
             stage: Stage::Preparing,
-            round: 0,
+            round: 1,
+            rounds: self.cfg.mission.rounds(),
             started: Instant::now(),
+            ended: None,
+            casting: None,
+            plan: None,
             copy: None,
+            dirty: false,
             files: Vec::new(),
-            verdict: None,
+            reviews: Vec::new(),
+            alarms: Vec::new(),
+            ruling: None,
             timeline: Vec::new(),
             report: None,
+            diff: Vec::new(),
             open: true,
-            confirm: None,
+            tab: Tab::Activity,
+            tab_chosen: false,
+            scroll: 0,
+            confirm: false,
+            refused: false,
             cancel,
         };
-        m.note(vec![Seg::new("preparo la copia del progetto all'ultimo commit", Ink::Soft)]);
+        m.note(vec![Seg::new("copying the project at its last commit", Ink::Soft)]);
         self.mission = Some(m);
     }
 
     pub(super) fn on_mission(&mut self, id: u32, msg: MissionMsg) {
         if self.mission.as_ref().is_none_or(|m| m.id != id) {
-            // Una missione già chiusa: solo il risultato conta, per non lasciare copie in giro.
+            // A mission already closed: only its result matters, so no copy is left behind.
             if let MissionMsg::Done(Ok(report)) = msg {
                 let _ = report.worktree.remove();
             }
@@ -182,219 +293,282 @@ impl App {
 
     fn mission_prepared(&mut self, copy: PathBuf, dirty: bool) {
         let Some(m) = self.mission.as_mut() else { return };
-        m.note(vec![Seg::new(format!("copia di lavoro: {}", copy.display()), Ink::Muted)]);
         if dirty {
             m.note(vec![Seg::new(
-                "il progetto ha modifiche non registrate: la copia parte dall'ultimo commit e non le vede",
+                "the project has uncommitted changes: the copy starts from the last commit and does not have them",
                 Ink::Accent,
             )]);
         }
+        m.dirty = dirty;
         m.copy = Some(copy);
     }
 
     fn mission_event(&mut self, e: Event) {
         let Some(m) = self.mission.as_mut() else { return };
-        let (writer, reviewer) = (m.crew.writer.id, m.crew.reviewer.id);
+        let crew = m.casting.as_ref().map(|c| (c.crew.writer.id, c.crew.reviewer.id));
         match e {
             Event::Phase(phase, round) => {
                 m.round = round;
                 m.stage = match phase {
+                    Phase::Casting => Stage::Casting,
+                    Phase::Planning => Stage::Planning,
                     Phase::Writing => Stage::Writing,
                     Phase::Reviewing => Stage::Reviewing,
                     Phase::Supervising => Stage::Supervising,
                 };
-                let (id, verb) = match phase {
-                    Phase::Writing if round == 1 => (Responder::Node(writer), "✎ scrive"),
-                    Phase::Writing => (Responder::Node(writer), "✎ corregge"),
-                    Phase::Reviewing => (Responder::Node(reviewer), "◎ rivede"),
-                    Phase::Supervising => (Responder::Seele, "審査 esamina"),
-                };
-                m.note(vec![
-                    Seg::new(format!("giro {round} · "), Ink::Muted),
-                    Seg::new(id.name(), who(id)).bold(),
-                    Seg::new(format!(" {verb}"), Ink::Soft),
-                ]);
+                if phase == Phase::Writing && round > 1 {
+                    m.note(vec![Seg::new(format!("round {round}: fixing what the review found"), Ink::Soft)]);
+                }
             }
-            // I nomi li sceglie lo scrittore: ripuliti prima di arrivare al terminale.
-            Event::Files(files) => m.files = files.iter().map(|f| magi_text::one_line(f, 300)).collect(),
-            Event::Wrote { round: _, summary, reply, place } => {
-                let mut segs = vec![
-                    Seg::new(writer.name(), who(Responder::Node(writer))).bold(),
-                    Seg::new(format!(" ha finito: {}", mission::headline(&summary)), Ink::Soft),
-                ];
-                if reply.denied > 0 {
-                    segs.push(Seg::new(format!(" · {} azioni negate dalla sandbox", reply.denied), Ink::Privacy));
+            Event::Cast(c) => {
+                m.note(vec![
+                    Seg::new(format!("roles by {}", c.by), Ink::Text).bold(),
+                    Seg::new(if c.reason.is_empty() { String::new() } else { format!(": {}", c.reason) }, Ink::Soft),
+                ]);
+                let mut seats = Vec::new();
+                for (role, n) in [
+                    ("plans", c.crew.planner.as_ref()),
+                    ("writes", Some(&c.crew.writer)),
+                    ("reviews", Some(&c.crew.reviewer)),
+                ] {
+                    let Some(n) = n else { continue };
+                    if !seats.is_empty() {
+                        seats.push(Seg::new(" · ", Ink::Muted));
+                    }
+                    seats.push(node(n.id));
+                    seats.push(Seg::new(format!(" {role}"), Ink::Soft));
+                }
+                m.note(seats);
+                if c.crew.same_family() {
+                    m.note(vec![Seg::new(
+                        "writer and reviewer are of the same family: the cross-check is worth less",
+                        Ink::Accent,
+                    )]);
+                }
+                if let Some(place) = c.place {
+                    self.usage.count(place);
+                }
+                m.casting = Some(*c);
+            }
+            Event::Planned { plan, place } => {
+                let who = m.casting.as_ref().and_then(|c| c.crew.planner.as_ref()).map(|n| n.id);
+                let mut segs: Vec<Seg> = who.map(node).into_iter().collect();
+                segs.push(Seg::new(format!(" planned {} steps", plan.steps.len()), Ink::Soft));
+                m.note(segs);
+                m.plan = Some(plan);
+                m.show(Tab::Plan);
+                self.usage.count(place);
+            }
+            Event::PlanFailed { error } => {
+                let why = magi_text::one_line(&error, 200);
+                m.note(vec![Seg::new(format!("no plan ({why}): the writer works from the request"), Ink::Accent)]);
+            }
+            // The writer chooses the names: cleaned before they reach the terminal.
+            Event::Files(files) => {
+                m.files = files.iter().map(|f| magi_text::one_line(f, 300)).collect();
+                if !m.files.is_empty() && m.reviews.is_empty() {
+                    m.show(Tab::Files);
+                }
+            }
+            Event::Wrote { summary, denied, place, .. } => {
+                let Some((writer, _)) = crew else { return };
+                let mut segs = vec![node(writer), Seg::new(format!(" {}", mission::headline(&summary)), Ink::Soft)];
+                if denied > 0 {
+                    segs.push(Seg::new(format!(" · {denied} actions denied by the sandbox"), Ink::Privacy));
                 }
                 m.note(segs);
-                self.usage.account(&reply, place);
+                self.usage.count(place);
             }
-            Event::Reviewed { round: _, review, reply, place } => {
-                m.verdict = Some(review.verdict);
-                let ink = match review.verdict {
-                    Verdict::Approve => Ink::Good,
-                    Verdict::Changes => Ink::Accent,
-                    Verdict::Reject => Ink::Alert,
-                };
-                let high = review.count(mission::Severity::High);
-                let issues = match (review.issues.len(), high) {
-                    (0, _) => "nessun problema".to_string(),
-                    (1, 0) => "1 problema".to_string(),
-                    (1, _) => "1 problema, grave".to_string(),
-                    (n, 0) => format!("{n} problemi"),
-                    (n, 1) => format!("{n} problemi, 1 grave"),
-                    (n, h) => format!("{n} problemi, {h} gravi"),
-                };
+            Event::Reviewed { round, review, place } => {
+                let Some((_, reviewer)) = crew else { return };
                 m.note(vec![
-                    Seg::new(reviewer.name(), who(Responder::Node(reviewer))).bold(),
-                    Seg::new(format!(" {} {}", review.verdict.kanji(), review.verdict.label()), ink).bold(),
-                    Seg::new(format!(" · {issues}"), Ink::Soft),
+                    node(reviewer),
+                    Seg::new(
+                        format!(" {} {}", review.verdict.kanji(), review.verdict.label().to_lowercase()),
+                        verdict_ink(review.verdict),
+                    )
+                    .bold(),
+                    Seg::new(format!(" · {}", count_issues(&review)), Ink::Soft),
                 ]);
-                self.usage.account(&reply, place);
+                m.reviews.push((round, review));
+                m.show(Tab::Review);
+                self.usage.count(place);
             }
-            Event::ReviewFailed { round: _, error } => {
-                m.note(vec![Seg::new(
-                    format!("revisione non riuscita: {}", magi_text::one_line(&error, 200)),
-                    Ink::Alert,
-                )]);
+            Event::ReviewFailed { error, .. } => {
+                m.note(vec![Seg::new(format!("the review failed: {}", magi_text::one_line(&error, 200)), Ink::Alert)]);
             }
             Event::Alarms(alarms) => {
-                m.note(vec![
-                    Seg::new("SEELE", Ink::Seele).bold(),
-                    Seg::new(format!(" si sveglia: {}", seele::describe(&alarms)), Ink::Soft),
-                ]);
+                m.note(vec![seele_name(), Seg::new(format!(" wakes: {}", seele::describe(&alarms)), Ink::Soft)]);
                 let names = alarms.iter().map(|a| a.trigger.label()).collect::<Vec<_>>().join(", ");
-                self.screen.log(vec![
-                    Seg::new("SEELE ", Ink::Seele).bold(),
-                    Seg::new(format!("si sveglia · {names}"), Ink::Soft),
-                ]);
+                self.screen.log(vec![seele_name(), Seg::new(format!(" wakes · {names}"), Ink::Soft)]);
                 self.supervisor.lamp = Lamp::Reviewing;
+                m.alarms = alarms;
             }
-            Event::Ruled { ruling, reply, place } => {
+            Event::Ruled { ruling, place } => {
                 let ink = if ruling.is_veto() { Ink::Seele } else { Ink::Good };
                 m.note(vec![
-                    Seg::new("SEELE", Ink::Seele).bold(),
-                    Seg::new(format!(" {} {}: {}", ruling.kanji(), ruling.label(), ruling.reason()), ink),
+                    seele_name(),
+                    Seg::new(format!(" {} {}", ruling.kanji(), ruling.label().to_lowercase()), ink).bold(),
+                    Seg::new(format!(": {}", ruling.reason()), Ink::Soft),
                 ]);
-                self.usage.account(&reply, place);
+                self.usage.count(place);
                 self.supervisor.lamp = if ruling.is_veto() { Lamp::Vetoed } else { Lamp::Passed };
                 if ruling.is_veto() {
                     self.supervisor.vetoes += 1;
                 }
+                m.ruling = Some(ruling);
             }
         }
     }
 
-    fn mission_done(&mut self, result: Result<Report, String>) {
+    fn mission_done(&mut self, result: Result<Box<Report>, String>) {
         let Some(m) = self.mission.as_mut() else { return };
         let id = m.id;
         match result {
-            Err(e) if m.cancelling() => {
-                self.mission = None;
-                let detail = if e == "missione annullata" {
-                    String::new()
-                } else {
-                    format!(" ({})", magi_text::one_line(&e, 200))
-                };
-                self.screen.say(
-                    format!("⟐ missione #{id:04} annullata: CLI fermata, copia tolta, progetto intatto{detail}"),
-                    Ink::Muted,
-                );
-                self.screen.log(vec![Seg::new(format!("任務 #{id:04} annullata"), Ink::Soft)]);
-            }
-            Err(e) => {
-                self.mission = None;
-                self.screen
-                    .say(format!("⟐ missione #{id:04} non riuscita: {}", magi_text::one_line(&e, 400)), Ink::Alert);
-                self.screen.log(vec![Seg::new(format!("任務 #{id:04} fallita"), Ink::Alert)]);
-            }
             Ok(report) => {
                 m.stage = Stage::Ready;
-                let verdict = match &report.review {
-                    Some(r) => format!("{} {} {}", m.crew.reviewer.id.name(), r.verdict.kanji(), r.verdict.label()),
-                    None => "senza giudizio del revisore".to_string(),
-                };
+                m.ended = Some(m.started.elapsed());
+                m.diff = mission::diff::lines(&report.snapshot.text(), DIFF_BYTES);
                 let ink = if report.clean_approval() { Ink::Good } else { Ink::Accent };
-                let line = format!("⟐ missione #{id:04} pronta · {} · {verdict} · F3 per decidere", report.stat());
-                m.note(vec![Seg::new(format!("pronta · {}", report.stat()), ink).bold()]);
-                m.report = Some(report);
-                self.screen.say(line, ink);
-                self.screen.log(vec![Seg::new(format!("任務 #{id:04} pronta"), ink)]);
-                // Si apre da sola solo se l'utente non sta facendo altro.
+                let stat = report.stat();
+                m.note(vec![Seg::new(format!("ready · {stat}"), ink).bold()]);
+                m.report = Some(*report);
+                self.screen.push(
+                    Row::new(vec![
+                        Seg::new("任務 ", Ink::Accent).bold(),
+                        Seg::new(format!("mission #{id:04} ready"), ink).bold(),
+                        Seg::new(format!(" · {stat} · F3 to decide"), Ink::Soft),
+                    ])
+                    .gutter(ink),
+                );
+                self.screen.log(vec![Seg::new(format!("任務 #{id:04} ready"), ink)]);
+                // It opens by itself only if the user is not doing something else.
                 let idle = self.editor.is_empty() && self.running.is_none() && self.deliberation.is_none();
                 if idle && let Some(m) = self.mission.as_mut() {
                     m.open = true;
                 }
             }
+            Err(e) => {
+                let (cancelled, brief) = (m.cancelling(), m.brief.clone());
+                let writer = m.casting.as_ref().map(|c| c.crew.writer.id.name()).unwrap_or("the writer");
+                self.mission = None;
+                self.mission_failed(id, &e, cancelled, &brief, writer);
+            }
         }
     }
 
-    /// I tasti quando la finestra della missione è aperta.
+    /// Says why a mission did not get to the end. The project is untouched and the copy is gone.
+    fn mission_failed(&mut self, id: u32, e: &str, cancelled: bool, brief: &str, writer: &str) {
+        let say =
+            |app: &mut App, text: String, ink: Ink, gutter: Ink| app.screen.push(Row::one(text, ink).gutter(gutter));
+        if cancelled {
+            let detail = if e == CANCELLED { String::new() } else { format!(" ({})", magi_text::one_line(e, 200)) };
+            say(
+                self,
+                format!("mission #{id:04} cancelled: copy removed, project untouched{detail}"),
+                Ink::Muted,
+                Ink::Muted,
+            );
+            self.screen.log(vec![Seg::new(format!("任務 #{id:04} cancelled"), Ink::Soft)]);
+            return;
+        }
+        let refused = magi_backends::refused(e);
+        let what = if refused { "stopped" } else { "failed" };
+        say(self, format!("mission #{id:04} {what}: {}", magi_text::one_line(e, 400)), Ink::Alert, Ink::Alert);
+        if refused {
+            say(
+                self,
+                "Often a false positive (cybersecurity, biology). Project untouched, copy removed.".into(),
+                Ink::Soft,
+                Ink::Alert,
+            );
+            say(
+                self,
+                format!("Rephrase the request, or choose another writer than {writer} in [mission]."),
+                Ink::Accent,
+                Ink::Alert,
+            );
+        }
+        self.screen.log(vec![Seg::new(format!("任務 #{id:04} {what}"), Ink::Alert)]);
+        // The request goes back to the command line, unless the user is typing something else.
+        if self.editor.is_empty() {
+            self.editor.set(format!(":mission {brief}"));
+        }
+    }
+
+    /// The keys while the mission view is open.
     pub(super) fn on_mission_key(&mut self, key: Key) {
         let Some(m) = self.mission.as_mut() else { return };
-        let pending = m.confirm.take();
+        let confirmed = std::mem::take(&mut m.confirm);
+        m.refused = false;
         match key {
             Key::Esc | Key::F(3) => m.open = false,
+            Key::Tab | Key::Right => m.choose(m.tab.step(1)),
+            Key::Left => m.choose(m.tab.step(-1)),
+            Key::Char(c @ '1'..='5') => m.choose(Tab::ALL[c as usize - '1' as usize]),
+            Key::Char('d') => m.choose(Tab::Diff),
+            Key::Down => m.scroll = m.scroll.saturating_add(1),
+            Key::Up => m.scroll = m.scroll.saturating_sub(1),
+            Key::PageDown | Key::Char(' ') => m.scroll = m.scroll.saturating_add(15),
+            Key::PageUp => m.scroll = m.scroll.saturating_sub(15),
+            Key::Home => m.scroll = 0,
+            Key::End => m.scroll = usize::MAX,
+            Key::Char('x') if !confirmed => m.confirm = true,
             Key::Char('x') if m.running() => {
-                if pending == Some(Confirm::Cancel) {
-                    m.cancel.store(true, Ordering::Relaxed);
-                    m.note(vec![Seg::new("annullamento: fermo la CLI e tolgo la copia", Ink::Alert)]);
-                } else {
-                    m.confirm = Some(Confirm::Cancel);
-                }
+                m.cancel.store(true, Ordering::Relaxed);
+                m.note(vec![Seg::new("cancelling: stopping the CLI and removing the copy", Ink::Alert)]);
             }
+            Key::Char('x') => self.discard_mission(),
             Key::Char('a') if m.stage == Stage::Ready => {
                 if m.report.as_ref().is_some_and(Report::clean_approval) {
                     self.apply_mission(false);
                 } else {
-                    m.note(vec![Seg::new(
-                        "il revisore non ha approvato, o SEELE ha posto il veto: ! per applicare comunque",
-                        Ink::Accent,
-                    )]);
+                    m.refused = true;
                 }
             }
             Key::Char('!') if m.stage == Stage::Ready => self.apply_mission(true),
-            Key::Char('d') if m.stage == Stage::Ready => {
-                m.open = false;
-                self.show_mission_diff();
-            }
-            Key::Char('t') if m.stage == Stage::Ready => self.keep_mission(),
-            Key::Char('r') if m.stage == Stage::Ready => self.discard_mission(),
+            Key::Char('k') if m.stage == Stage::Ready => self.keep_mission(),
             _ => {}
         }
     }
 
     fn apply_mission(&mut self, forced: bool) {
         let Some(report) = self.mission.as_ref().and_then(|m| m.report.as_ref()) else { return };
+        let forced = forced && !report.clean_approval();
         match report.worktree.apply(&report.snapshot) {
             Ok(()) => {
                 let Some(m) = self.mission.take() else { return };
                 let Some(report) = m.report else { return };
-                let how = if forced { " contro il parere del revisore o di SEELE" } else { "" };
-                self.screen.say(
-                    format!(
-                        "⟐ missione #{:04} applicata{how}: {} · nessun commit: rivedi con git diff e registra quando vuoi",
-                        m.id,
-                        report.stat()
-                    ),
-                    if forced { Ink::Accent } else { Ink::Good },
+                let ink = if forced { Ink::Accent } else { Ink::Good };
+                let how = if forced { " against the reviewer's or SEELE's opinion" } else { "" };
+                self.screen.push(
+                    Row::new(vec![
+                        Seg::new(format!("mission #{:04} applied{how}", m.id), ink).bold(),
+                        Seg::new(format!(" · {}", report.stat()), Ink::Soft),
+                    ])
+                    .gutter(ink),
                 );
-                self.screen.log(vec![Seg::new(format!("任務 #{:04} applicata", m.id), Ink::Good)]);
-                if forced {
-                    self.screen.log(vec![Seg::new("applicata dall'utente nonostante i pareri", Ink::Alert)]);
-                }
+                self.screen.push(
+                    Row::one("No commit was made: check with git diff, commit when you like.", Ink::Muted).gutter(ink),
+                );
+                self.screen.log(vec![Seg::new(
+                    format!("任務 #{:04} applied{}", m.id, if forced { " (forced)" } else { "" }),
+                    ink,
+                )]);
                 std::thread::spawn(move || {
                     let _ = report.worktree.remove();
                 });
                 self.session.branch = magi_git::branch(&self.session.cwd);
             }
             Err(e) => {
-                let copy = report.worktree.path().display().to_string();
                 if let Some(m) = self.mission.as_mut() {
-                    m.note(vec![Seg::new(format!("non si applica al progetto così com'è ora: {e}"), Ink::Alert)]);
+                    m.note(vec![Seg::new(format!("it does not apply to the project as it is now: {e}"), Ink::Alert)]);
                     m.note(vec![Seg::new(
-                        format!("la copia resta in {copy}: t per tenerla, r per scartarla"),
-                        Ink::Muted,
+                        "nothing was changed: k keeps the copy to merge it by hand, x discards it",
+                        Ink::Soft,
                     )]);
+                    m.choose(Tab::Activity);
+                    m.scroll = usize::MAX;
                 }
             }
         }
@@ -403,17 +577,20 @@ impl App {
     fn keep_mission(&mut self) {
         let Some(m) = self.mission.take() else { return };
         let Some(report) = m.report else { return };
-        let path = report.worktree.keep();
-        self.screen.say(format!("⟐ missione #{:04}: la copia resta in {}", m.id, path.display()), Ink::Muted);
-        self.screen.say(
-            "  per toglierla: git worktree remove <cartella> (dal progetto); per applicarla a mano: git -C <cartella> diff HEAD | git apply",
-            Ink::Muted,
-        );
+        let path = report.worktree.keep().display().to_string();
+        for line in [
+            format!("mission #{:04}: the copy stays in {path}", m.id),
+            format!("to apply it:  git -C {path} diff HEAD | git apply"),
+            format!("to remove it: git worktree remove --force {path}"),
+        ] {
+            self.screen.push(Row::one(line, Ink::Soft).gutter(Ink::Muted));
+        }
     }
 
     fn discard_mission(&mut self) {
         let Some(m) = self.mission.take() else { return };
-        self.screen.say(format!("⟐ missione #{:04} scartata: copia tolta, progetto intatto", m.id), Ink::Muted);
+        let text = format!("mission #{:04} discarded: copy removed, project untouched", m.id);
+        self.screen.push(Row::one(text, Ink::Muted).gutter(Ink::Muted));
         if let Some(report) = m.report {
             std::thread::spawn(move || {
                 let _ = report.worktree.remove();
@@ -421,67 +598,31 @@ impl App {
         }
     }
 
-    /// Il diff nella scrollback, colorato e ripulito (è testo scritto da un modello).
-    fn show_mission_diff(&mut self) {
-        let Some(report) = self.mission.as_ref().and_then(|m| m.report.as_ref()) else { return };
-        let (text, cut) = mission::diff::excerpt(&report.snapshot.text(), DIFF_ROWS_BYTES);
-        let rows: Vec<Row> = text
-            .lines()
-            .map(|l| {
-                let l = magi_text::clean(l);
-                let ink = if l.starts_with("diff --git") {
-                    Ink::Text
-                } else if l.starts_with("+++") || l.starts_with("---") {
-                    Ink::Muted
-                } else if l.starts_with('+') {
-                    Ink::Good
-                } else if l.starts_with('-') {
-                    Ink::Alert
-                } else if l.starts_with("@@") {
-                    Ink::Accent
-                } else {
-                    Ink::Soft
-                };
-                Row::one(l, ink)
-            })
-            .collect();
-        for row in rows {
-            self.screen.push(row);
-        }
-        if cut {
-            self.screen.say("(diff accorciato: il resto è nella copia di lavoro)", Ink::Muted);
-        }
-        self.screen.say("⟐ F3 per tornare alla missione", Ink::Muted);
-    }
-
-    /// Prima di uscire: una missione in corso viene annullata (e la sua copia
-    /// tolta), una pronta lascia la sua copia. Restituisce cosa dire all'utente.
+    /// Before leaving: a running mission is cancelled (and its copy removed), a
+    /// ready one leaves its copy. Returns what to tell the user.
     pub fn shutdown(&mut self) -> Vec<String> {
         let Some(m) = self.mission.take() else { return Vec::new() };
         if let Some(report) = m.report {
             let path = report.worktree.keep();
-            return vec![format!("magi: la copia della missione #{:04} resta in {}", m.id, path.display())];
+            return vec![format!("magi: the copy of mission #{:04} stays in {}", m.id, path.display())];
         }
         m.cancel.store(true, Ordering::Relaxed);
-        // Aspetta che il thread fermi la CLI e tolga la copia (al massimo qualche secondo).
-        let deadline = Instant::now() + std::time::Duration::from_secs(8);
+        // Wait for the thread to stop the CLI and remove the copy (a few seconds at most).
+        let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline {
-            match self.rx.recv_timeout(std::time::Duration::from_millis(100)) {
+            match self.rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(Msg::Mission { msg: MissionMsg::Done(result), .. }) => {
-                    // Finita proprio mentre uscivi: era in corso, quindi la copia si toglie come promesso.
+                    // Finished just as you were leaving: it was running, so the copy goes as promised.
                     if let Ok(report) = result {
                         let _ = report.worktree.remove();
                     }
-                    return vec![format!("magi: missione #{:04} annullata", m.id)];
+                    return vec![format!("magi: mission #{:04} cancelled", m.id)];
                 }
                 Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(_) => break,
             }
         }
-        vec![format!(
-            "magi: missione #{:04} interrotta; se resta una copia, è in {}",
-            m.id,
-            self.cfg.mission.dir().map(|d| d.display().to_string()).unwrap_or_default()
-        )]
+        let dir = self.cfg.mission.dir().map(|d| d.display().to_string()).unwrap_or_default();
+        vec![format!("magi: mission #{:04} interrupted; if a copy is left, it is in {dir}", m.id)]
     }
 }

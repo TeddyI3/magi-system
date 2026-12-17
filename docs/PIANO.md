@@ -16,7 +16,7 @@ di punta, il controllo resta sulla macchina, i dati sensibili non la lasciano ma
 Principi:
 
 1. **Prima di tutto una shell.** Se i modelli sono spenti, magi resta una buona shell.
-2. **Il locale vigila.** Il cloud ragiona, con un budget visibile; il modello locale
+2. **Il locale vigila.** Il cloud ragiona; il modello locale
    sorveglia, vede i dati senza censure e risponde quando qualcosa non deve uscire.
 3. **Il consiglio consiglia, l'utente decide.** Nessun comando suggerito parte da solo;
    un nodo che non risponde non approva mai.
@@ -33,7 +33,7 @@ Principi:
 - [x] Backend CLI: `claude -p`, `codex exec`, `agy -p`, `ollama run`, comandi personalizzati, mock — tutti in sola lettura, con output JSON vincolato da schema dove la CLI lo supporta
 - [x] Verificato con le CLI vere: deliberazione a tre famiglie (Claude, GPT, Gemini) in ~12 s, domanda con suggerimento inserito da Tab
 - [x] `magi --ask` e `magi --vote` per usare il consiglio senza TUI (script, hook di git)
-- [x] Oscuramento dei segreti prima del cloud; conteggio spesa e quota locale
+- [x] Oscuramento dei segreti prima del cloud; conteggio delle chiamate e quota locale
 - [x] **SEELE**, il supervisore: 7 allarmi deterministici (approvazione a rischio, voto diviso,
   fuori dal progetto, suggerimento rischioso, esfiltrazione, iniezione anche nel testo letto,
   segreti), giudizio a senso unico (passa o veto), veto se non risponde, suggerimenti trattenuti
@@ -74,7 +74,11 @@ l'esecuzione resta alla shell reale.
 - [ ] Sessioni persistenti invece di un processo per richiesta: `agy acp` parla Agent Client Protocol; valutare lo stesso per le altre CLI (meno avvio, contesto conservato fra domande)
 - [ ] Agenti con strumenti: `read_file`, `grep`, `run_in_sandbox`, `apply_patch`, delegati alle CLI nelle loro sandbox (codex, agy e claude hanno già i loro strumenti)
 - [x] **Missioni, prima versione** (`:missione`, F3, `magi --missione`): MELCHIOR scrive in una copia git del progetto, BALTHASAR rivede in sola lettura, fino a due giri di correzione, SEELE sul diff, decide l'utente (applica senza commit, diff, tieni, scarta). Fatto il 17 dicembre 2026, provato con le CLI vere
-- [ ] Missioni, il resto della schermata F3 dei mockup: piano di MELCHIOR prima di scrivere, letture parallele di CASPER, tabella passi/token/costi, più missioni insieme
+- [x] Ruoli per competenza: lo smistatore (modello locale quando ci sarà, oggi Claude Haiku) sceglie progettista, scrittore e supervisore; piano prima di scrivere; `[skills]` modificabili. Fatto il 17 dicembre 2026
+- [x] Applicazione in inglese e TUI riscritta (viste a tutta area, diff navigabile, a capo per parole)
+- [ ] Registro degli esiti delle missioni (chi ha scritto, verdetto, applicata o scartata) per correggere `[skills]` con dati veri invece che con stime
+- [ ] Scegliere il modello locale: provare 2–3 candidati da 16 GB sulle stesse richieste e misurare JSON valido, ruoli sensati e latenza
+- [ ] Letture parallele di CASPER, più missioni insieme
 - [ ] Contesto di progetto: indice del repository e memoria vettoriale locale (embedding via Ollama)
 - [ ] Client MCP per collegare strumenti esterni (GitHub, database, browser)
 - [x] Missioni che *scrivono*: solo in un worktree fuori dal progetto, con `claude -p --restricted` (verificato: niente letture né scritture fuori) o `codex --sandbox workspace-write` senza `/tmp`; agy escluso perché in accept-edits scrive anche fuori
@@ -117,7 +121,7 @@ l'esecuzione resta alla shell reale.
   modelli di punta: per questo il suo potere è solo di fermare. Gli allarmi sono regole
   nel codice, così un testo malevolo non può convincere SEELE a non svegliarsi.
 - **Quote degli abbonamenti.** Con le CLI non si paga a token ma si consumano quote: mostrare
-  l'uso (`agy usage`, il costo stimato riportato da `claude -p`) e passare ai nodi locali quando
+  l'uso (`agy usage`) e passare ai nodi locali quando
   una quota si avvicina al limite.
 - **Tempi di avvio.** Ogni chiamata avvia un processo (1–4 s per CLI): per questo le deliberazioni
   sono parallele e la Fase 2 punta a sessioni persistenti.

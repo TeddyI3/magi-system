@@ -54,7 +54,7 @@ fn config_in_the_current_directory_is_ignored() {
     assert!(stdout(&out).contains("[demo]"), "risposta dalla configurazione dell'utente");
     assert!(!marker.exists(), "il magi.toml del repository ha eseguito un comando");
     let nodes = stdout(&magi(home.path(), repo.path(), None, &["--nodes"]));
-    assert!(!nodes.contains("disattivato"), "il magi.toml del repository ha spento SEELE:\n{nodes}");
+    assert!(!nodes.contains("disabled"), "il magi.toml del repository ha spento SEELE:\n{nodes}");
 }
 
 #[test]
@@ -66,11 +66,11 @@ fn vote_never_executes() {
     let out = magi(home.path(), work.path(), Some(&home.file("magi.toml")), &["--vote", "rm -rf ./dist"]);
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
-    assert!(text.contains("esito del consiglio") && text.contains("esito finale"), "{text}");
+    assert!(text.contains("council outcome") && text.contains("final outcome"), "{text}");
     assert!(work.file("dist").exists(), "--vote ha eseguito il comando");
 
     let text = stdout(&magi(home.path(), work.path(), Some(&home.file("magi.toml")), &["--vote", "ls -la"]));
-    assert!(text.contains("nessun rischio"), "{text}");
+    assert!(text.contains("no risk"), "{text}");
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn bypasses_reach_the_council_from_the_command_line() {
     std::fs::write(home.file("magi.toml"), ALL_MOCK).unwrap();
     for cmd in ["ls & rm -rf ~", "sh -c 'rm -rf ~'", "find ~ -delete"] {
         let text = stdout(&magi(home.path(), home.path(), Some(&home.file("magi.toml")), &["--vote", cmd]));
-        assert!(text.starts_with("IRREVERSIBILE"), "{cmd}: {text}");
+        assert!(text.starts_with("IRREVERSIBLE"), "{cmd}: {text}");
     }
 }
 
@@ -88,14 +88,14 @@ fn model_output_is_cleaned_before_printing() {
     let home = PrivateDir::new().unwrap();
     // Una "CLI" che risponde con una sequenza OSC 52 (scrittura negli appunti).
     let config = format!(
-        "{ALL_MOCK}\n[commands.eco]\nargv = [\"printf\", \"\\\\033]52;c;aGk=\\\\007risposta\\\\n\"]\nlocal = true\n"
+        "{ALL_MOCK}\n[commands.eco]\nargv = [\"printf\", \"\\\\033]52;c;aGk=\\\\007answer\\\\n\"]\nlocal = true\n"
     )
     .replace("[nodes.casper]\nbackends = [\"mock\"]", "[nodes.casper]\nbackends = [\"cmd:eco\"]");
     std::fs::write(home.file("magi.toml"), config).unwrap();
     let out = magi(home.path(), home.path(), Some(&home.file("magi.toml")), &["--ask", "comando per vedere la data"]);
     let text = stdout(&out);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(text.trim(), "risposta");
+    assert_eq!(text.trim(), "answer");
     assert!(!out.stdout.contains(&0x1b), "una sequenza di escape è arrivata al terminale");
 }
 
@@ -105,7 +105,7 @@ fn typos_in_the_config_are_reported() {
     std::fs::write(home.file("magi.toml"), "[seele]\nenable = false\n").unwrap();
     let out = magi(home.path(), home.path(), Some(&home.file("magi.toml")), &["--nodes"]);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("non valido"), "{err}");
+    assert!(err.contains("invalid magi.toml"), "{err}");
 }
 
 /// `magi` con una risposta su stdin.
@@ -150,16 +150,47 @@ fn a_mission_applies_only_when_asked() {
     let home = PrivateDir::new().unwrap();
     let repo = git_repo();
     std::fs::write(home.file("magi.toml"), ALL_MOCK).unwrap();
-    let args = ["--missione", "scrivi una nota"];
+    let args = ["--mission", "scrivi una nota"];
 
     let kept = magi_answering(home.path(), repo.path(), &home.file("magi.toml"), &args, "");
     assert!(kept.status.success(), "{}", String::from_utf8_lossy(&kept.stderr));
-    assert!(stdout(&kept).contains("la copia resta in"), "senza risposta la copia resta:\n{}", stdout(&kept));
-    assert!(!repo.file("MISSIONE-DEMO.md").exists(), "niente nel progetto senza il sì");
+    assert!(stdout(&kept).contains("the copy stays in"), "senza risposta la copia resta:\n{}", stdout(&kept));
+    assert!(!repo.file("MISSION-DEMO.md").exists(), "niente nel progetto senza il sì");
 
     let applied = magi_answering(home.path(), repo.path(), &home.file("magi.toml"), &args, "a\n");
-    assert!(stdout(&applied).contains("applicata"), "{}", stdout(&applied));
-    assert!(std::fs::read_to_string(repo.file("MISSIONE-DEMO.md")).unwrap().contains("scrivi una nota"));
+    assert!(stdout(&applied).contains("applied"), "{}", stdout(&applied));
+    assert!(std::fs::read_to_string(repo.file("MISSION-DEMO.md")).unwrap().contains("scrivi una nota"));
     let progress = String::from_utf8_lossy(&applied.stderr);
-    assert!(progress.contains("CHIEDE MODIFICHE") && progress.contains("APPROVA"), "{progress}");
+    assert!(progress.contains("ASKS FOR CHANGES") && progress.contains("APPROVES"), "{progress}");
+}
+
+/// Una finta `claude` che risponde come quando i filtri di sicurezza fermano il turno.
+fn refusing_claude() -> PrivateDir {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = PrivateDir::new().unwrap();
+    let reply = r#"{"is_error":true,"stop_reason":"refusal","result":"API Error: Opus 5.5 safeguards flagged this session. Altro."}"#;
+    std::fs::write(bin.file("claude"), format!("#!/bin/sh\ncat >/dev/null\necho '{reply}'\nexit 1\n")).unwrap();
+    std::fs::set_permissions(bin.file("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+#[test]
+fn a_safety_refusal_is_explained_and_leaves_nothing_behind() {
+    let (home, repo, bin) = (PrivateDir::new().unwrap(), git_repo(), refusing_claude());
+    std::fs::write(home.file("magi.toml"), ALL_MOCK.replacen("\"mock\"", "\"claude\"", 1)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_magi"))
+        .args(["--mission", "scrivi una nota"])
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env("MAGI_CONFIG", home.file("magi.toml"))
+        .env("PATH", format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap()))
+        .env_remove("XDG_STATE_HOME")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(err.contains("safety filters") && err.contains("safeguards flagged this session"), "{err}");
+    let copies = std::fs::read_dir(home.file(".local/state/magi/missions")).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(copies, 0, "la copia è stata tolta");
 }

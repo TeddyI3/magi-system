@@ -3,22 +3,23 @@
 //! conclude una votazione e quando un comando può partire da solo.
 //! Niente terminale e niente thread: solo logica, facile da provare.
 
+use crate::casting::Dispatcher;
 use crate::seele::{self, Alarm, Ruling, Seele};
 use crate::{Node, NodeId, Outcome, Vote};
 use anyhow::Result;
-use magi_backends::{Place, Probe, Reply, resolve};
+use magi_backends::{Backend, Place, Probe, Reply, resolve};
 use magi_config::{Config, NodeConfig, Trigger};
 use magi_router::{self as router, Risk};
 use std::path::Path;
 use std::time::Duration;
 
 /// I tre nodi e SEELE, come li descrive la configurazione su questa macchina.
-pub fn assemble(cfg: &Config, probe: &Probe) -> ([Node; 3], Seele) {
+pub fn assemble(cfg: &Config, probe: &Probe) -> ([Node; 3], Seele, Dispatcher) {
     let timeout = Duration::from_secs(cfg.timeout_secs);
     let isolate = cfg.security.isolate_cli;
     let make = |id: NodeId, nc: &NodeConfig| Node {
         id,
-        backend: resolve(&nc.backends, &cfg.commands, probe),
+        backend: resolve(&cfg.expand(&nc.backends), &cfg.commands, probe),
         effort: nc.effort.clone(),
         timeout,
         isolate,
@@ -28,8 +29,14 @@ pub fn assemble(cfg: &Config, probe: &Probe) -> ([Node; 3], Seele) {
         make(NodeId::Balthasar, &cfg.nodes.balthasar),
         make(NodeId::Casper, &cfg.nodes.casper),
     ];
-    let seele_backend = resolve(&cfg.seele.backends, &cfg.commands, probe);
-    (nodes, Seele::new(&cfg.seele, seele_backend, timeout, isolate))
+    let seele_backend = resolve(&cfg.expand(&cfg.seele.backends), &cfg.commands, probe);
+    let d = &cfg.dispatcher;
+    let dispatcher = Dispatcher {
+        backend: if d.enabled { resolve(&cfg.expand(&d.backends), &cfg.commands, probe) } else { Backend::Mock },
+        effort: d.effort.clone(),
+        timeout: Duration::from_secs(d.timeout_secs),
+    };
+    (nodes, Seele::new(&cfg.seele, seele_backend, timeout, isolate), dispatcher)
 }
 
 // ── domande ───────────────────────────────────────────────────────────────
@@ -58,35 +65,17 @@ pub struct QuestionPlan {
     pub context: String,
     /// Segreti oscurati prima di mandare la domanda al cloud.
     pub redacted: usize,
-    /// Perché risponde SEELE in locale (segreti o budget), se è così.
+    /// Perché risponde SEELE in locale (segreti), se è così.
     pub local_reason: Option<String>,
-    /// Budget superato e nessun modello locale: la domanda va comunque al cloud.
-    pub over_budget: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct Budget {
-    pub spent_usd: f64,
-    pub limit_usd: f64,
-}
-
-pub fn plan_question(
-    question: &str,
-    context: &str,
-    nodes: &[Node; 3],
-    seele: &Seele,
-    threshold: f32,
-    budget: Budget,
-) -> QuestionPlan {
+pub fn plan_question(question: &str, context: &str, nodes: &[Node; 3], seele: &Seele, threshold: f32) -> QuestionPlan {
     let complexity = router::complexity(question);
     let target = if complexity >= threshold { NodeId::Melchior } else { NodeId::Casper };
     let cloud = nodes[target.index()].backend.place() == Place::Cloud;
     let secrets = router::redact(&format!("{question}\n{context}")).1;
-    let over_budget = cloud && budget.spent_usd >= budget.limit_usd;
     let local_reason = if secrets > 0 && seele.armed(Trigger::Secrets) {
-        Some(format!("{secrets} segreti nella domanda"))
-    } else if over_budget {
-        Some("budget esaurito".to_string())
+        Some(format!("{secrets} secrets in the question"))
     } else {
         None
     };
@@ -99,7 +88,6 @@ pub fn plan_question(
             context: context.into(),
             redacted: 0,
             local_reason,
-            over_budget: false,
         };
     }
     let (question, context, redacted) = if cloud {
@@ -109,15 +97,7 @@ pub fn plan_question(
     } else {
         (question.to_string(), context.to_string(), 0)
     };
-    QuestionPlan {
-        responder: Responder::Node(target),
-        complexity,
-        question,
-        context,
-        redacted,
-        local_reason: None,
-        over_budget,
-    }
+    QuestionPlan { responder: Responder::Node(target), complexity, question, context, redacted, local_reason: None }
 }
 
 /// Esegue la domanda pianificata. Bloccante: la TUI la chiama da un thread.
@@ -186,7 +166,7 @@ pub fn runs_automatically(outcome: Outcome, ruling: Option<&Ruling>) -> bool {
 mod tests {
     use super::*;
     use crate::Verdict;
-    use magi_backends::{Backend, CommandSpec};
+    use magi_backends::CommandSpec;
     use magi_config::SeeleConfig;
 
     fn node(id: NodeId, backend: Backend) -> Node {
@@ -208,13 +188,11 @@ mod tests {
         }
     }
 
-    const NO_BUDGET_ISSUE: Budget = Budget { spent_usd: 0.0, limit_usd: 2.0 };
-
     #[test]
     fn simple_and_hard_questions_go_to_different_nodes() {
         let s = seele_with(Backend::Mock);
-        let easy = plan_question("comando per vedere la data", "", &cloud_council(), &s, 0.6, NO_BUDGET_ISSUE);
-        let hard = plan_question("perché fallisce il build?", "", &cloud_council(), &s, 0.6, NO_BUDGET_ISSUE);
+        let easy = plan_question("comando per vedere la data", "", &cloud_council(), &s, 0.6);
+        let hard = plan_question("perché fallisce il build?", "", &cloud_council(), &s, 0.6);
         assert_eq!(easy.responder, Responder::Node(NodeId::Casper));
         assert_eq!(hard.responder, Responder::Node(NodeId::Melchior));
     }
@@ -222,7 +200,7 @@ mod tests {
     #[test]
     fn secrets_stay_home_when_seele_is_local() {
         let q = "perché non funziona? GITHUB_TOKEN=ghp_0123456789abcdefABCDEF";
-        let plan = plan_question(q, "", &cloud_council(), &seele_with(local()), 0.6, NO_BUDGET_ISSUE);
+        let plan = plan_question(q, "", &cloud_council(), &seele_with(local()), 0.6);
         assert_eq!(plan.responder, Responder::Seele);
         assert!(plan.question.contains("ghp_0123"), "in locale nulla viene oscurato");
     }
@@ -231,20 +209,10 @@ mod tests {
     fn secrets_are_redacted_when_only_the_cloud_is_there() {
         let q = "perché non funziona? GITHUB_TOKEN=ghp_0123456789abcdefABCDEF";
         let ctx = "export AWS_SECRET_ACCESS_KEY=abc";
-        let plan =
-            plan_question(q, ctx, &cloud_council(), &seele_with(Backend::Claude { model: None }), 0.6, NO_BUDGET_ISSUE);
+        let plan = plan_question(q, ctx, &cloud_council(), &seele_with(Backend::Claude { model: None }), 0.6);
         assert!(matches!(plan.responder, Responder::Node(_)));
         assert_eq!(plan.redacted, 2);
         assert!(!plan.question.contains("ghp_0123") && !plan.context.contains("abc"));
-    }
-
-    #[test]
-    fn over_budget_goes_local_or_warns() {
-        let spent = Budget { spent_usd: 3.0, limit_usd: 2.0 };
-        let plan = plan_question("ciao", "", &cloud_council(), &seele_with(local()), 0.6, spent);
-        assert_eq!(plan.responder, Responder::Seele);
-        let plan = plan_question("ciao", "", &cloud_council(), &seele_with(Backend::Mock), 0.6, spent);
-        assert!(plan.over_budget);
     }
 
     #[test]

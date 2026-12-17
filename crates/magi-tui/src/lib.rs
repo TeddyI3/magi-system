@@ -4,7 +4,7 @@
 //!
 //! - `keys`: tasti di Crossterm → [`magi_app::Key`]
 //! - `theme`: palette e inchiostri → colori
-//! - `ui`: il disegno (terminale, pannello, finestra di deliberazione)
+//! - `ui`: the drawing (transcript, command line, council, vote, mission, help)
 
 mod keys;
 mod theme;
@@ -14,12 +14,12 @@ use anyhow::Result;
 use magi_app::App;
 use magi_app::view::{Ink, Row, Seg};
 use magi_backends::Probe;
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
 use ratatui::crossterm::{execute, terminal};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Cosa mostrare all'avvio sulla configurazione.
 pub struct Startup<'a> {
@@ -30,41 +30,54 @@ pub struct Startup<'a> {
 }
 
 pub fn banner(app: &mut App, s: &Startup) {
-    app.screen.push(Row::new(vec![
-        Seg::new("MAGI ", Ink::Accent),
-        Seg::new("三賢者 ", Ink::Alert),
-        Seg::new(format!("shell {} — il consiglio è riunito", env!("CARGO_PKG_VERSION")), Ink::Muted),
-    ]));
+    app.screen.push(
+        Row::new(vec![
+            Seg::new("MAGI ", Ink::Accent).bold(),
+            Seg::new("三賢者", Ink::Alert).bold(),
+            Seg::new(format!("  {} · the council is in session", env!("CARGO_PKG_VERSION")), Ink::Muted),
+        ])
+        .gutter(Ink::Accent),
+    );
+    app.screen.push(Row::blank());
     app.show_nodes();
+    app.screen.push(Row::blank());
     let screen = &mut app.screen;
     match (s.config_error, s.config_path) {
-        (Some(e), _) => screen.say(format!("magi.toml non valido, uso i valori predefiniti: {e}"), Ink::Alert),
-        (None, Some(p)) => screen.say(format!("configurazione: {}", p.display()), Ink::Muted),
+        (Some(e), _) => {
+            screen.push(Row::one(format!("invalid magi.toml, using the defaults: {e}"), Ink::Alert).gutter(Ink::Alert))
+        }
+        (None, Some(p)) => screen.say(format!("configuration: {}", p.display()), Ink::Muted),
         (None, None) => {}
     }
     for w in s.warnings {
-        screen.say(format!("attenzione: {w}"), Ink::Accent);
+        screen.push(Row::one(format!("warning: {w}"), Ink::Accent).gutter(Ink::Accent));
     }
     if s.probe.programs.is_empty() {
-        screen.say("nessuna CLI trovata (claude, codex, agy, ollama): modalità demo con regole locali.", Ink::Accent);
-    } else {
-        screen.say(format!("CLI trovate: {}", s.probe.programs.join(", ")), Ink::Muted);
+        screen.push(
+            Row::one("no CLI found (claude, codex, agy, ollama): demo mode, with local rules", Ink::Accent)
+                .gutter(Ink::Accent),
+        );
     }
-    screen.say(
-        "?? domanda → chiedi al consiglio · :missione richiesta → uno scrive, un altro rivede · !cmd · :aiuto",
-        Ink::Muted,
-    );
-    screen.push(Row::blank());
-    screen.log(vec![Seg::new("sessione avviata", Ink::Soft)]);
+    for (key, what) in [
+        ("?? question", "ask the council"),
+        (":mission work", "have it planned, written and reviewed, then decide"),
+        ("F1", "everything else"),
+    ] {
+        screen.push(Row::new(vec![Seg::new(format!("{key:<16}"), Ink::Accent), Seg::new(what, Ink::Soft)]).hang(16));
+    }
+    screen.log(vec![Seg::new("session started", Ink::Soft)]);
 }
 
-/// La shell nel terminale. `stop` diventa vero se magi riceve un segnale di
-/// chiusura (terminale chiuso, `kill`): si esce in ordine, fermando le CLI.
+/// The shell in the terminal. `stop` becomes true when magi receives a closing
+/// signal (terminal closed, `kill`): it leaves in order, stopping the CLIs.
 pub fn run(mut app: App, stop: Arc<AtomicBool>) -> Result<()> {
     let mut term = ratatui::init();
+    // Pasted text arrives whole: its newlines must not press Enter.
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     let result = event_loop(&mut term, &mut app, &stop);
-    // Una missione in corso viene annullata e la sua copia tolta prima di uscire.
+    // A running mission is cancelled and its copy removed before leaving.
     let farewell = app.shutdown();
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     for line in farewell {
         eprintln!("{line}");
@@ -73,19 +86,28 @@ pub fn run(mut app: App, stop: Arc<AtomicBool>) -> Result<()> {
 }
 
 fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App, stop: &AtomicBool) -> Result<()> {
-    // Il contatore delle animazioni è stato dell'interfaccia, non dell'app.
-    let mut tick: u64 = 0;
+    // The animation counter belongs to the interface, not to the app.
+    let start = Instant::now();
     loop {
-        term.draw(|f| ui::draw(f, app, tick))?;
-        if event::poll(Duration::from_millis(50))?
-            && let Event::Key(k) = event::read()?
-            && k.kind == KeyEventKind::Press
-            && let Some(key) = keys::translate(k)
-        {
-            app.on_key(key);
+        let tick = (start.elapsed().as_millis() / 50) as u64;
+        let mut limits = ui::Limits::default();
+        term.draw(|f| limits = ui::draw(f, app, tick))?;
+        app.clamp_scroll(limits.transcript, limits.mission);
+        // Everything already typed goes in before the next drawing.
+        let mut wait = Duration::from_millis(50);
+        while app.pending_direct.is_none() && !app.quit && event::poll(wait)? {
+            match event::read()? {
+                Event::Key(k) if k.kind == KeyEventKind::Press => {
+                    if let Some(key) = keys::translate(k) {
+                        app.on_key(key);
+                    }
+                }
+                Event::Paste(text) => app.on_paste(&text),
+                _ => {}
+            }
+            wait = Duration::ZERO;
         }
         app.drain();
-        tick = tick.wrapping_add(1);
 
         if let Some(cmd) = app.pending_direct.take() {
             hand_over(term, app, &cmd)?;
@@ -99,10 +121,10 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App, stop: &AtomicB
 /// Cede il terminale reale a un programma interattivo e lo riprende dopo.
 fn hand_over(term: &mut ratatui::DefaultTerminal, app: &mut App, cmd: &str) -> Result<()> {
     terminal::disable_raw_mode()?;
-    execute!(std::io::stdout(), terminal::LeaveAlternateScreen)?;
+    execute!(std::io::stdout(), DisableBracketedPaste, terminal::LeaveAlternateScreen)?;
     let s = &app.session;
     let code = magi_shell::run_direct(&app.cfg.shell, cmd, &s.cwd, &s.env);
-    execute!(std::io::stdout(), terminal::EnterAlternateScreen)?;
+    execute!(std::io::stdout(), terminal::EnterAlternateScreen, EnableBracketedPaste)?;
     terminal::enable_raw_mode()?;
     // Ridisegno completo; se il terminale non risponde alla richiesta della
     // posizione del cursore, pulisce lo schermo a mano.

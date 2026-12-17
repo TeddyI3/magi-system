@@ -1,10 +1,11 @@
 //! L'app intera senza terminale e senza modelli: tasti simulati, consiglio e
 //! SEELE in modalità demo. Possibile perché l'app non dipende dall'interfaccia.
 
-use magi_app::{App, Key, NodeState, Stage};
+use magi_app::{App, Key, Mode, NodeState, Stage, Tab};
 use magi_backends::Backend;
 use magi_backends::process::PrivateDir;
 use magi_config::Config;
+use magi_council::casting::Dispatcher;
 use magi_council::seele::Seele;
 use magi_council::{Node, NodeId, Outcome};
 use std::path::Path;
@@ -19,7 +20,8 @@ fn demo_app_with(cfg: Config) -> App {
     let timeout = Duration::from_secs(5);
     let nodes = NodeId::ALL.map(|id| Node { id, backend: Backend::Mock, effort: "low".into(), timeout, isolate: true });
     let seele = Seele::new(&cfg.seele, Backend::Mock, timeout, true);
-    App::new(cfg, nodes, seele)
+    let dispatcher = Dispatcher { backend: Backend::Mock, effort: "low".into(), timeout };
+    App::new(cfg, nodes, seele, dispatcher)
 }
 
 fn type_line(app: &mut App, line: &str) {
@@ -48,7 +50,7 @@ fn simple_cd_moves_compound_cd_does_not() {
     type_line(&mut app, "cd / && true");
     settle(&mut app, |a| a.running.is_none());
     assert_eq!(app.session.cwd, start, "una riga composta va intera alla shell");
-    assert!(app.screen.log.iter().any(|e| e.row.text().contains("vale solo per quella riga")));
+    assert!(app.screen.log.iter().any(|e| e.row.text().contains("only affects that line")));
 
     type_line(&mut app, "cd /");
     assert_eq!(app.session.cwd, std::path::PathBuf::from("/"));
@@ -91,7 +93,7 @@ fn escape_cancels_a_deliberation() {
     assert_eq!(app.deliberation.as_ref().unwrap().outcome, Some(Outcome::Blocked));
     app.on_key(Key::Esc);
     assert!(app.deliberation.is_none() && app.running.is_none());
-    assert!(screen_text(&app).contains("comando annullato"));
+    assert!(screen_text(&app).contains("command cancelled"));
 }
 
 #[test]
@@ -148,39 +150,45 @@ fn copies(state: &Path) -> usize {
 fn a_mission_waits_for_the_user_and_then_applies() {
     let (project, state) = (git_repo(), PrivateDir::new().unwrap());
     let mut app = mission_app(state.path(), project.path());
-    type_line(&mut app, ":missione scrivi una nota di prova");
-    assert!(app.mission.as_ref().is_some_and(|m| m.open), "la finestra si apre subito");
+    type_line(&mut app, ":mission write a test note");
+    assert!(app.mission.as_ref().is_some_and(|m| m.open), "the page opens at once");
     settle(&mut app, ready);
     let m = app.mission.as_ref().unwrap();
     assert!(m.report.as_ref().unwrap().clean_approval());
-    assert_eq!(m.round, 2, "il revisore demo chiede una modifica, lo scrittore corregge");
-    assert!(m.timeline.iter().any(|e| e.row.text().contains("CHIEDE MODIFICHE")));
-    assert!(!project.file("MISSIONE-DEMO.md").exists(), "niente nel progetto prima del sì");
+    assert!(m.plan.is_some() && m.casting.is_some(), "roles and plan come before the code");
+    assert_eq!(m.round, 2, "the demo reviewer asks for a change, the writer fixes it");
+    assert!(m.timeline.iter().any(|e| e.row.text().contains("asks for changes")));
+    assert_eq!(m.tab, Tab::Review, "the page follows the mission");
+    assert!(!m.diff.is_empty());
+    assert!(!project.file("MISSION-DEMO.md").exists(), "nothing in the project before the yes");
 
     app.on_key(Key::Char('a'));
     assert!(app.mission.is_none());
-    let note = std::fs::read_to_string(project.file("MISSIONE-DEMO.md")).unwrap();
-    assert!(note.contains("scrivi una nota di prova") && note.contains("Rivisto"));
-    assert!(screen_text(&app).contains("applicata"));
+    let note = std::fs::read_to_string(project.file("MISSION-DEMO.md")).unwrap();
+    assert!(note.contains("write a test note") && note.contains("Revised"));
+    assert!(screen_text(&app).contains("applied"));
     settle(&mut app, |_| copies(state.path()) == 0);
 }
 
 #[test]
-fn escape_only_hides_a_mission_and_r_discards_it() {
+fn escape_only_hides_a_mission_and_discarding_takes_two_keys() {
     let (project, state) = (git_repo(), PrivateDir::new().unwrap());
     let mut app = mission_app(state.path(), project.path());
-    type_line(&mut app, ":missione scrivi una nota");
+    type_line(&mut app, ":mission write a note");
     app.on_key(Key::Esc);
-    assert!(app.mission.as_ref().is_some_and(|m| !m.open), "Esc nasconde, la missione continua");
+    assert!(app.mission.as_ref().is_some_and(|m| !m.open), "Esc hides it, the mission goes on");
     settle(&mut app, ready);
-    assert!(app.mission.as_ref().is_some_and(|m| m.open), "pronta e utente libero: si riapre da sola");
-    app.on_key(Key::Char('d'));
-    assert!(app.mission.as_ref().is_some_and(|m| !m.open), "d chiude la finestra e mostra il diff");
-    assert!(screen_text(&app).contains("+# Missione (demo)"), "il diff nella scrollback");
-    app.on_key(Key::F(3));
-    app.on_key(Key::Char('r'));
+    assert!(app.mission.as_ref().is_some_and(|m| m.open), "ready and the user is idle: it opens again");
+    app.on_key(Key::Char('5'));
+    assert_eq!(app.mission.as_ref().unwrap().tab, Tab::Diff);
+    app.on_key(Key::Char('x'));
+    assert!(app.mission.is_some(), "one x only asks");
+    app.on_key(Key::Down);
+    app.on_key(Key::Char('x'));
+    assert!(app.mission.is_some(), "another key in between takes the question back");
+    app.on_key(Key::Char('x'));
     assert!(app.mission.is_none());
-    assert!(!project.file("MISSIONE-DEMO.md").exists());
+    assert!(!project.file("MISSION-DEMO.md").exists());
     settle(&mut app, |_| copies(state.path()) == 0);
 }
 
@@ -188,25 +196,30 @@ fn escape_only_hides_a_mission_and_r_discards_it() {
 fn quitting_with_a_mission_open_asks_twice_and_keeps_a_ready_copy() {
     let (project, state) = (git_repo(), PrivateDir::new().unwrap());
     let mut app = mission_app(state.path(), project.path());
-    type_line(&mut app, ":missione scrivi una nota");
+    type_line(&mut app, ":mission write a note");
     settle(&mut app, ready);
     app.on_key(Key::Esc);
     app.on_key(Key::Ctrl('d'));
-    assert!(!app.quit, "il primo Ctrl+D avvisa");
+    assert!(!app.quit, "the first Ctrl+D warns");
+    type_line(&mut app, "true");
+    settle(&mut app, |a| a.running.is_none());
+    app.on_key(Key::Ctrl('d'));
+    assert!(!app.quit, "a command in between takes the warning back");
     app.on_key(Key::Ctrl('d'));
     assert!(app.quit);
     let farewell = app.shutdown();
-    assert!(farewell[0].contains("resta in"), "{farewell:?}");
-    assert_eq!(copies(state.path()), 1, "una missione pronta non si butta uscendo");
+    assert!(farewell[0].contains("stays in"), "{farewell:?}");
+    assert_eq!(copies(state.path()), 1, "a ready mission is not thrown away on leaving");
 }
 
 #[test]
-fn missions_need_a_repository() {
+fn missions_need_a_repository_and_give_the_request_back() {
     let (outside, state) = (PrivateDir::new().unwrap(), PrivateDir::new().unwrap());
     let mut app = mission_app(state.path(), outside.path());
-    type_line(&mut app, ":missione scrivi qualcosa");
+    type_line(&mut app, ":mission write something");
     settle(&mut app, |a| a.mission.is_none());
-    assert!(screen_text(&app).contains("non riuscita"), "{}", screen_text(&app));
+    assert!(screen_text(&app).contains("failed"), "{}", screen_text(&app));
+    assert_eq!(app.editor.text(), ":mission write something");
     assert_eq!(copies(state.path()), 0);
 }
 
@@ -214,6 +227,36 @@ fn missions_need_a_repository() {
 fn work_disguised_as_a_question_gets_a_hint() {
     let mut app = demo_app();
     type_line(&mut app, "?? crea una webapp per le note");
-    assert!(screen_text(&app).contains(":missione"));
+    assert!(screen_text(&app).contains(":mission"));
     settle(&mut app, |a| a.node_state.iter().all(|s| *s == NodeState::Idle));
+}
+
+#[test]
+fn the_command_line_knows_what_enter_will_do() {
+    let mut app = demo_app();
+    let mut mode = |line: &str| {
+        app.editor.set(line);
+        app.mode()
+    };
+    assert!(matches!(mode("ls -la"), Mode::Command));
+    assert!(matches!(mode("?? why"), Mode::Question));
+    assert!(matches!(mode(":mission x"), Mode::Mission));
+    assert!(matches!(mode("!rm -rf x"), Mode::Bypass));
+    assert!(matches!(mode("rm -rf x"), Mode::Risky(_)));
+}
+
+#[test]
+fn pasted_lines_never_run_by_themselves() {
+    let mut app = demo_app();
+    app.on_paste("rm -rf a\nrm -rf b\n");
+    assert!(app.running.is_none() && app.deliberation.is_none());
+    assert_eq!(app.editor.text(), "rm -rf a\nrm -rf b");
+}
+
+#[test]
+fn failures_say_how_they_ended() {
+    let mut app = demo_app();
+    type_line(&mut app, "exit_code_test() { return 3; }; exit_code_test");
+    settle(&mut app, |a| a.running.is_none());
+    assert!(screen_text(&app).contains("✕ exit 3"));
 }

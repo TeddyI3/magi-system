@@ -24,20 +24,21 @@ pub mod view;
 
 pub use editor::LineEditor;
 pub use input::Key;
-pub use mission::{Mission, MissionMsg, Stage};
+pub use mission::{Mission, MissionMsg, Stage, Tab};
 
 use magi_backends::{Place, Reply};
 use magi_config::Config;
+use magi_council::casting::Dispatcher;
 use magi_council::engine::Responder;
 use magi_council::seele::{Alarm, Ruling, Seele};
 use magi_council::{Node, NodeId, Outcome, Verdict, Vote};
-use magi_router::Risk;
+use magi_router::{Intent, Risk};
 use magi_shell::{Emit, Running, ShellEvent};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 use view::{Ink, LogEntry, Row, Seg};
 
 const MAX_LINES: usize = 5000;
@@ -92,6 +93,8 @@ pub enum NodeState {
     Voting,
     Voted(Verdict),
     Error,
+    /// Designs a mission.
+    Planning,
     /// Scrive il codice di una missione.
     Writing,
     /// Rivede il codice di una missione.
@@ -120,8 +123,6 @@ pub struct Supervisor {
 /// Uso dei modelli nella sessione.
 #[derive(Default)]
 pub struct Usage {
-    /// Stima a prezzo di listino riportata dalle CLI (con un abbonamento non si paga a token).
-    pub spent_usd: f64,
     pub calls_local: u32,
     pub calls_cloud: u32,
 }
@@ -132,14 +133,11 @@ impl Usage {
         (total > 0).then(|| self.calls_local * 100 / total)
     }
 
-    pub(crate) fn account(&mut self, reply: &Reply, place: Place) {
+    pub(crate) fn count(&mut self, place: Place) {
         match place {
             Place::Demo => {}
             Place::Local => self.calls_local += 1,
-            Place::Cloud => {
-                self.calls_cloud += 1;
-                self.spent_usd += reply.cost_usd;
-            }
+            Place::Cloud => self.calls_cloud += 1,
         }
     }
 }
@@ -208,16 +206,31 @@ impl Screen {
     }
 }
 
+/// What the line being typed will do, recognised as it is typed.
+#[derive(Clone, Debug)]
+pub enum Mode {
+    Command,
+    Question,
+    Mission,
+    Bypass,
+    /// The council will vote before it runs.
+    Risky(Risk),
+}
+
 pub struct App {
     pub cfg: Config,
     pub nodes: [Node; 3],
     pub node_state: [NodeState; 3],
     pub supervisor: Supervisor,
+    pub dispatcher: Dispatcher,
     pub session: Session,
     pub screen: Screen,
     pub editor: LineEditor,
     pub usage: Usage,
     pub running: Option<Running>,
+    pub running_since: Instant,
+    /// The help page is open.
+    pub help: bool,
     pub deliberation: Option<Deliberation>,
     next_case: u32,
     pub mission: Option<Mission>,
@@ -233,7 +246,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cfg: Config, nodes: [Node; 3], seele: Seele) -> App {
+    pub fn new(cfg: Config, nodes: [Node; 3], seele: Seele, dispatcher: Dispatcher) -> App {
         let (tx, rx) = std::sync::mpsc::channel();
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         let branch = magi_git::branch(&cwd);
@@ -242,6 +255,7 @@ impl App {
             nodes,
             node_state: [NodeState::Idle; 3],
             supervisor: Supervisor { seele, lamp: Lamp::Asleep, vetoes: 0, next_review: 1 },
+            dispatcher,
             session: Session {
                 cwd,
                 home: std::env::var("HOME").unwrap_or_default(),
@@ -253,6 +267,8 @@ impl App {
             editor: LineEditor::default(),
             usage: Usage::default(),
             running: None,
+            running_since: Instant::now(),
+            help: false,
             deliberation: None,
             next_case: 1,
             mission: None,
@@ -275,10 +291,23 @@ impl App {
     pub fn node_status(&self, id: NodeId) -> NodeState {
         let base = self.node_state[id.index()];
         let Some(m) = self.mission.as_ref().filter(|_| base == NodeState::Idle) else { return base };
+        let Some(crew) = m.casting.as_ref().map(|c| &c.crew) else { return base };
         match m.stage {
-            Stage::Writing if m.crew.writer.id == id => NodeState::Writing,
-            Stage::Reviewing if m.crew.reviewer.id == id => NodeState::Reviewing,
+            Stage::Planning if crew.planner.as_ref().is_some_and(|n| n.id == id) => NodeState::Planning,
+            Stage::Writing if crew.writer.id == id => NodeState::Writing,
+            Stage::Reviewing if crew.reviewer.id == id => NodeState::Reviewing,
             _ => base,
+        }
+    }
+
+    /// What Enter would do with the line as it is now.
+    pub fn mode(&self) -> Mode {
+        match magi_router::classify(self.editor.text()) {
+            Intent::Ask(_) => Mode::Question,
+            Intent::Mission(_) => Mode::Mission,
+            Intent::Bypass(_) => Mode::Bypass,
+            Intent::Shell { risk: Some(risk), .. } => Mode::Risky(risk),
+            Intent::Shell { .. } | Intent::Empty => Mode::Command,
         }
     }
 
@@ -289,11 +318,11 @@ impl App {
         {
             self.quit_armed = true;
             let what = if m.running() {
-                "è in corso: uscendo viene annullata e la sua copia tolta"
+                "is running: leaving cancels it and removes its copy"
             } else {
-                "aspetta la tua decisione: uscendo la sua copia resta"
+                "is waiting for your decision: leaving keeps its copy"
             };
-            self.screen.say(format!("⟐ la missione #{:04} {what} · ripeti per uscire", m.id), Ink::Accent);
+            self.screen.say(format!("◆ mission #{:04} {what} · repeat to quit", m.id), Ink::Accent);
             return;
         }
         self.quit = true;
@@ -312,8 +341,11 @@ impl App {
 
     fn echo(&mut self, text: &str) {
         let mut segs = self.prompt();
-        segs.push(Seg::new(text.replace('\n', " ↵ "), Ink::Text));
-        self.screen.push(Row::new(segs));
+        segs.push(Seg::new(text.replace('\n', " ↵ "), Ink::Text).bold());
+        if self.screen.rows.last().is_some_and(|r| !r.segs.is_empty()) {
+            self.screen.push(Row::blank());
+        }
+        self.screen.push(Row::new(segs).hang(2));
     }
 
     // ── esecuzione ────────────────────────────────────────────────────────
@@ -326,15 +358,18 @@ impl App {
     fn execute(&mut self, cmd: String) {
         let prog = magi_shell::program(&cmd);
         if magi_shell::needs_terminal(&cmd, &self.cfg.interactive) {
-            self.screen.log(vec![Seg::new(format!("{prog} → terminale diretto"), Ink::Soft)]);
+            self.screen.log(vec![Seg::new(format!("{prog} → real terminal"), Ink::Soft)]);
             self.pending_direct = Some(cmd);
             return;
         }
         let s = &self.session;
         match magi_shell::spawn_captured(&self.cfg.shell, &cmd, &s.cwd, &s.env, self.emitter()) {
-            Ok(r) => self.running = Some(r),
+            Ok(r) => {
+                self.running = Some(r);
+                self.running_since = Instant::now();
+            }
             Err(e) => {
-                self.screen.say(format!("magi: impossibile avviare {}: {e}", self.cfg.shell), Ink::Alert);
+                self.screen.say(format!("magi: cannot start {}: {e}", self.cfg.shell), Ink::Alert);
                 self.session.last_exit = 127;
             }
         }
@@ -345,7 +380,7 @@ impl App {
         self.session.last_exit = code;
         self.session.branch = magi_git::branch(&self.session.cwd);
         if code != 0 {
-            self.screen.say(format!("[{cmd}: uscita {code}]"), Ink::Muted);
+            self.screen.push(Row::one(format!("✕ exit {code} · {}", magi_text::one_line(cmd, 80)), Ink::Alert));
         }
     }
 
@@ -356,11 +391,16 @@ impl App {
             }
             ShellEvent::Done(code) => {
                 self.session.last_exit = code;
-                if let Some(r) = self.running.take()
-                    && code != 0
-                {
-                    let prog = magi_shell::program(&r.cmd);
-                    self.screen.log(vec![Seg::new(format!("{prog} → uscita {code}"), Ink::Alert)]);
+                if let Some(r) = self.running.take() {
+                    let took = self.running_since.elapsed();
+                    let slow = took >= Duration::from_secs(2);
+                    if code != 0 {
+                        let prog = magi_shell::program(&r.cmd);
+                        self.screen.log(vec![Seg::new(format!("{prog} → exit {code}"), Ink::Alert)]);
+                        self.screen.push(Row::one(format!("✕ exit {code} · {}", view::duration(took)), Ink::Alert));
+                    } else if slow {
+                        self.screen.push(Row::one(format!("✓ {}", view::duration(took)), Ink::Muted));
+                    }
                 }
                 self.session.branch = magi_git::branch(&self.session.cwd);
             }

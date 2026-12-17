@@ -69,7 +69,7 @@ pub(super) fn tokens(stdout: &str) -> u64 {
 }
 
 pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path, dir: &PrivateDir) -> Result<Reply> {
-    let out_file = dir.file("ultimo-messaggio.txt");
+    let out_file = dir.file("last-message.txt");
     let schema_file = match call.schema {
         Some(schema) => {
             let f = dir.file("schema.json");

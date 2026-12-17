@@ -39,7 +39,7 @@ pub fn classify(input: &str) -> Intent {
     if let Some(q) = s.strip_prefix("??").or_else(|| s.strip_prefix("? ")) {
         return Intent::Ask(q.trim().to_string());
     }
-    for word in [":missione", ":mission"] {
+    for word in [":mission", ":missione"] {
         if let Some(rest) = s.strip_prefix(word)
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
@@ -54,7 +54,14 @@ pub fn classify(input: &str) -> Intent {
 
 /// Una domanda che in realtà chiede di scrivere codice: meglio una missione.
 pub fn looks_like_work(q: &str) -> bool {
-    const VERBS: [&str; 10] = [
+    const VERBS: [&str; 17] = [
+        "create",
+        "write",
+        "implement",
+        "add",
+        "build",
+        "generate",
+        "develop",
         "crea",
         "scrivi",
         "implementa",
@@ -72,7 +79,13 @@ pub fn looks_like_work(q: &str) -> bool {
 
 /// Stima euristica di quanto ragionamento serve a una domanda (0–1).
 pub fn complexity(q: &str) -> f32 {
-    const HARD: [&str; 16] = [
+    const HARD: [&str; 22] = [
+        "design",
+        "compare",
+        "fails",
+        "optimi",
+        "implement",
+        "analy",
         "perché",
         "perche",
         "why",
@@ -90,8 +103,21 @@ pub fn complexity(q: &str) -> f32 {
         "implementa",
         "analizza",
     ];
-    const EASY: [&str; 8] =
-        ["cos'è", "come si", "comando per", "sintassi", "flag", "quale comando", "come faccio", "elenca"];
+    const EASY: [&str; 13] = [
+        "what is",
+        "how do i",
+        "command to",
+        "syntax",
+        "which command",
+        "cos'è",
+        "come si",
+        "comando per",
+        "sintassi",
+        "flag",
+        "quale comando",
+        "come faccio",
+        "elenca",
+    ];
     let lower = q.to_lowercase();
     let mut score = 0.3 + (q.chars().count() as f32 / 300.0).min(0.25);
     if HARD.iter().any(|k| lower.contains(k)) {

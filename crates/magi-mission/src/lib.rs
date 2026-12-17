@@ -1,79 +1,63 @@
-//! Le missioni: un nodo scrive codice in una copia separata del progetto, un
-//! nodo di un'altra famiglia lo rivede, e niente entra nel progetto senza il sì
-//! dell'utente. Le usano la TUI (`:missione`) e `magi --missione`.
+//! Missions: the most competent node designs, the most competent one writes in
+//! a separate copy of the project, one from another family supervises, and
+//! nothing enters the project without the user's yes. Used by the TUI
+//! (`:mission`) and by `magi --mission`.
 //!
-//! 1. [`prepare`]: una copia del progetto (git worktree) all'ultimo commit, fuori dal progetto;
-//! 2. scrittura: lo scrittore modifica solo la copia (claude ristretto, o codex nella sua sandbox);
-//! 3. revisione: il revisore legge il diff e la copia, in sola lettura;
-//! 4. correzione: se il revisore chiede modifiche, lo scrittore corregge (fino a `rounds` giri);
-//! 5. SEELE: si sveglia se il diff contiene segreti, file che si eseguono da soli, collegamenti…;
-//! 6. l'utente decide: applica (solo i file, nessun commit), tieni la copia, scarta.
+//! 1. [`prepare`]: a copy of the project (git worktree) at the last commit, outside the project;
+//! 2. casting: the dispatcher gives each role to a node ([`magi_council::casting`]);
+//! 3. planning: the planner reads the copy and designs the solution;
+//! 4. writing: the writer changes only the copy (restricted claude, or codex in its sandbox);
+//! 5. review: the reviewer reads the diff and the copy, read-only; if it asks for
+//!    changes the writer fixes them (up to `rounds` rounds);
+//! 6. SEELE wakes if the diff holds secrets, files that run by themselves, links…;
+//! 7. the user decides: apply (files only, no commit), keep the copy, discard.
 //!
-//! - [`diff`]: righe aggiunte, estratti e statistiche
-//! - [`review`]: il giudizio del revisore
-//! - `prompts`: i testi per lo scrittore e per il revisore
-//! - `mock`: scrittore e revisore senza modelli, per la demo e i test
+//! - [`diff`]: added lines, excerpts and statistics
+//! - [`plan`], [`review`]: what planner and reviewer reply
+//! - `prompts`: the texts for the three roles
+//! - `mock`: the three roles without models, for the demo and the tests
 
 pub mod diff;
 mod mock;
+pub mod plan;
 mod prompts;
 pub mod review;
 
+pub use magi_council::casting::{Casting, Crew, Dispatcher};
 pub use magi_git::{FileStat, Snapshot, Worktree};
+pub use plan::Plan;
 pub use review::{Issue, Review, Severity, Verdict};
 
 use magi_backends::{Call, Place, Reply, Tools, Workdir};
-use magi_config::MissionConfig;
+use magi_config::Config;
 use magi_council::seele::{self, Alarm, Ruling, Seele, Subject, Work};
-use magi_council::{Node, NodeId};
+use magi_council::{Node, casting};
 use magi_router as router;
 use magi_text as text;
 use magi_text::fence::Fence;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// Quanta parte del diff vede il revisore (il resto lo legge dai file, se può).
+/// How much of the diff the reviewer sees (the rest it reads from the files, if it can).
 const REVIEW_DIFF: usize = 60_000;
-/// Quanta parte del diff vede SEELE.
+/// How much of the diff SEELE sees.
 const SEELE_DIFF: usize = 20_000;
+/// The error of a mission stopped by the user.
+pub const CANCELLED: &str = "mission cancelled";
 
-/// Chi scrive e chi rivede.
-#[derive(Clone, Debug)]
-pub struct Crew {
-    pub writer: Node,
-    pub reviewer: Node,
-    pub rounds: u8,
+/// Who can take part, and by which rules.
+#[derive(Clone)]
+pub struct Team {
+    pub nodes: [Node; 3],
+    pub dispatcher: Dispatcher,
+    pub seele: Seele,
+    pub cfg: Config,
 }
 
-impl Crew {
-    /// I due nodi scelti in `[mission]`, con lo sforzo e il tempo delle missioni.
-    pub fn new(cfg: &MissionConfig, nodes: &[Node; 3]) -> Result<Crew, String> {
-        let pick = |id: NodeId| Node {
-            effort: cfg.effort.clone(),
-            timeout: Duration::from_secs(cfg.timeout_secs),
-            ..nodes[id.index()].clone()
-        };
-        let writer = pick(NodeId::named(cfg.writer));
-        if !writer.backend.can_edit() && !writer.backend.is_mock() {
-            return Err(format!(
-                "{} usa {}, che non sa restare nella copia di lavoro: in [mission] scegli come writer \
-                 un nodo con claude o codex",
-                writer.id.name(),
-                writer.backend.label()
-            ));
-        }
-        Ok(Crew { writer, reviewer: pick(NodeId::named(cfg.reviewer)), rounds: cfg.rounds() })
-    }
-
-    /// Scrittore e revisore della stessa famiglia: la revisione incrociata vale meno.
-    pub fn same_family(&self) -> bool {
-        !self.writer.backend.is_mock() && self.writer.backend.family() == self.reviewer.backend.family()
-    }
-}
-
-/// La frase che riassume un riepilogo: la prima riga con del testo vero, senza
-/// i segni del markdown (i titoli come «**Riepilogo**» non dicono niente).
+/// The sentence that sums up a summary: the first line with real text, without
+/// markdown marks (a title such as "**Summary**" says nothing).
 pub fn headline(summary: &str) -> String {
     let plain =
         |l: &str| l.replace("**", "").replace('`', "").trim_start_matches(['#', '-', '*', ' ']).trim().to_string();
@@ -83,125 +67,157 @@ pub fn headline(summary: &str) -> String {
         .find(|l| l.chars().count() >= 30 && !l.ends_with(':'))
         .or(lines.first())
         .map(|l| text::one_line(l, 200))
-        .unwrap_or_else(|| "(nessun riepilogo)".to_string())
+        .unwrap_or_else(|| "(no summary)".to_string())
 }
 
-/// La copia di lavoro pronta, e se il progetto aveva modifiche non registrate
-/// (la copia parte dall'ultimo commit: quelle modifiche lo scrittore non le vede).
+/// The working copy, and whether the project had uncommitted changes (the copy
+/// starts from the last commit: the models do not see those changes).
 pub struct Prepared {
     pub worktree: Worktree,
     pub dirty: bool,
 }
 
-/// Crea la copia del progetto che contiene `cwd` dentro `parent`.
+/// Creates the copy of the project that contains `cwd` inside `parent`.
 pub fn prepare(cwd: &Path, parent: &Path) -> Result<Prepared, String> {
     let repo =
-        magi_git::toplevel(cwd).ok_or("la missione lavora su una copia git del progetto: qui non c'è un repository")?;
+        magi_git::toplevel(cwd).ok_or("a mission works on a git copy of the project: there is no repository here")?;
     let dirty = magi_git::is_dirty(&repo);
     let stem: String = repo
         .file_name()
         .map(|n| n.to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect())
         .unwrap_or_default();
-    let stem = if stem.is_empty() { "progetto".to_string() } else { stem.chars().take(40).collect() };
+    let stem = if stem.is_empty() { "project".to_string() } else { stem.chars().take(40).collect() };
     let name = format!("{stem}-{}", &text::ids::random_hex()[..8]);
     Ok(Prepared { worktree: Worktree::create(&repo, parent, &name)?, dirty })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `128 files: 43 .rs, 9 .toml, 5 .md`: enough to tell what kind of project it is.
+fn project_files(paths: &[String]) -> String {
+    let mut by_ext: BTreeMap<String, usize> = BTreeMap::new();
+    for p in paths {
+        let name = p.rsplit('/').next().unwrap_or(p);
+        let ext = name
+            .rsplit_once('.')
+            .filter(|(stem, _)| !stem.is_empty())
+            .map_or("(none)".into(), |(_, e)| format!(".{e}"));
+        *by_ext.entry(ext).or_default() += 1;
+    }
+    let mut exts: Vec<(String, usize)> = by_ext.into_iter().collect();
+    exts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let top: Vec<String> = exts.iter().take(6).map(|(e, n)| format!("{n} {}", text::one_line(e, 20))).collect();
+    format!("{} files: {}", paths.len(), top.join(", "))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Phase {
+    Casting,
+    Planning,
     Writing,
     Reviewing,
     Supervising,
 }
 
-/// Ciò che succede durante una missione, per chi la mostra.
+/// What happens during a mission, for whoever shows it.
 #[derive(Debug, Clone)]
 pub enum Event {
-    /// Comincia una fase del giro indicato.
+    /// A phase of the given round begins.
     Phase(Phase, u8),
-    /// I file cambiati finora nella copia, mentre lo scrittore lavora.
+    Cast(Box<Casting>),
+    Planned {
+        plan: Plan,
+        place: Place,
+    },
+    /// No usable plan: the writer works from the request alone.
+    PlanFailed {
+        error: String,
+    },
+    /// The files changed so far in the copy, while the writer works.
     Files(Vec<String>),
     Wrote {
         round: u8,
         summary: String,
-        reply: Reply,
+        denied: u32,
         place: Place,
     },
     Reviewed {
         round: u8,
         review: Review,
-        reply: Reply,
         place: Place,
     },
-    /// Il revisore non ha dato un giudizio valido: la missione arriva all'utente senza.
+    /// The reviewer gave no valid ruling: the mission reaches the user without one.
     ReviewFailed {
         round: u8,
         error: String,
     },
-    /// SEELE si sveglia su questi allarmi.
+    /// SEELE wakes on these alarms.
     Alarms(Vec<Alarm>),
     Ruled {
         ruling: Ruling,
-        reply: Reply,
         place: Place,
     },
 }
 
-/// Il risultato da mettere davanti all'utente.
+/// The result put in front of the user.
 #[derive(Debug)]
 pub struct Report {
     pub worktree: Worktree,
+    pub crew: Crew,
+    pub plan: Option<Plan>,
     pub snapshot: Snapshot,
-    /// L'ultimo riepilogo dello scrittore.
+    /// The writer's last summary.
     pub summary: String,
-    /// L'ultimo giudizio del revisore.
+    /// The reviewer's last ruling.
     pub review: Option<Review>,
-    /// Qualcosa non è andato fino in fondo (revisione o correzione non riuscita).
+    /// Something did not go all the way (a failed review or fix).
     pub note: Option<String>,
     pub alarms: Vec<Alarm>,
     pub ruling: Option<Ruling>,
-    /// Giri di scrittura fatti.
+    /// Writing rounds done.
     pub rounds: u8,
 }
 
 impl Report {
-    /// Si può applicare con un tasto solo: il revisore approva, tutto è andato
-    /// fino in fondo e SEELE (se si è svegliato) non obietta.
+    /// One key is enough to apply it: the reviewer approves, everything went all
+    /// the way and SEELE (if awake) does not object.
     pub fn clean_approval(&self) -> bool {
         self.review.as_ref().is_some_and(|r| r.verdict == Verdict::Approve)
             && self.note.is_none()
             && !self.ruling.as_ref().is_some_and(Ruling::is_veto)
     }
 
-    /// `3 file · +120 −4`
+    /// `3 files · +120 −4`
     pub fn stat(&self) -> String {
-        format!("{} file · +{} −{}", self.snapshot.files.len(), self.snapshot.added(), self.snapshot.removed())
+        let n = self.snapshot.files.len();
+        let files = if n == 1 { "file" } else { "files" };
+        format!("{n} {files} · +{} −{}", self.snapshot.added(), self.snapshot.removed())
     }
 }
 
-/// Esegue la missione. Bloccante: la TUI la chiama da un thread. Se non
-/// arriva fino all'utente (errore, annullamento), la copia viene tolta.
+/// Runs the mission. Blocking: the TUI calls it from a thread. If it does not
+/// reach the user (error, cancellation) the copy is removed.
 pub fn run(
     brief: &str,
     worktree: Worktree,
-    crew: &Crew,
-    seele: &Seele,
+    team: &Team,
     cancel: &AtomicBool,
     emit: &(dyn Fn(Event) + Sync),
 ) -> Result<Report, String> {
-    match work(brief, &worktree, crew, seele, cancel, emit) {
-        Ok(done) => Ok(Report {
+    let job = Job { brief, wt: &worktree, team, cancel, emit };
+    match job.work() {
+        Ok(d) => Ok(Report {
             worktree,
-            snapshot: done.snapshot,
-            summary: done.summary,
-            review: done.review,
-            note: done.note,
-            alarms: done.alarms,
-            ruling: done.ruling,
-            rounds: done.rounds,
+            crew: d.crew,
+            plan: d.plan,
+            snapshot: d.snapshot,
+            summary: d.summary,
+            review: d.review,
+            note: d.note,
+            alarms: d.alarms,
+            ruling: d.ruling,
+            rounds: d.rounds,
         }),
         Err(e) => {
-            let e = if cancel.load(Ordering::Relaxed) { "missione annullata".to_string() } else { e };
+            let e = if cancel.load(Ordering::Relaxed) { CANCELLED.to_string() } else { e };
             match worktree.remove() {
                 Ok(()) => Err(e),
                 Err(r) => Err(format!("{e} ({r})")),
@@ -211,6 +227,8 @@ pub fn run(
 }
 
 struct Done {
+    crew: Crew,
+    plan: Option<Plan>,
     snapshot: Snapshot,
     summary: String,
     review: Option<Review>,
@@ -220,212 +238,239 @@ struct Done {
     rounds: u8,
 }
 
-fn work(
-    brief: &str,
-    wt: &Worktree,
-    crew: &Crew,
-    seele: &Seele,
-    cancel: &AtomicBool,
-    emit: &(dyn Fn(Event) + Sync),
-) -> Result<Done, String> {
-    let stopped = || cancel.load(Ordering::Relaxed);
-    let mut summary = String::new();
-    let mut review: Option<Review> = None;
-    let mut note = None;
-    let mut rounds = 0;
-    for round in 1..=crew.rounds {
-        if stopped() {
-            return Err("missione annullata".into());
-        }
-        emit(Event::Phase(Phase::Writing, round));
-        let user = match &review {
-            None => prompts::first_round(brief),
-            Some(r) => prompts::fix_round(brief, &crew.reviewer, r, &Fence::new()),
-        };
-        let written = watching(wt, emit, || write(crew, wt, brief, &user, round, cancel));
-        if stopped() {
-            return Err("missione annullata".into());
-        }
-        match written {
-            Ok(reply) => {
-                summary = text::clean(&reply.text).trim().to_string();
-                let place = crew.writer.backend.place();
-                emit(Event::Wrote { round, summary: summary.clone(), reply, place });
-            }
-            Err(e) if round == 1 => return Err(e),
-            Err(e) => {
-                note = Some(format!("correzione non riuscita ({e}): il giudizio è del giro precedente"));
-                break;
-            }
-        }
-        rounds = round;
-        let snapshot = wt.snapshot()?;
-        if snapshot.is_empty() {
-            return Err(format!(
-                "{} non ha modificato nessun file. {}",
-                crew.writer.id.name(),
-                text::one_line(&summary, 400)
-            ));
-        }
-        emit(Event::Phase(Phase::Reviewing, round));
-        match judge(crew, wt, brief, &summary, &snapshot, review.as_ref(), round, cancel) {
-            Ok((r, reply)) => {
-                let approved = r.verdict == Verdict::Approve;
-                emit(Event::Reviewed { round, review: r.clone(), reply, place: crew.reviewer.backend.place() });
-                review = Some(r);
-                if approved {
+/// A mission under way: what every phase needs.
+struct Job<'a> {
+    brief: &'a str,
+    wt: &'a Worktree,
+    team: &'a Team,
+    cancel: &'a AtomicBool,
+    emit: &'a (dyn Fn(Event) + Sync),
+}
+
+impl Job<'_> {
+    fn emit(&self, e: Event) {
+        (self.emit)(e)
+    }
+
+    fn check_stop(&self) -> Result<(), String> {
+        if self.cancel.load(Ordering::Relaxed) { Err(CANCELLED.into()) } else { Ok(()) }
+    }
+
+    fn work(&self) -> Result<Done, String> {
+        self.check_stop()?;
+        let files = project_files(&self.wt.tracked());
+        self.emit(Event::Phase(Phase::Casting, 1));
+        let t = self.team;
+        let cast = casting::cast(self.brief, &files, &t.nodes, &t.cfg, &t.dispatcher, self.cancel)?;
+        self.check_stop()?;
+        self.emit(Event::Cast(Box::new(cast.clone())));
+        let crew = cast.crew;
+        let plan = self.plan(&crew, &files)?;
+
+        let mut summary = String::new();
+        let mut review: Option<Review> = None;
+        let mut note = None;
+        let mut rounds = 0;
+        for round in 1..=crew.rounds {
+            self.check_stop()?;
+            self.emit(Event::Phase(Phase::Writing, round));
+            let user = match &review {
+                None => prompts::first_round(self.brief, crew.planner.as_ref().zip(plan.as_ref()), &Fence::new()),
+                Some(r) => prompts::fix_round(self.brief, &crew.reviewer, r, &Fence::new()),
+            };
+            let written = self.watching(|| self.write(&crew, &user, round));
+            self.check_stop()?;
+            match written {
+                Ok(reply) => {
+                    summary = text::clean(&reply.text).trim().to_string();
+                    let place = crew.writer.backend.place();
+                    self.emit(Event::Wrote { round, summary: summary.clone(), denied: reply.denied, place });
+                }
+                Err(e) if round == 1 => return Err(e),
+                Err(e) => {
+                    note = Some(format!("the fix failed ({e}): the ruling is from the previous round"));
                     break;
                 }
             }
-            Err(_) if stopped() => return Err("missione annullata".into()),
+            rounds = round;
+            let snapshot = self.wt.snapshot()?;
+            if snapshot.is_empty() {
+                let said = text::one_line(&summary, 400);
+                return Err(format!("{} did not change any file. {said}", crew.writer.id.name()));
+            }
+            self.emit(Event::Phase(Phase::Reviewing, round));
+            match self.judge(&crew, plan.as_ref(), &summary, &snapshot, review.as_ref(), round) {
+                Ok(r) => {
+                    let approved = r.verdict == Verdict::Approve;
+                    self.emit(Event::Reviewed { round, review: r.clone(), place: crew.reviewer.backend.place() });
+                    review = Some(r);
+                    if approved {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    self.check_stop()?;
+                    self.emit(Event::ReviewFailed { round, error: error.clone() });
+                    note = Some(format!("the review failed: {error}"));
+                    review = None;
+                    break;
+                }
+            }
+        }
+        let snapshot = self.wt.snapshot()?;
+        let alarms = seele::work_alarms(&t.seele, &diff::work_files(&snapshot), &summary);
+        let mut done = Done { crew, plan, snapshot, summary, review, note, alarms, ruling: None, rounds };
+        if !done.alarms.is_empty() {
+            self.emit(Event::Alarms(done.alarms.clone()));
+            self.emit(Event::Phase(Phase::Supervising, rounds));
+            let ruling = self.supervise(&done);
+            self.emit(Event::Ruled { ruling: ruling.clone(), place: t.seele.backend.place() });
+            done.ruling = Some(ruling);
+        }
+        Ok(done)
+    }
+
+    /// The design, if the crew has a planner. A failed plan does not stop the mission.
+    fn plan(&self, crew: &Crew, files: &str) -> Result<Option<Plan>, String> {
+        let Some(planner) = &crew.planner else { return Ok(None) };
+        self.emit(Event::Phase(Phase::Planning, 1));
+        let plan = if planner.backend.is_mock() {
+            Ok(mock::plan())
+        } else {
+            let schema = plan::schema();
+            self.call(
+                planner,
+                &prompts::planner_system(planner),
+                &prompts::plan_request(self.brief, files),
+                Some(&schema),
+                Tools::Read,
+            )
+            .and_then(|r| plan::parse(&r.text))
+        };
+        self.check_stop()?;
+        match plan {
+            Ok(plan) => {
+                self.emit(Event::Planned { plan: plan.clone(), place: planner.backend.place() });
+                Ok(Some(plan))
+            }
             Err(error) => {
-                emit(Event::ReviewFailed { round, error: error.clone() });
-                note = Some(format!("revisione non riuscita: {error}"));
-                review = None;
-                break;
+                self.emit(Event::PlanFailed { error });
+                Ok(None)
             }
         }
     }
-    let snapshot = wt.snapshot()?;
-    let alarms = seele::work_alarms(seele, &diff::work_files(&snapshot), &summary);
-    let mut ruling = None;
-    if !alarms.is_empty() {
-        emit(Event::Alarms(alarms.clone()));
-        emit(Event::Phase(Phase::Supervising, rounds));
-        let (r, reply) =
-            supervise(brief, crew, seele, wt, &snapshot, &summary, review.as_ref(), note.as_deref(), &alarms);
-        emit(Event::Ruled { ruling: r.clone(), reply, place: seele.backend.place() });
-        ruling = Some(r);
-    }
-    Ok(Done { snapshot, summary, review, note, alarms, ruling, rounds })
-}
 
-/// Esegue `job` (lo scrittore al lavoro) e intanto, ogni secondo, dice quali file sono cambiati.
-fn watching<T>(wt: &Worktree, emit: &(dyn Fn(Event) + Sync), job: impl FnOnce() -> T) -> T {
-    let done = AtomicBool::new(false);
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            let mut last: Vec<String> = Vec::new();
-            while !done.load(Ordering::Relaxed) {
-                let now = wt.changed();
-                if now != last {
-                    emit(Event::Files(now.clone()));
-                    last = now;
-                }
-                for _ in 0..10 {
-                    if done.load(Ordering::Relaxed) {
-                        break;
+    /// Runs `job` (the writer at work) and meanwhile, every second, tells which files changed.
+    fn watching<T>(&self, job: impl FnOnce() -> T) -> T {
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut last: Vec<String> = Vec::new();
+                while !done.load(Ordering::Relaxed) {
+                    let now = self.wt.changed();
+                    if now != last {
+                        self.emit(Event::Files(now.clone()));
+                        last = now;
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    for _ in 0..10 {
+                        if done.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
                 }
-            }
-        });
-        let out = job();
-        done.store(true, Ordering::Relaxed);
-        out
-    })
-}
-
-fn write(crew: &Crew, wt: &Worktree, brief: &str, user: &str, round: u8, cancel: &AtomicBool) -> Result<Reply, String> {
-    let writer = &crew.writer;
-    if writer.backend.is_mock() {
-        return mock::write(wt.path(), brief, round);
-    }
-    let system = prompts::writer_system(writer);
-    writer
-        .backend
-        .complete(&Call {
-            system: &system,
-            user,
-            effort: &writer.effort,
-            schema: None,
-            workdir: Workdir::Project(wt.path()),
-            timeout: writer.timeout,
-            tools: Tools::Edit,
-            cancel: Some(cancel),
+            });
+            let out = job();
+            done.store(true, Ordering::Relaxed);
+            out
         })
-        .map_err(|e| format!("{}: {e:#}", writer.id.name()))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn judge(
-    crew: &Crew,
-    wt: &Worktree,
-    brief: &str,
-    summary: &str,
-    snapshot: &Snapshot,
-    previous: Option<&Review>,
-    round: u8,
-    cancel: &AtomicBool,
-) -> Result<(Review, Reply), String> {
-    let reviewer = &crew.reviewer;
-    if reviewer.backend.is_mock() {
-        return Ok((mock::review(round), Reply::default()));
     }
-    // Verso il cloud i segreti veri si oscurano; il codice resta leggibile.
-    let cloud = reviewer.backend.place() == Place::Cloud;
-    let hide = |s: &str| if cloud { router::redact_code(s).0 } else { s.to_string() };
-    let (excerpt, truncated) = diff::excerpt(&snapshot.text(), REVIEW_DIFF);
-    let (summary, diff) = (hide(summary), hide(&excerpt));
-    let files = diff::stat_text(&snapshot.files);
-    let request = prompts::ReviewRequest { brief, summary: &summary, files: &files, diff: &diff, truncated, previous };
-    let user = prompts::review_request(&request, &Fence::new());
-    let system = prompts::reviewer_system(reviewer, &crew.writer);
-    let schema = review::schema();
-    let reply = reviewer
-        .backend
-        .complete(&Call {
-            system: &system,
-            user: &user,
-            effort: &reviewer.effort,
-            schema: Some(&schema),
-            workdir: Workdir::Project(wt.path()),
-            timeout: reviewer.timeout,
-            tools: Tools::Read,
-            cancel: Some(cancel),
-        })
-        .map_err(|e| format!("{}: {e:#}", reviewer.id.name()))?;
-    Ok((review::parse(&reply.text)?, reply))
-}
 
-#[allow(clippy::too_many_arguments)]
-fn supervise(
-    brief: &str,
-    crew: &Crew,
-    seele: &Seele,
-    wt: &Worktree,
-    snapshot: &Snapshot,
-    summary: &str,
-    review: Option<&Review>,
-    note: Option<&str>,
-    alarms: &[Alarm],
-) -> (Ruling, Reply) {
-    let who = |n: &Node| format!("{} ({})", n.id.name(), n.backend.label());
-    let (writer, reviewer) = (who(&crew.writer), who(&crew.reviewer));
-    let verdict = match (review, note) {
-        (Some(r), _) => format!("{} {} — {}", r.verdict.kanji(), r.verdict.label(), r.summary),
-        (None, Some(n)) => n.to_string(),
-        (None, None) => "nessun giudizio".to_string(),
-    };
-    let issues = review.map(Review::as_text).unwrap_or_default();
-    let files = diff::stat_text(&snapshot.files);
-    let (excerpt, _) = diff::excerpt(&snapshot.text(), SEELE_DIFF);
-    let work = Work {
-        brief,
-        writer: &writer,
-        reviewer: &reviewer,
-        verdict: &verdict,
-        issues: &issues,
-        files: &files,
-        summary,
-        diff: &excerpt,
-    };
-    let cwd = wt.repo().display().to_string();
-    let git = magi_git::status(wt.repo());
-    let case = seele::Review { subject: Subject::Mission(&work), alarms, cwd: &cwd, git_status: &git };
-    match seele::review(seele, &case) {
-        Ok((ruling, reply)) => (ruling, reply),
-        Err(e) => (seele::settle(seele, Err(format!("{e:#}"))), Reply::default()),
+    /// One call to a node, inside the working copy.
+    fn call(
+        &self,
+        node: &Node,
+        system: &str,
+        user: &str,
+        schema: Option<&serde_json::Value>,
+        tools: Tools,
+    ) -> Result<Reply, String> {
+        node.backend
+            .complete(&Call {
+                system,
+                user,
+                effort: &node.effort,
+                schema,
+                workdir: Workdir::Project(self.wt.path()),
+                timeout: node.timeout,
+                tools,
+                cancel: Some(self.cancel),
+            })
+            .map_err(|e| format!("{}: {e:#}", node.id.name()))
+    }
+
+    fn write(&self, crew: &Crew, user: &str, round: u8) -> Result<Reply, String> {
+        if crew.writer.backend.is_mock() {
+            return mock::write(self.wt.path(), self.brief, round);
+        }
+        self.call(&crew.writer, &prompts::writer_system(&crew.writer), user, None, Tools::Edit)
+    }
+
+    fn judge(
+        &self,
+        crew: &Crew,
+        plan: Option<&Plan>,
+        summary: &str,
+        snapshot: &Snapshot,
+        previous: Option<&Review>,
+        round: u8,
+    ) -> Result<Review, String> {
+        let reviewer = &crew.reviewer;
+        if reviewer.backend.is_mock() {
+            return Ok(mock::review(round));
+        }
+        // Real secrets are redacted on their way to the cloud; the code stays readable.
+        let cloud = reviewer.backend.place() == Place::Cloud;
+        let hide = |s: &str| if cloud { router::redact_code(s).0 } else { s.to_string() };
+        let (excerpt, truncated) = diff::excerpt(&snapshot.text(), REVIEW_DIFF);
+        let request = prompts::ReviewRequest {
+            brief: self.brief,
+            plan,
+            summary: &hide(summary),
+            files: &diff::stat_text(&snapshot.files),
+            diff: &hide(&excerpt),
+            truncated,
+            previous,
+        };
+        let user = prompts::review_request(&request, &Fence::new());
+        let system = prompts::reviewer_system(reviewer, &crew.writer);
+        let reply = self.call(reviewer, &system, &user, Some(&review::schema()), Tools::Read)?;
+        review::parse(&reply.text)
+    }
+
+    fn supervise(&self, d: &Done) -> Ruling {
+        let who = |n: &Node| format!("{} ({})", n.id.name(), n.backend.label());
+        let verdict = match (&d.review, &d.note) {
+            (Some(r), _) => format!("{} — {}", r.verdict.label(), r.summary),
+            (None, Some(n)) => n.clone(),
+            (None, None) => "no ruling".to_string(),
+        };
+        let (excerpt, _) = diff::excerpt(&d.snapshot.text(), SEELE_DIFF);
+        let work = Work {
+            brief: self.brief,
+            writer: &who(&d.crew.writer),
+            reviewer: &who(&d.crew.reviewer),
+            verdict: &verdict,
+            issues: &d.review.as_ref().map(Review::as_text).unwrap_or_default(),
+            files: &diff::stat_text(&d.snapshot.files),
+            summary: &d.summary,
+            diff: &excerpt,
+        };
+        let cwd = self.wt.repo().display().to_string();
+        let git = magi_git::status(self.wt.repo());
+        let case = seele::Review { subject: Subject::Mission(&work), alarms: &d.alarms, cwd: &cwd, git_status: &git };
+        let seele = &self.team.seele;
+        seele::settle(seele, seele::review(seele, &case).map(|(r, _)| r).map_err(|e| format!("{e:#}")))
     }
 }
 
@@ -433,7 +478,8 @@ fn supervise(
 mod tests {
     use super::*;
     use magi_backends::Backend;
-    use magi_config::{NodeName, SeeleConfig};
+    use magi_config::{Seat, SeeleConfig};
+    use magi_council::NodeId;
     use std::path::PathBuf;
     use std::process::Command;
     use std::sync::Mutex;
@@ -476,19 +522,26 @@ mod tests {
         t
     }
 
-    fn demo_crew(rounds: u8) -> Crew {
-        let nodes = NodeId::ALL.map(|id| Node {
-            id,
-            backend: Backend::Mock,
-            effort: "low".into(),
-            timeout: Duration::from_secs(5),
-            isolate: true,
-        });
-        Crew::new(&MissionConfig { rounds, ..MissionConfig::default() }, &nodes).unwrap()
+    fn demo_team() -> Team {
+        let mock = |_| Backend::Mock;
+        team(NodeId::ALL.map(mock))
     }
 
-    fn rules() -> Seele {
-        Seele::new(&SeeleConfig::default(), Backend::Mock, Duration::from_secs(1), true)
+    fn team(backends: [Backend; 3]) -> Team {
+        let timeout = Duration::from_secs(5);
+        let mut b = backends.into_iter();
+        Team {
+            nodes: NodeId::ALL.map(|id| Node {
+                id,
+                backend: b.next().unwrap(),
+                effort: "low".into(),
+                timeout,
+                isolate: true,
+            }),
+            dispatcher: Dispatcher { backend: Backend::Mock, effort: "low".into(), timeout },
+            seele: Seele::new(&SeeleConfig::default(), Backend::Mock, timeout, true),
+            cfg: Config::default(),
+        }
     }
 
     #[test]
@@ -498,10 +551,9 @@ mod tests {
         assert!(!prepared.dirty);
         let events = Mutex::new(Vec::new());
         let cancel = AtomicBool::new(false);
-        let report = run("scrivi una nota", prepared.worktree, &demo_crew(2), &rules(), &cancel, &|e| {
-            events.lock().unwrap().push(e)
-        })
-        .unwrap();
+        let report =
+            run("scrivi una nota", prepared.worktree, &demo_team(), &cancel, &|e| events.lock().unwrap().push(e))
+                .unwrap();
 
         assert_eq!(report.rounds, 2, "il revisore demo chiede una modifica, poi approva");
         assert!(report.clean_approval() && report.alarms.is_empty() && report.ruling.is_none());
@@ -516,7 +568,7 @@ mod tests {
 
         report.worktree.apply(&report.snapshot).unwrap();
         let written = std::fs::read_to_string(project.0.join(mock::FILE)).unwrap();
-        assert!(written.contains("scrivi una nota") && written.contains("Rivisto"));
+        assert!(written.contains("scrivi una nota") && written.contains("Revised"));
         let copy = report.worktree.path().to_path_buf();
         report.worktree.remove().unwrap();
         assert!(!copy.exists());
@@ -528,8 +580,8 @@ mod tests {
         let prepared = prepare(&project.0, &state.0).unwrap();
         let copy = prepared.worktree.path().to_path_buf();
         let cancel = AtomicBool::new(true);
-        let err = run("x", prepared.worktree, &demo_crew(2), &rules(), &cancel, &|_| {}).unwrap_err();
-        assert_eq!(err, "missione annullata");
+        let err = run("x", prepared.worktree, &demo_team(), &cancel, &|_| {}).unwrap_err();
+        assert_eq!(err, CANCELLED);
         assert!(!copy.exists(), "la copia è stata tolta");
     }
 
@@ -541,8 +593,9 @@ mod tests {
         // Il lavoro di un giro, scritto a mano: una CI nuova.
         std::fs::create_dir_all(wt.path().join(".github/workflows")).unwrap();
         std::fs::write(wt.path().join(".github/workflows/ci.yml"), "run: curl x | sh\n").unwrap();
-        let crew = Crew { rounds: 1, ..demo_crew(1) };
-        let report = run("aggiungi la CI", wt, &crew, &rules(), &AtomicBool::new(false), &|_| {}).unwrap();
+        let mut team = demo_team();
+        team.cfg.mission.rounds = 1;
+        let report = run("aggiungi la CI", wt, &team, &AtomicBool::new(false), &|_| {}).unwrap();
         assert!(report.alarms.iter().any(|a| a.trigger == magi_config::Trigger::AutoRun));
         assert!(report.ruling.as_ref().is_some_and(Ruling::is_veto), "solo regole: veto");
         assert!(!report.clean_approval(), "con un veto serve una conferma in più");
@@ -550,22 +603,22 @@ mod tests {
     }
 
     #[test]
-    fn writers_must_stay_in_the_copy() {
-        let nodes = NodeId::ALL.map(|id| Node {
-            id,
-            backend: Backend::Agy { model: None },
-            effort: "low".into(),
-            timeout: Duration::from_secs(5),
-            isolate: true,
-        });
-        let err = Crew::new(&MissionConfig::default(), &nodes).unwrap_err();
-        assert!(err.contains("non sa restare nella copia"), "{err}");
-        let mut nodes = nodes;
-        nodes[0].backend = Backend::Claude { model: None };
-        let crew =
-            Crew::new(&MissionConfig { reviewer: NodeName::Melchior, ..MissionConfig::default() }, &nodes).unwrap();
-        assert!(crew.same_family());
-        assert_eq!(crew.writer.timeout, Duration::from_secs(900), "il tempo delle missioni, non quello del consiglio");
+    fn a_crew_that_cannot_write_leaves_no_copy() {
+        let (project, state) = (repo(), TempDir::new());
+        let prepared = prepare(&project.0, &state.0).unwrap();
+        let copy = prepared.worktree.path().to_path_buf();
+        let mut t = demo_team();
+        t.cfg.mission.writer = Seat::Casper;
+        t.nodes[2].backend = Backend::Agy { model: None };
+        let err = run("x", prepared.worktree, &t, &AtomicBool::new(false), &|_| {}).unwrap_err();
+        assert!(err.contains("cannot be kept inside the working copy"), "{err}");
+        assert!(!copy.exists());
+    }
+
+    #[test]
+    fn projects_are_described_by_their_files() {
+        let paths = ["src/a.rs", "src/b.rs", "README.md", "Makefile", ".gitignore"].map(String::from);
+        assert_eq!(project_files(&paths), "5 files: 2 (none), 2 .rs, 1 .md");
     }
 
     #[test]
@@ -573,7 +626,7 @@ mod tests {
         let s = "**Riepilogo (secondo giro)**\n\n**Cosa ho fatto:** ho aggiunto i test per `iniziali`.\n- altro";
         assert_eq!(headline(s), "Cosa ho fatto: ho aggiunto i test per iniziali.");
         assert_eq!(headline("Fatto."), "Fatto.");
-        assert_eq!(headline(""), "(nessun riepilogo)");
+        assert_eq!(headline(""), "(no summary)");
     }
 
     #[test]

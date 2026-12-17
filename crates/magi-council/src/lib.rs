@@ -4,6 +4,7 @@
 //! - [`mock`]: le risposte deterministiche quando un nodo non ha una CLI
 
 mod calls;
+pub mod casting;
 pub mod engine;
 mod mock;
 pub mod seele;
@@ -29,14 +30,6 @@ impl NodeId {
     pub fn index(self) -> usize {
         self as usize
     }
-    /// Il nodo che la configurazione chiama per nome.
-    pub fn named(name: magi_config::NodeName) -> NodeId {
-        match name {
-            magi_config::NodeName::Melchior => NodeId::Melchior,
-            magi_config::NodeName::Balthasar => NodeId::Balthasar,
-            magi_config::NodeName::Casper => NodeId::Casper,
-        }
-    }
     pub fn name(self) -> &'static str {
         match self {
             NodeId::Melchior => "MELCHIOR-1",
@@ -53,25 +46,25 @@ impl NodeId {
     }
     pub fn role(self) -> &'static str {
         match self {
-            NodeId::Melchior => "stratega",
-            NodeId::Balthasar => "custode",
-            NodeId::Casper => "esecutore",
+            NodeId::Melchior => "scientist",
+            NodeId::Balthasar => "guardian",
+            NodeId::Casper => "operator",
         }
     }
     /// Chi è il nodo, in una frase: l'inizio di ogni suo prompt di sistema.
     pub fn persona(self) -> &'static str {
         match self {
             NodeId::Melchior => {
-                "Sei MELCHIOR-1, lo scienziato del sistema MAGI: ragioni in modo rigoroso, pianifichi, \
-                 valuti costi e benefici e guardi all'obiettivo dell'utente."
+                "You are MELCHIOR-1, the scientist of the MAGI system: you reason rigorously, plan, weigh costs and \
+         benefits and keep the user's goal in sight."
             }
             NodeId::Balthasar => {
-                "Sei BALTHASAR-2, la madre e custode del sistema MAGI: proteggi l'utente, i suoi dati, \
-                 il lavoro dei suoi collaboratori e la sua privacy. Sei prudente ma non paranoica."
+                "You are BALTHASAR-2, the mother and guardian of the MAGI system: you protect the user, their data, \
+         their collaborators' work and their privacy. You are careful but not paranoid."
             }
             NodeId::Casper => {
-                "Sei CASPER-3, l'intuito pratico del sistema MAGI: conosci bene la shell e cerchi \
-                 sempre il modo più semplice e sicuro per ottenere lo stesso risultato."
+                "You are CASPER-3, the practical intuition of the MAGI system: you know the shell well and always \
+         look for the simplest, safest way to get the same result."
             }
         }
     }
@@ -110,9 +103,9 @@ impl Verdict {
     }
     pub fn label(self) -> &'static str {
         match self {
-            Verdict::Approve => "APPROVA",
-            Verdict::Deny => "NEGA",
-            Verdict::Conditional => "CONDIZIONATO",
+            Verdict::Approve => "APPROVES",
+            Verdict::Deny => "DENIES",
+            Verdict::Conditional => "CONDITIONAL",
         }
     }
 }
@@ -130,7 +123,7 @@ impl Vote {
     pub fn unreachable(error: &str) -> Vote {
         Vote {
             verdict: Verdict::Conditional,
-            reason: format!("nodo non raggiungibile: {}", magi_text::one_line(error, 200)),
+            reason: format!("node unreachable: {}", magi_text::one_line(error, 200)),
             safer: None,
             confidence: 0.0,
         }

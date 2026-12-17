@@ -71,9 +71,9 @@ impl Worktree {
     /// Una copia del repository che contiene `cwd`, all'ultimo commit, in `parent/<name>`.
     /// `parent` viene creata con permessi 0700 se non c'è.
     pub fn create(cwd: &Path, parent: &Path, name: &str) -> Result<Worktree, String> {
-        let repo = super::toplevel(cwd).ok_or("non è un repository git: la missione lavora su una copia git")?;
+        let repo = super::toplevel(cwd).ok_or("not a git repository: a mission works on a git copy")?;
         let base = run(&repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-            .map_err(|_| "il repository non ha ancora un commit da cui partire".to_string())?
+            .map_err(|_| "the repository has no commit to start from yet".to_string())?
             .trim()
             .to_string();
         std::fs::DirBuilder::new()
@@ -83,7 +83,7 @@ impl Worktree {
             .map_err(|e| format!("{}: {e}", parent.display()))?;
         let path = parent.join(name);
         if path.exists() {
-            return Err(format!("{} esiste già", path.display()));
+            return Err(format!("{} already exists", path.display()));
         }
         let mut add = command(&repo);
         add.args(["worktree", "add", "--detach", "--quiet"]).arg(&path).arg(&base);
@@ -98,7 +98,7 @@ impl Worktree {
             }
             _ => {
                 let _ = remove_registered(&repo, &path);
-                Err("la copia di lavoro non è stata riconosciuta da git".into())
+                Err("git did not recognise the working copy".into())
             }
         }
     }
@@ -131,6 +131,13 @@ impl Worktree {
         finish(c)
     }
 
+    /// The files git tracks in the copy.
+    pub fn tracked(&self) -> Vec<String> {
+        self.git_run(&["ls-files", "-z"])
+            .map(|out| out.split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
+            .unwrap_or_default()
+    }
+
     /// I file cambiati finora, per mostrare l'avanzamento. Non tocca l'indice.
     pub fn changed(&self) -> Vec<String> {
         self.git_run(&["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"])
@@ -160,12 +167,12 @@ impl Worktree {
         if buf.len() as u64 > MAX_PATCH {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("diff oltre {} MiB: troppo grande da rivedere", MAX_PATCH >> 20));
+            return Err(format!("diff over {} MiB: too large to review", MAX_PATCH >> 20));
         }
         let ok = child.wait().is_ok_and(|s| s.success());
         match read {
             Some(Ok(_)) if ok => Ok(buf),
-            _ => Err("git diff non riuscito".into()),
+            _ => Err("git diff failed".into()),
         }
     }
 
@@ -220,7 +227,7 @@ fn remove_registered(repo: &Path, path: &Path) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(path);
     }
     let _ = run(repo, &["worktree", "prune"]);
-    if path.exists() { Err(format!("{} non rimossa", path.display())) } else { Ok(()) }
+    if path.exists() { Err(format!("{} could not be removed", path.display())) } else { Ok(()) }
 }
 
 /// `XY percorso\0` per ogni voce di `git status --porcelain=v1 -z`.
@@ -261,7 +268,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn worktree_of(repo: &TempDir, parent: &TempDir) -> Worktree {
-        Worktree::create(&repo.0, &parent.0.join("missioni"), "prova").unwrap()
+        Worktree::create(&repo.0, &parent.0.join("missions"), "prova").unwrap()
     }
 
     #[test]
@@ -352,7 +359,7 @@ mod tests {
         let snap = wt.snapshot().unwrap();
         let get = |p: &str| snap.files.iter().find(|f| f.path == p).cloned().unwrap();
         assert!(get("collegamento").symlink);
-        assert_eq!(get("dati.bin").added, None, "binario");
+        assert_eq!(get("dati.bin").added, None, "binary");
         wt.apply(&snap).unwrap();
         assert_eq!(std::fs::read(repo.0.join("latino.txt")).unwrap(), latin1);
         assert_eq!(std::fs::read(repo.0.join("dati.bin")).unwrap(), binary);

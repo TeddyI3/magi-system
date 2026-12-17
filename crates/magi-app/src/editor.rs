@@ -72,6 +72,43 @@ impl LineEditor {
         self.cursor = 0;
     }
 
+    /// Deletes the word before the cursor.
+    pub fn kill_word(&mut self) {
+        let before: Vec<char> = self.text.chars().take(self.cursor).collect();
+        let mut n = before.len();
+        while n > 0 && before[n - 1].is_whitespace() {
+            n -= 1;
+        }
+        while n > 0 && !before[n - 1].is_whitespace() {
+            n -= 1;
+        }
+        let (from, to) = (self.byte_at(n), self.byte_at(self.cursor));
+        self.text.replace_range(from..to, "");
+        self.cursor = n;
+    }
+
+    /// Deletes from the cursor to the end of the line.
+    pub fn kill_to_end(&mut self) {
+        let at = self.byte_at(self.cursor);
+        self.text.truncate(at);
+    }
+
+    /// The rest of the latest line in the history that starts like this one.
+    pub fn ghost(&self) -> Option<&str> {
+        if self.text.is_empty() || self.cursor != self.len() {
+            return None;
+        }
+        self.history.iter().rev().find_map(|h| h.strip_prefix(self.text.as_str()).filter(|rest| !rest.is_empty()))
+    }
+
+    /// Moves right; at the end of the line it takes the suggestion from the history.
+    pub fn right_or_accept(&mut self) {
+        match self.ghost().map(str::to_string) {
+            Some(rest) => self.set(format!("{}{rest}", self.text)),
+            None => self.right(),
+        }
+    }
+
     /// Sostituisce il testo e mette il cursore in fondo.
     pub fn set(&mut self, text: impl Into<String>) {
         self.text = text.into();
@@ -132,6 +169,25 @@ mod tests {
         let mut e = LineEditor::default();
         s.chars().for_each(|c| e.insert(c));
         e
+    }
+
+    #[test]
+    fn history_completes_the_line() {
+        let mut e = LineEditor::default();
+        for l in ["cargo build", "cargo test --workspace"] {
+            e.set(l);
+            e.submit();
+        }
+        e.set("cargo");
+        assert_eq!(e.ghost(), Some(" test --workspace"), "the latest one wins");
+        e.right_or_accept();
+        assert_eq!(e.text(), "cargo test --workspace");
+        assert!(e.ghost().is_none());
+        e.kill_word();
+        assert_eq!(e.text(), "cargo test ");
+        e.home();
+        e.kill_to_end();
+        assert!(e.is_empty());
     }
 
     #[test]

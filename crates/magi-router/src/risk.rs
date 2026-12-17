@@ -20,14 +20,14 @@ pub enum RiskClass {
 impl RiskClass {
     pub fn label(self) -> &'static str {
         match self {
-            RiskClass::Destructive => "DISTRUTTIVO",
-            RiskClass::Irreversible => "IRREVERSIBILE",
+            RiskClass::Destructive => "DESTRUCTIVE",
+            RiskClass::Irreversible => "IRREVERSIBLE",
         }
     }
     pub fn quorum(self) -> &'static str {
         match self {
-            RiskClass::Destructive => "maggioranza 2/3",
-            RiskClass::Irreversible => "unanimità",
+            RiskClass::Destructive => "majority 2/3",
+            RiskClass::Irreversible => "unanimity",
         }
     }
 }
@@ -94,7 +94,7 @@ const WRAPPERS: [(&str, &[&str], usize); 17] = [
 
 fn scan(src: &str, depth: usize, f: &mut Findings) {
     if depth > MAX_DEPTH {
-        f.flag(Destructive, "comando troppo annidato per essere analizzato");
+        f.flag(Destructive, "command nested too deeply to analyse");
         return;
     }
     if src.contains(":(){") || src.contains(":() {") {
@@ -157,7 +157,7 @@ fn unwrap<'a>(mut w: &'a [String], f: &mut Findings, depth: usize) -> &'a [Strin
             return w;
         };
         if matches!(*name, "sudo" | "doas" | "pkexec" | "run0") {
-            f.flag(Irreversible, "privilegi elevati");
+            f.flag(Irreversible, "elevated privileges");
         }
         w = &w[1..];
         // Opzioni del prefisso (e loro argomenti), poi gli argomenti posizionali.
@@ -200,11 +200,11 @@ fn simple(words: &[String], ctx: &Ctx, f: &mut Findings) {
     match prog {
         p if SHELLS.contains(&p) || INTERPRETERS.contains(&p) || p == "source" || p == "." => {
             if ctx.from_net {
-                f.flag(Destructive, "esegue uno script scaricato dalla rete");
+                f.flag(Destructive, "runs a script downloaded from the network");
             }
             let runs_file = args.iter().any(|a| !a.starts_with('-'));
             if ctx.downloaded && runs_file {
-                f.flag(Destructive, "esegue uno script appena scaricato dalla rete");
+                f.flag(Destructive, "runs a script just downloaded from the network");
             }
             // sh -c 'script' (anche -lc, -ec, …): lo script va analizzato.
             if SHELLS.contains(&p)
@@ -217,7 +217,7 @@ fn simple(words: &[String], ctx: &Ctx, f: &mut Findings) {
         }
         "eval" => scan(&args.join(" "), ctx.depth + 1, f),
         "su" => {
-            f.flag(Irreversible, "privilegi elevati");
+            f.flag(Irreversible, "elevated privileges");
             if let Some(pos) = args.iter().position(|a| a == "-c" || a == "--command")
                 && let Some(script) = args.get(pos + 1)
             {
@@ -230,18 +230,18 @@ fn simple(words: &[String], ctx: &Ctx, f: &mut Findings) {
         }
         _ if first.starts_with("./") => {
             if ctx.downloaded {
-                f.flag(Destructive, "esegue un programma appena scaricato dalla rete");
+                f.flag(Destructive, "runs a program just downloaded from the network");
             }
         }
         "rm" => {
             if short_flags.contains('r') || short_flags.contains('R') || has("--recursive") {
-                f.flag(Destructive, "cancellazione ricorsiva");
+                f.flag(Destructive, "recursive deletion");
                 if targets(args).next().is_none() {
-                    f.flag(Irreversible, "bersagli non verificabili (forniti da xargs o da un altro comando)");
+                    f.flag(Irreversible, "targets cannot be checked (supplied by xargs or another command)");
                 }
                 for t in targets(args) {
                     if t.starts_with('$') && !home_like(t) {
-                        f.flag(Irreversible, format!("bersaglio non verificabile: {t}"));
+                        f.flag(Irreversible, format!("target cannot be checked: {t}"));
                     }
                 }
             }
@@ -250,45 +250,45 @@ fn simple(words: &[String], ctx: &Ctx, f: &mut Findings) {
             }
             for t in targets(args) {
                 if outside_project(t) {
-                    f.flag(Irreversible, format!("cancella fuori dal progetto: {t}"));
+                    f.flag(Irreversible, format!("deletes outside the project: {t}"));
                 }
             }
         }
         "find" => find(args, ctx, f),
         "dd" | "shred" | "wipefs" | "fdisk" | "sfdisk" | "parted" | "sgdisk" | "cfdisk" | "blkdiscard" | "mkswap" => {
-            f.flag(Irreversible, format!("{prog}: scrittura a basso livello"));
+            f.flag(Irreversible, format!("{prog}: low-level write"));
         }
-        p if p.starts_with("mkfs") => f.flag(Irreversible, "formattazione di un filesystem"),
+        p if p.starts_with("mkfs") => f.flag(Irreversible, "formats a filesystem"),
         "chmod" | "chown" | "chgrp" if short_flags.contains('R') || has("--recursive") => {
-            f.flag(Destructive, format!("{prog} ricorsivo"));
+            f.flag(Destructive, format!("recursive {prog}"));
             for t in targets(args).filter(|t| outside_project(t)) {
-                f.flag(Irreversible, format!("{prog} ricorsivo fuori dal progetto: {t}"));
+                f.flag(Irreversible, format!("recursive {prog} outside the project: {t}"));
             }
         }
         "git" => git(args, f),
-        "mv" if args.last().is_some_and(|a| a == "/dev/null") => f.flag(Destructive, "sposta in /dev/null"),
+        "mv" if args.last().is_some_and(|a| a == "/dev/null") => f.flag(Destructive, "moves into /dev/null"),
         "truncate" if args.windows(2).any(|p| p[0] == "-s" && p[1] == "0") || has("--size=0") => {
-            f.flag(Destructive, "svuota un file");
+            f.flag(Destructive, "empties a file");
         }
         "tee" => {
             for t in targets(args) {
                 sensitive_write(t, f);
             }
         }
-        "shutdown" | "reboot" | "poweroff" | "halt" => f.flag(Destructive, "spegne o riavvia la macchina"),
+        "shutdown" | "reboot" | "poweroff" | "halt" => f.flag(Destructive, "shuts down or restarts the machine"),
         "systemctl" if args.iter().any(|a| matches!(a.as_str(), "poweroff" | "reboot" | "halt" | "kexec")) => {
-            f.flag(Destructive, "spegne o riavvia la macchina");
+            f.flag(Destructive, "shuts down or restarts the machine");
         }
-        "crontab" if has("-r") => f.flag(Destructive, "crontab -r: cancella le attività pianificate"),
+        "crontab" if has("-r") => f.flag(Destructive, "crontab -r: deletes the scheduled jobs"),
         "docker" | "podman" => {
             let line = args.join(" ");
             if ["system prune", "volume prune", "volume rm", "image prune"].iter().any(|s| line.contains(s)) {
-                f.flag(Destructive, format!("{prog}: cancella dati di container e volumi"));
+                f.flag(Destructive, format!("{prog}: deletes container and volume data"));
             }
         }
         "kubectl" if args.first().is_some_and(|a| a == "delete") => f.flag(Destructive, "kubectl delete"),
         "terraform" | "tofu" if args.iter().any(|a| a == "destroy" || a == "-destroy") => {
-            f.flag(Irreversible, format!("{prog} destroy: distrugge l'infrastruttura"));
+            f.flag(Irreversible, format!("{prog} destroy: tears down infrastructure"));
         }
         _ => {}
     }
@@ -304,7 +304,7 @@ fn find(args: &[String], ctx: &Ctx, f: &mut Findings) {
         args.iter().map(String::as_str).take_while(|a| !a.starts_with('-') && *a != "(" && *a != "!").collect();
     let deletes = args.iter().any(|a| a == "-delete");
     if deletes {
-        f.flag(Destructive, "find -delete: cancellazione");
+        f.flag(Destructive, "find -delete: deletion");
     }
     // -exec rm {} ; e simili: il comando eseguito va analizzato.
     let mut runs_rm = false;
@@ -320,7 +320,7 @@ fn find(args: &[String], ctx: &Ctx, f: &mut Findings) {
     }
     if deletes || runs_rm {
         for p in paths.into_iter().filter(|p| outside_project(p)) {
-            f.flag(Irreversible, format!("cancella fuori dal progetto: {p}"));
+            f.flag(Irreversible, format!("deletes outside the project: {p}"));
         }
     }
 }
@@ -347,32 +347,32 @@ fn git(args: &[String], f: &mut Findings) {
         "push" => {
             let lease = args.iter().any(|a| a.starts_with("--force-with-lease"));
             if (has("--force") || short.contains('f')) && !lease {
-                f.flag(Irreversible, "force-push: può sovrascrivere commit remoti");
+                f.flag(Irreversible, "force-push: can overwrite remote commits");
             }
             if positional.iter().skip(1).any(|r| r.starts_with('+')) {
-                f.flag(Irreversible, "push forzato con refspec +");
+                f.flag(Irreversible, "forced push with a + refspec");
             }
             if has("--delete") || short.contains('d') || positional.iter().skip(1).any(|r| r.starts_with(':')) {
-                f.flag(Irreversible, "cancella un ramo remoto");
+                f.flag(Irreversible, "deletes a remote branch");
             }
             if has("--mirror") || has("--prune") {
-                f.flag(Irreversible, "push --mirror/--prune: può cancellare rami remoti");
+                f.flag(Irreversible, "push --mirror/--prune: can delete remote branches");
             }
         }
-        "reset" if has("--hard") => f.flag(Destructive, "git reset --hard: modifiche locali perse"),
+        "reset" if has("--hard") => f.flag(Destructive, "git reset --hard: local changes lost"),
         "clean" if short.contains('f') || has("--force") => {
-            f.flag(Destructive, "git clean: file non tracciati cancellati");
+            f.flag(Destructive, "git clean: untracked files deleted");
         }
         "checkout" | "restore" if has(".") => {
-            f.flag(Destructive, "scarta le modifiche non salvate");
+            f.flag(Destructive, "discards unsaved changes");
         }
         "branch" if short.contains('D') || (short.contains('d') && has("--force")) => {
-            f.flag(Destructive, "cancella un ramo locale anche se non unito");
+            f.flag(Destructive, "deletes a local branch even if unmerged");
         }
         "stash" if positional.first().is_some_and(|p| *p == "clear" || *p == "drop") => {
-            f.flag(Destructive, "git stash clear/drop: modifiche salvate perse");
+            f.flag(Destructive, "git stash clear/drop: stashed changes lost");
         }
-        "filter-branch" | "filter-repo" => f.flag(Irreversible, "riscrive la storia del repository"),
+        "filter-branch" | "filter-repo" => f.flag(Irreversible, "rewrites the repository's history"),
         "reflog" if positional.first() == Some(&"expire") => f.flag(Destructive, "git reflog expire"),
         _ => {}
     }
@@ -401,11 +401,11 @@ fn sensitive_write(target: &str, f: &mut Findings) {
         "/dev/loop",
     ];
     if DISKS.iter().any(|d| target.starts_with(d)) {
-        f.flag(Irreversible, format!("scrittura diretta su un disco: {target}"));
+        f.flag(Irreversible, format!("writes directly to a disk: {target}"));
     } else if target.starts_with("/etc/") || target.starts_with("/boot/") {
-        f.flag(Irreversible, format!("modifica un file di sistema: {target}"));
+        f.flag(Irreversible, format!("modifies a system file: {target}"));
     } else if target.contains("/.ssh/") || target.starts_with("~/.ssh") {
-        f.flag(Irreversible, format!("modifica i file ssh: {target}"));
+        f.flag(Irreversible, format!("modifies ssh files: {target}"));
     }
 }
 
@@ -515,6 +515,6 @@ mod tests {
         let r = assess("git push --force origin main").unwrap();
         assert!(r.reasons[0].starts_with("force-push"));
         let r = assess("rm -rf ~/x").unwrap();
-        assert!(r.reasons.iter().any(|r| r.contains("fuori dal progetto")));
+        assert!(r.reasons.iter().any(|r| r.contains("outside the project")));
     }
 }

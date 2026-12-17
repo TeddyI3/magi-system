@@ -17,6 +17,7 @@
 //! testabili senza la CLI) e una voce in [`Backend`] e in [`spec::Spec`].
 
 mod agy;
+pub mod cage;
 mod claude;
 mod codex;
 mod custom;
@@ -49,8 +50,6 @@ pub struct Reply {
     pub text: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
-    /// Costo stimato riportato dalla CLI (a listino; con un abbonamento è indicativo).
-    pub cost_usd: f64,
     /// Azioni che la CLI ha negato al modello (fuori dalla cartella, file di git…).
     pub denied: u32,
 }
@@ -62,6 +61,16 @@ pub enum Workdir<'a> {
     Isolated,
     /// La cartella del progetto (`[security] isolate_cli = false`).
     Project(&'a Path),
+}
+
+/// L'inizio dell'errore quando il fornitore ferma la richiesta per il suo contenuto.
+const REFUSED: &str = "request stopped by the model's safety filters";
+
+/// L'errore viene dai filtri di sicurezza del fornitore (spesso un falso
+/// positivo)? Non è un guasto: ripetere la stessa richiesta non serve. magi non
+/// la gira da sé a un altro modello: lo dice all'utente, che decide.
+pub fn refused(error: &str) -> bool {
+    error.contains(REFUSED)
 }
 
 /// Cosa il modello può fare oltre a rispondere.
@@ -127,6 +136,19 @@ impl Backend {
         }
     }
 
+    /// `family:model`, or the family alone: the key of a `[skills]` entry.
+    pub fn key(&self) -> String {
+        match self {
+            Backend::Claude { model: Some(m) }
+            | Backend::Codex { model: Some(m) }
+            | Backend::Agy { model: Some(m) } => {
+                format!("{}:{m}", self.family())
+            }
+            Backend::Ollama { model } => model.clone(),
+            _ => self.family().to_string(),
+        }
+    }
+
     pub fn place(&self) -> Place {
         match self {
             Backend::Claude { .. } | Backend::Codex { .. } | Backend::Agy { .. } => Place::Cloud,
@@ -140,7 +162,7 @@ impl Backend {
     pub fn place_label(&self) -> &'static str {
         match self.place() {
             Place::Cloud => "cloud",
-            Place::Local => "locale",
+            Place::Local => "local",
             Place::Demo => "demo",
         }
     }
@@ -164,14 +186,14 @@ impl Backend {
     /// (nativamente dove la CLI lo supporta, altrimenti per istruzione).
     pub fn complete(&self, call: &Call) -> Result<Reply> {
         if self.is_mock() {
-            bail!("backend mock: nessun modello");
+            bail!("mock backend: no model");
         }
         if call.tools == Tools::Edit {
             if !self.can_edit() {
-                bail!("{}: non sa modificare file restando nella cartella di lavoro", self.label());
+                bail!("{}: cannot edit files while staying inside the working folder", self.label());
             }
             if matches!(call.workdir, Workdir::Isolated) {
-                bail!("modifiche chieste senza una cartella di lavoro");
+                bail!("edits requested without a working folder");
             }
         }
         let dir = PrivateDir::new()?;
@@ -179,18 +201,28 @@ impl Backend {
             Workdir::Isolated => dir.path(),
             Workdir::Project(p) => p,
         };
-        match self {
+        let reply = match self {
             Backend::Claude { model } => claude::complete(model.as_deref(), call, cwd),
             Backend::Codex { model } => codex::complete(model.as_deref(), call, cwd, &dir),
-            Backend::Agy { model } => agy::complete(model.as_deref(), call, cwd),
+            Backend::Agy { model } => agy::complete(model.as_deref(), call, cwd, &dir),
             Backend::Ollama { model } => ollama::complete(model, call, cwd),
             Backend::Cmd { spec, .. } => custom::complete(spec, call, cwd),
             Backend::Mock => unreachable!(),
-        }
+        }?;
+        check_not_empty(self, call.tools, reply)
     }
 }
 
 // ── aiuti comuni agli adattatori ──────────────────────────────────────────
+
+/// Una risposta senza testo è un errore, non un silenzio. Lo scrittore di una
+/// missione fa eccezione: contano i file che ha cambiato, non il riepilogo.
+fn check_not_empty(backend: &Backend, tools: Tools, reply: Reply) -> Result<Reply> {
+    if reply.text.trim().is_empty() && tools != Tools::Edit {
+        bail!("{}: empty reply", backend.label());
+    }
+    Ok(reply)
+}
 
 fn strings<const N: usize>(items: [&str; N]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
@@ -200,7 +232,7 @@ fn strings<const N: usize>(items: [&str; N]) -> Vec<String> {
 fn fail(prog: &str, o: &Output) -> anyhow::Error {
     let msg = if o.stderr.trim().is_empty() { &o.stdout } else { &o.stderr };
     let cleaned = text::clean(msg);
-    let last = cleaned.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("errore");
+    let last = cleaned.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("error");
     anyhow!("{prog}: {}", text::one_line(last, 300))
 }
 
@@ -208,7 +240,7 @@ fn fail(prog: &str, o: &Output) -> anyhow::Error {
 fn merged(call: &Call) -> String {
     let mut s = format!("{}\n\n{}", call.system, call.user);
     if let Some(schema) = call.schema {
-        s.push_str(&format!("\n\nRispondi SOLO con un oggetto JSON conforme a questo schema:\n{schema}"));
+        s.push_str(&format!("\n\nReply ONLY with a JSON object that matches this schema:\n{schema}"));
     }
     s
 }
@@ -271,6 +303,14 @@ mod tests {
     }
 
     #[test]
+    fn silence_is_an_error_except_for_the_writer() {
+        let agy = Backend::Agy { model: None };
+        let err = check_not_empty(&agy, Tools::None, Reply { text: " \n".into(), ..Default::default() }).unwrap_err();
+        assert_eq!(err.to_string(), "agy: empty reply");
+        assert!(check_not_empty(&agy, Tools::Edit, Reply::default()).is_ok());
+    }
+
+    #[test]
     fn only_contained_clis_may_edit() {
         let call = Call {
             system: "S",
@@ -283,10 +323,10 @@ mod tests {
             cancel: None,
         };
         let refused = Backend::Agy { model: None }.complete(&call).unwrap_err().to_string();
-        assert!(refused.contains("non sa modificare"), "{refused}");
+        assert!(refused.contains("cannot edit files"), "{refused}");
         assert!(Backend::Ollama { model: "qwen3:14b".into() }.complete(&call).is_err());
         let isolated = Call { workdir: Workdir::Isolated, ..call };
         let err = Backend::Claude { model: None }.complete(&isolated).unwrap_err().to_string();
-        assert!(err.contains("senza una cartella di lavoro"), "{err}");
+        assert!(err.contains("without a working folder"), "{err}");
     }
 }

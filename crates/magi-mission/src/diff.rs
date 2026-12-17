@@ -113,7 +113,7 @@ pub fn excerpt(patch: &str, max: usize) -> (String, bool) {
             binary = false;
         } else if line == "GIT binary patch" {
             binary = true;
-            out.push_str("(contenuto binario omesso)\n");
+            out.push_str("(binary content omitted)\n");
             continue;
         }
         if binary {
@@ -127,9 +127,77 @@ pub fn excerpt(patch: &str, max: usize) -> (String, bool) {
         out.push('\n');
     }
     if cut {
-        out.push_str(&format!("… (diff accorciato: {} byte in tutto)\n", patch.len()));
+        out.push_str(&format!("… (diff shortened: {} bytes in all)\n", patch.len()));
     }
     (out, cut)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffKind {
+    File,
+    Hunk,
+    Added,
+    Removed,
+    Context,
+    Note,
+}
+
+/// A line of the diff ready to be shown: cleaned, with its line numbers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: DiffKind,
+    pub old: Option<u32>,
+    pub new: Option<u32>,
+    pub text: String,
+}
+
+/// The patch line by line, without git's own headers.
+pub fn lines(patch: &str, max: usize) -> Vec<DiffLine> {
+    let (patch, _) = excerpt(patch, max);
+    let mut out: Vec<DiffLine> = Vec::new();
+    let (mut old, mut new, mut in_hunk) = (0u32, 0u32, false);
+    for raw in patch.lines() {
+        let line = |kind, old, new, text: &str| DiffLine { kind, old, new, text: magi_text::clean(text) };
+        if let Some(rest) = raw.strip_prefix("diff --git ") {
+            in_hunk = false;
+            if !out.is_empty() {
+                out.push(line(DiffKind::Note, None, None, ""));
+            }
+            out.push(line(DiffKind::File, None, None, &header_path(rest)));
+        } else if raw.starts_with("@@") {
+            in_hunk = true;
+            let start = |sign: char| -> u32 {
+                let at = raw.split(' ').find_map(|w| w.strip_prefix(sign)).unwrap_or("0");
+                at.split(',').next().and_then(|n| n.parse().ok()).unwrap_or(0)
+            };
+            (old, new) = (start('-'), start('+'));
+            let around = raw.splitn(3, "@@").nth(2).unwrap_or("").trim();
+            out.push(line(DiffKind::Hunk, Some(old), Some(new), around));
+        } else if !in_hunk {
+            let note = if raw.starts_with("new file") {
+                "new file"
+            } else if raw.starts_with("deleted file") {
+                "deleted"
+            } else if raw.starts_with('(') || raw.starts_with('…') {
+                raw
+            } else {
+                continue;
+            };
+            out.push(line(DiffKind::Note, None, None, note));
+        } else if let Some(t) = raw.strip_prefix('+') {
+            out.push(line(DiffKind::Added, None, Some(new), t));
+            new += 1;
+        } else if let Some(t) = raw.strip_prefix('-') {
+            out.push(line(DiffKind::Removed, Some(old), None, t));
+            old += 1;
+        } else if raw.starts_with('\\') || raw.starts_with('…') {
+            out.push(line(DiffKind::Note, None, None, raw.trim_start_matches('\\').trim()));
+        } else {
+            out.push(line(DiffKind::Context, Some(old), Some(new), raw.strip_prefix(' ').unwrap_or(raw)));
+            (old, new) = (old + 1, new + 1);
+        }
+    }
+    out
 }
 
 /// Una riga per file: stato, percorso, righe aggiunte e tolte.
@@ -140,11 +208,11 @@ pub fn stat_text(files: &[FileStat]) -> String {
 /// Il percorso è ripulito: lo sceglie lo scrittore e finisce in un terminale.
 pub fn stat_line(f: &FileStat) -> String {
     let lines = match (f.added, f.removed) {
-        _ if f.symlink => "collegamento simbolico".to_string(),
+        _ if f.symlink => "symbolic link".to_string(),
         (Some(a), Some(0)) => format!("+{a}"),
         (Some(0), Some(r)) => format!("−{r}"),
         (Some(a), Some(r)) => format!("+{a} −{r}"),
-        _ => "binario".to_string(),
+        _ => "binary".to_string(),
     };
     format!("{} {}  {lines}", f.status, magi_text::one_line(&f.path, 300))
 }
@@ -184,6 +252,18 @@ mod tests {
     }
 
     #[test]
+    fn lines_carry_their_numbers() {
+        let l = lines(PATCH, 10_000);
+        assert_eq!((l[0].kind, l[0].text.as_str()), (DiffKind::File, "src/app.py"));
+        assert_eq!((l[1].kind, l[1].old, l[1].new), (DiffKind::Hunk, Some(1), Some(1)));
+        assert_eq!((l[2].kind, l[2].old, l[2].new), (DiffKind::Context, Some(1), Some(1)));
+        assert_eq!((l[3].kind, l[3].old, l[3].new), (DiffKind::Added, None, Some(2)));
+        assert!(l.iter().any(|d| d.kind == DiffKind::Note && d.text == "new file"));
+        let gone = l.last().unwrap();
+        assert_eq!((gone.kind, gone.old, gone.text.as_str()), (DiffKind::Removed, Some(1), "via"));
+    }
+
+    #[test]
     fn nothing_escapes_the_alarms() {
         let snap = Snapshot {
             files: vec![FileStat {
@@ -206,10 +286,10 @@ mod tests {
         let patch =
             "diff --git a/x.bin b/x.bin\nGIT binary patch\nliteral 6\nNcmZQzWMFm\n\ndiff --git a/a b/a\n+ciao\n";
         let (text, cut) = excerpt(patch, 10_000);
-        assert!(!cut && text.contains("(contenuto binario omesso)") && !text.contains("NcmZQzWMFm"));
+        assert!(!cut && text.contains("(binary content omitted)") && !text.contains("NcmZQzWMFm"));
         assert!(text.contains("+ciao"));
         let (short, cut) = excerpt(&"+riga\n".repeat(100), 50);
-        assert!(cut && short.len() < 120 && short.contains("accorciato"));
+        assert!(cut && short.len() < 120 && short.contains("shortened"));
     }
 
     #[test]
@@ -217,8 +297,8 @@ mod tests {
         let f = |added, removed, status, symlink| FileStat { path: "p".into(), added, removed, status, symlink };
         assert_eq!(stat_line(&f(Some(3), Some(0), 'A', false)), "A p  +3");
         assert_eq!(stat_line(&f(Some(2), Some(1), 'M', false)), "M p  +2 −1");
-        assert_eq!(stat_line(&f(None, None, 'A', false)), "A p  binario");
-        assert_eq!(stat_line(&f(Some(1), Some(0), 'A', true)), "A p  collegamento simbolico");
+        assert_eq!(stat_line(&f(None, None, 'A', false)), "A p  binary");
+        assert_eq!(stat_line(&f(Some(1), Some(0), 'A', true)), "A p  symbolic link");
         let hostile = FileStat { path: "x\u{1b}]0;titolo\u{7}.txt".into(), ..f(Some(1), Some(0), 'A', false) };
         assert_eq!(stat_line(&hostile), "A x.txt  +1", "niente escape verso il terminale");
     }

@@ -6,44 +6,45 @@
 use anyhow::{Result, anyhow, bail};
 use magi_backends::Probe;
 use magi_config::Config;
-use magi_council::engine::{self, Budget, Responder};
+use magi_council::casting::Dispatcher;
+use magi_council::engine::{self, Responder};
 use magi_council::seele::{self, Review, Seele, Subject};
 use magi_council::{self as council, Case, Node, NodeId, Vote};
-use magi_mission::{Crew, Event, Phase, Report};
+use magi_mission::{Event, Phase, Report, Team};
 use magi_router as router;
 use magi_text as text;
 use std::io::BufRead;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
-pub fn nodes(nodes: &[Node; 3], seele: &Seele, probe: &Probe) {
+pub fn nodes(nodes: &[Node; 3], seele: &Seele, dispatcher: &Dispatcher, probe: &Probe) {
     for n in nodes {
         println!("{:<12} {:<10} {:<24} {}", n.id.name(), n.id.role(), n.backend.label(), n.backend.place_label());
     }
-    println!("{:<12} {:<10} {:<24} {}", "SEELE", "vigila", seele.label(), seele.place_label());
-    let found = if probe.programs.is_empty() { "nessuna".to_string() } else { probe.programs.join(", ") };
-    println!("CLI trovate: {found}");
+    println!("{:<12} {:<10} {:<24} {}", "SEELE", "watcher", seele.label(), seele.place_label());
+    println!("{:<12} {:<10} {:<24} {}", "DISPATCHER", "casting", dispatcher.label(), dispatcher.backend.place_label());
+    let found = if probe.programs.is_empty() { "none".to_string() } else { probe.programs.join(", ") };
+    println!("CLIs found: {found}");
     if let Some(models) = &probe.ollama_models {
-        println!("modelli ollama: {}", models.join(", "));
+        println!("ollama models: {}", models.join(", "));
     }
 }
 
 pub fn ask(question: &str, nodes: &[Node; 3], seele: &Seele, cfg: &Config) -> Result<()> {
     let cwd = std::env::current_dir()?;
     let context = format!("directory: {}", cwd.display());
-    let budget = Budget { spent_usd: 0.0, limit_usd: cfg.budget_usd };
-    let plan = engine::plan_question(question, &context, nodes, seele, cfg.complexity_threshold, budget);
+    let plan = engine::plan_question(question, &context, nodes, seele, cfg.complexity_threshold);
     match plan.responder {
         Responder::Node(id) => {
             let n = &nodes[id.index()];
-            eprintln!("⟐ complessità {:.2} → {} ({})", plan.complexity, id.name(), n.backend.label());
+            eprintln!("◆ complexity {:.2} → {} ({})", plan.complexity, id.name(), n.backend.label());
         }
         Responder::Seele => {
-            eprintln!("⟐ {} → SEELE ({}, locale)", plan.local_reason.as_deref().unwrap_or(""), seele.label());
+            eprintln!("◆ {} → SEELE ({}, local)", plan.local_reason.as_deref().unwrap_or(""), seele.label());
         }
     }
     if plan.redacted > 0 {
-        eprintln!("⟐ oscurati {} segreti prima del cloud", plan.redacted);
+        eprintln!("◆ {} secrets redacted before the cloud", plan.redacted);
     }
     let reply = engine::answer(&plan, nodes, seele, &cwd)?;
     let body = text::clean(&reply.text);
@@ -53,7 +54,7 @@ pub fn ask(question: &str, nodes: &[Node; 3], seele: &Seele, cfg: &Config) -> Re
         let suggestion = engine::suggestion(&body);
         let alarms = seele::answer_alarms(seele, &plan.context, &body, suggestion.as_deref());
         if !alarms.is_empty() {
-            eprintln!("SEELE si sveglia: {}", seele::describe(&alarms));
+            eprintln!("SEELE wakes: {}", seele::describe(&alarms));
             let git = magi_git::status(&cwd);
             let cwd_s = cwd.display().to_string();
             let r = Review {
@@ -72,7 +73,7 @@ pub fn ask(question: &str, nodes: &[Node; 3], seele: &Seele, cfg: &Config) -> Re
 /// Fa votare il consiglio (e, se serve, SEELE) su un comando. Non lo esegue mai.
 pub fn vote(cmd: &str, nodes: &[Node; 3], seele: &Seele) -> Result<()> {
     let Some(risk) = router::assess(cmd) else {
-        println!("nessun rischio rilevato: il comando verrebbe eseguito direttamente");
+        println!("no risk detected: the command would run directly");
         return Ok(());
     };
     println!("{} · quorum {} · {}", risk.class.label(), risk.class.quorum(), risk.reasons.join("; "));
@@ -92,12 +93,12 @@ pub fn vote(cmd: &str, nodes: &[Node; 3], seele: &Seele) -> Result<()> {
         .collect();
     let mut named: Vec<(NodeId, Vote)> = Vec::new();
     for h in handles {
-        let (id, label, result) = h.join().expect("thread di voto");
+        let (id, label, result) = h.join().expect("voting thread");
         let vote = match result {
             Ok((v, _)) => {
                 println!("{:<12} {} {:<13} {} ({label})", id.name(), v.verdict.kanji(), v.verdict.label(), v.reason);
                 if let Some(s) = &v.safer {
-                    println!("{:<12} propone: {s}", "");
+                    println!("{:<12} proposes: {s}", "");
                 }
                 v
             }
@@ -111,12 +112,12 @@ pub fn vote(cmd: &str, nodes: &[Node; 3], seele: &Seele) -> Result<()> {
     }
     let votes: Vec<Vote> = named.iter().map(|(_, v)| v.clone()).collect();
     let c = engine::conclude(&votes, &risk, seele);
-    println!("esito del consiglio: {:?}", c.outcome);
+    println!("council outcome: {:?}", c.outcome);
     if let Some(s) = &c.safer {
-        println!("versione più sicura: {s}");
+        println!("safer version: {s}");
     }
     let ruling = if c.needs_review() {
-        println!("SEELE        si sveglia: {}", seele::describe(&c.alarms));
+        println!("SEELE        wakes: {}", seele::describe(&c.alarms));
         let r = Review {
             subject: Subject::Council { cmd, risk: &risk, votes: &named, outcome: c.outcome },
             alarms: &c.alarms,
@@ -135,130 +136,135 @@ pub fn vote(cmd: &str, nodes: &[Node; 3], seele: &Seele) -> Result<()> {
         );
         Some(ruling)
     } else {
-        println!("SEELE        dorme (nessun allarme da esaminare)");
+        println!("SEELE        asleep (no alarm to review)");
         None
     };
     let runs = engine::runs_automatically(c.outcome, ruling.as_ref());
-    println!("esito finale: {}", if runs { "eseguirebbe" } else { "chiede a te" });
+    println!("final outcome: {}", if runs { "would run" } else { "asks you" });
     Ok(())
 }
 
-/// Una missione senza TUI. L'avanzamento va su stderr, il risultato su stdout;
-/// alla fine una riga da stdin decide: `a` applica (se il revisore approva e
-/// SEELE non obietta), `!` applica comunque, `r` scarta, altrimenti la copia resta.
-pub fn mission(brief: &str, cfg: &Config, nodes: &[Node; 3], seele: &Seele, cancel: &AtomicBool) -> Result<()> {
+/// A mission without the TUI. Progress goes to stderr, the result to stdout; at
+/// the end a line from stdin decides: `a` applies (if the reviewer approves and
+/// SEELE does not object), `!` applies anyway, `x` discards, otherwise the copy stays.
+pub fn mission(
+    brief: &str,
+    cfg: Config,
+    nodes: [Node; 3],
+    seele: Seele,
+    dispatcher: Dispatcher,
+    cancel: &AtomicBool,
+) -> Result<()> {
     if brief.trim().is_empty() {
-        bail!("uso: magi --missione \"richiesta\"");
+        bail!("usage: magi --mission \"request\"");
     }
-    let crew = Crew::new(&cfg.mission, nodes).map_err(|e| anyhow!(e))?;
-    let parent = cfg.mission.dir().ok_or_else(|| anyhow!("non so dove creare la copia: HOME non impostata"))?;
+    let parent = cfg.mission.dir().ok_or_else(|| anyhow!("nowhere to create the copy: HOME is not set"))?;
     let prepared = magi_mission::prepare(&std::env::current_dir()?, &parent).map_err(|e| anyhow!(e))?;
-    let who = |n: &Node| format!("{} ({})", n.id.name(), n.backend.label());
-    eprintln!(
-        "⟐ missione · scrive {} · rivede {} · fino a {} giri",
-        who(&crew.writer),
-        who(&crew.reviewer),
-        crew.rounds
-    );
-    if crew.same_family() {
-        eprintln!("attenzione: stessa famiglia per scrittore e revisore, la revisione incrociata vale meno");
-    }
     if prepared.dirty {
-        eprintln!("attenzione: il progetto ha modifiche non registrate; la copia parte dall'ultimo commit");
+        eprintln!("warning: the project has uncommitted changes; the copy starts from the last commit");
     }
-    eprintln!("copia di lavoro: {}", prepared.worktree.path().display());
-
+    eprintln!("working copy: {}", prepared.worktree.path().display());
+    let team = Team { nodes, dispatcher, seele, cfg };
     let started = Instant::now();
     let files_seen = AtomicUsize::new(0);
-    let emit = |e: Event| progress(&crew, e, started, &files_seen);
-    let report = magi_mission::run(brief, prepared.worktree, &crew, seele, cancel, &emit).map_err(|e| anyhow!(e))?;
-    print_report(&crew, &report);
-    // Da qui Ctrl+C esce subito, senza toccare niente: la copia resta dov'è.
+    let emit = |e: Event| progress(e, started, &files_seen);
+    let report = magi_mission::run(brief, prepared.worktree, &team, cancel, &emit).map_err(|e| anyhow!(e))?;
+    print_report(&report);
+    // From here Ctrl+C leaves at once, touching nothing: the copy stays where it is.
     cancel.store(true, Ordering::Relaxed);
     decide(report)
 }
 
-fn progress(crew: &Crew, e: Event, started: Instant, files_seen: &AtomicUsize) {
+fn issues(n: usize) -> String {
+    match n {
+        0 => "no issues".to_string(),
+        1 => "1 issue".to_string(),
+        n => format!("{n} issues"),
+    }
+}
+
+fn progress(e: Event, started: Instant, files_seen: &AtomicUsize) {
     let t = started.elapsed().as_secs();
     let at = format!("[{:02}:{:02}]", t / 60, t % 60);
     match e {
-        Event::Phase(Phase::Writing, 1) => eprintln!("{at} giro 1 · {} scrive…", crew.writer.id.name()),
-        Event::Phase(Phase::Writing, r) => eprintln!("{at} giro {r} · {} corregge…", crew.writer.id.name()),
-        Event::Phase(Phase::Reviewing, r) => eprintln!("{at} giro {r} · {} rivede…", crew.reviewer.id.name()),
-        Event::Phase(Phase::Supervising, _) => eprintln!("{at} SEELE esamina il diff…"),
+        Event::Phase(Phase::Casting, _) => eprintln!("{at} assigning the roles…"),
+        Event::Phase(Phase::Planning, _) => eprintln!("{at} planning…"),
+        Event::Phase(Phase::Writing, 1) => eprintln!("{at} writing…"),
+        Event::Phase(Phase::Writing, r) => eprintln!("{at} round {r}: fixing…"),
+        Event::Phase(Phase::Reviewing, _) => eprintln!("{at} reviewing…"),
+        Event::Phase(Phase::Supervising, _) => eprintln!("{at} SEELE is looking at the diff…"),
+        Event::Cast(c) => {
+            let who = |n: &Node| format!("{} ({})", n.id.name(), n.backend.label());
+            let plans = c.crew.planner.as_ref().map(who).unwrap_or_else(|| "nobody, it is a small change".into());
+            eprintln!("{at} roles by {}: {}", c.by, c.reason);
+            eprintln!("{at}   plans {plans} · writes {} · reviews {}", who(&c.crew.writer), who(&c.crew.reviewer));
+            if c.crew.same_family() {
+                eprintln!("warning: writer and reviewer are of the same family, the cross-check is worth less");
+            }
+        }
+        Event::Planned { plan, .. } => {
+            for l in plan.as_text().lines() {
+                eprintln!("{at}   {l}");
+            }
+        }
+        Event::PlanFailed { error } => eprintln!("{at} no plan: {}", text::one_line(&error, 300)),
         Event::Files(files) => {
             if files.len() != files_seen.swap(files.len(), Ordering::Relaxed)
                 && let Some(last) = files.last()
             {
-                eprintln!("{at}   {} file cambiati (… {})", files.len(), text::one_line(last, 120));
+                eprintln!("{at}   files changed: {} (… {})", files.len(), text::one_line(last, 120));
             }
         }
-        Event::Wrote { summary, reply, .. } => {
-            let denied = if reply.denied > 0 {
-                format!(" · {} azioni negate dalla sandbox", reply.denied)
-            } else {
-                String::new()
-            };
-            eprintln!("{at} {} ha finito: {}{denied}", crew.writer.id.name(), magi_mission::headline(&summary));
+        Event::Wrote { summary, denied, .. } => {
+            let denied = if denied > 0 { format!(" · {denied} actions denied by the sandbox") } else { String::new() };
+            eprintln!("{at} {}{denied}", magi_mission::headline(&summary));
         }
         Event::Reviewed { review, .. } => {
-            let issues = match review.issues.len() {
-                0 => "nessun problema".to_string(),
-                1 => "1 problema".to_string(),
-                n => format!("{n} problemi"),
-            };
-            eprintln!(
-                "{at} {} {} {} · {issues}",
-                crew.reviewer.id.name(),
-                review.verdict.kanji(),
-                review.verdict.label()
-            );
+            eprintln!("{at} {} {} · {}", review.verdict.kanji(), review.verdict.label(), issues(review.issues.len()));
         }
-        Event::ReviewFailed { error, .. } => eprintln!("{at} revisione non riuscita: {}", text::one_line(&error, 300)),
-        Event::Alarms(alarms) => eprintln!("{at} SEELE si sveglia: {}", seele::describe(&alarms)),
+        Event::ReviewFailed { error, .. } => eprintln!("{at} the review failed: {}", text::one_line(&error, 300)),
+        Event::Alarms(alarms) => eprintln!("{at} SEELE wakes: {}", seele::describe(&alarms)),
         Event::Ruled { ruling, .. } => {
             eprintln!("{at} SEELE {} {}: {}", ruling.kanji(), ruling.label(), ruling.reason());
         }
     }
 }
 
-fn print_report(crew: &Crew, r: &Report) {
+fn print_report(r: &Report) {
+    let reviewer = r.crew.reviewer.id.name();
     let verdict = match &r.review {
-        Some(review) => format!("{} {} {}", crew.reviewer.id.name(), review.verdict.kanji(), review.verdict.label()),
-        None => "nessun giudizio del revisore".to_string(),
+        Some(review) => format!("{reviewer} {} {}", review.verdict.kanji(), review.verdict.label()),
+        None => "no ruling from the reviewer".to_string(),
     };
-    println!("\nesito: {} · {verdict} · {} giri", r.stat(), r.rounds);
-    println!("\nriepilogo di {}:", crew.writer.id.name());
+    println!("\nresult: {} · {verdict} · round {}", r.stat(), r.rounds);
+    println!("\n{} says:", r.crew.writer.id.name());
     for l in text::clean(&r.summary).lines() {
         println!("  {l}");
     }
     if let Some(review) = &r.review {
-        println!("\ngiudizio di {}: {}", crew.reviewer.id.name(), review.summary);
+        println!("\n{reviewer} says: {}", review.summary);
         for i in &review.issues {
             println!("  [{}] {} — {}", i.severity.label(), i.place(), i.problem);
         }
     }
     if let Some(note) = &r.note {
-        println!("\nattenzione: {note}");
+        println!("\nwarning: {note}");
     }
-    println!("\nfile:");
+    println!("\nfiles:");
     for f in &r.snapshot.files {
         println!("  {}", magi_mission::diff::stat_line(f));
     }
     match &r.ruling {
         Some(ruling) => println!("\nSEELE {} {}: {}", ruling.kanji(), ruling.label(), ruling.reason()),
-        None => println!("\nSEELE dorme: nessun allarme sul diff"),
+        None => println!("\nSEELE asleep: no alarm on the diff"),
     }
 }
 
 fn decide(report: Report) -> Result<()> {
     let copy = report.worktree.path().display().to_string();
-    let a = if report.clean_approval() {
-        "a applica"
-    } else {
-        "! applica comunque (il revisore o SEELE non sono convinti)"
-    };
-    eprint!("\n{a} · r scarta · invio: tieni la copia > ");
+    let apply_key =
+        if report.clean_approval() { "a apply" } else { "! apply anyway (the reviewer or SEELE is not convinced)" };
+    eprint!("\n{apply_key} · x discard · Enter: keep the copy > ");
     let mut answer = String::new();
     std::io::stdin().lock().read_line(&mut answer)?;
     match answer.trim() {
@@ -266,20 +272,20 @@ fn decide(report: Report) -> Result<()> {
         "!" => apply(report, true),
         "a" => {
             println!(
-                "non applico: serve ! (il revisore non ha approvato o SEELE ha posto il veto). La copia resta in {copy}"
+                "not applied: it takes ! (the reviewer did not approve, or SEELE vetoed). The copy stays in {copy}"
             );
             Ok(())
         }
-        "r" => {
+        "x" => {
             report.worktree.remove().map_err(|e| anyhow!(e))?;
-            println!("scartata: copia tolta, progetto intatto");
+            println!("discarded: copy removed, project untouched");
             Ok(())
         }
         _ => {
-            let path = report.worktree.keep();
-            println!("la copia resta in {}", path.display());
-            println!("  per applicarla: git -C {} diff HEAD | git apply", path.display());
-            println!("  per toglierla:  git worktree remove --force {}", path.display());
+            report.worktree.keep();
+            println!("the copy stays in {copy}");
+            println!("  to apply it:  git -C {copy} diff HEAD | git apply");
+            println!("  to remove it: git worktree remove --force {copy}");
             Ok(())
         }
     }
@@ -288,9 +294,9 @@ fn decide(report: Report) -> Result<()> {
 fn apply(report: Report, forced: bool) -> Result<()> {
     if let Err(e) = report.worktree.apply(&report.snapshot) {
         let path = report.worktree.keep();
-        bail!("il diff non si applica al progetto così com'è ora: {e}. La copia resta in {}", path.display());
+        bail!("the diff does not apply to the project as it is now: {e}. The copy stays in {}", path.display());
     }
-    let how = if forced { " (contro il parere del revisore o di SEELE)" } else { "" };
-    println!("applicata{how}: {} · nessun commit: rivedi con git diff e registra quando vuoi", report.stat());
+    let how = if forced && !report.clean_approval() { " (against the reviewer's or SEELE's opinion)" } else { "" };
+    println!("applied{how}: {} · no commit: check with git diff, commit when you like", report.stat());
     report.worktree.remove().map_err(|e| anyhow!(e))
 }

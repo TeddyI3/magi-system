@@ -15,7 +15,7 @@ impl App {
         let parsed = lexer::parse(line);
         let Some(cmd) = parsed.simple() else {
             if parsed.commands.first().and_then(|c| c.words.first()).is_some_and(|w| w == "cd") {
-                self.screen.log(vec![Seg::new("cd in una riga composta vale solo per quella riga", Ink::Soft)]);
+                self.screen.log(vec![Seg::new("cd inside a compound line only affects that line", Ink::Soft)]);
             }
             return false;
         };
@@ -33,8 +33,8 @@ impl App {
                 }
             }
             ["unset", names @ ..] => self.session.env.retain(|(k, _)| !names.contains(&k.as_str())),
-            [":nodi" | ":nodes"] => self.show_nodes(),
-            [":aiuto" | ":help" | "help"] => self.show_help(),
+            [":nodes" | ":nodi"] => self.show_nodes(),
+            [":help" | ":aiuto" | "help"] => self.help = true,
             _ => return false,
         }
         true
@@ -57,7 +57,7 @@ impl App {
                 self.session.last_exit = 0;
             }
             _ => {
-                self.screen.say(format!("cd: {target}: directory inesistente"), Ink::Alert);
+                self.screen.say(format!("cd: {target}: no such directory"), Ink::Alert);
                 self.session.last_exit = 1;
             }
         }
@@ -68,37 +68,26 @@ impl App {
             let n = self.node(id).clone();
             self.screen.push(Row::new(vec![
                 Seg::new(format!("{:<12}", id.name()), Ink::Who(Responder::Node(id))).bold(),
-                Seg::new(format!("{:<10}", id.role()), Ink::Muted),
+                Seg::new(format!("{:<12}", id.role()), Ink::Muted),
                 Seg::new(format!("{:<22}", n.backend.label()), Ink::Text),
-                Seg::new(format!("{} · sforzo {}", n.backend.place_label(), n.effort), Ink::Muted),
+                Seg::new(format!("{} · effort {}", n.backend.place_label(), n.effort), Ink::Muted),
             ]));
         }
         let s = &self.supervisor.seele;
         let place = if s.enabled { s.place_label() } else { "—" };
         let row = Row::new(vec![
             Seg::new(format!("{:<12}", "SEELE"), Ink::Seele).bold(),
-            Seg::new(format!("{:<10}", "vigila"), Ink::Muted),
+            Seg::new(format!("{:<12}", "watcher"), Ink::Muted),
             Seg::new(format!("{:<22}", s.label()), Ink::Text),
-            Seg::new(format!("{place} · si sveglia sugli allarmi"), Ink::Muted),
+            Seg::new(format!("{place} · wakes on alarms"), Ink::Muted),
         ]);
         self.screen.push(row);
-    }
-
-    pub fn show_help(&mut self) {
-        let help = [
-            ("comando", "eseguito come in una shell normale (via /bin/sh -c)"),
-            ("?? testo", "domanda al consiglio: il router sceglie il nodo (anche Ctrl+Spazio)"),
-            (":missione testo", "un nodo scrive in una copia del progetto, un altro rivede, decidi tu"),
-            ("F3", "apre la missione: seguirla, applicarla, guardare il diff, scartarla"),
-            ("!comando", "esegue senza deliberazione"),
-            ("Tab", "inserisce il comando suggerito dall'ultima risposta"),
-            (":nodi", "mostra modelli e backend collegati"),
-            ("F2", "mostra/nasconde il pannello del consiglio"),
-            ("PagSu/PagGiù", "scorre l'output"),
-            ("Ctrl+C / Ctrl+D", "interrompe il comando / esce"),
-        ];
-        for (k, v) in help {
-            self.screen.push(Row::new(vec![Seg::new(format!("  {k:<16}"), Ink::Accent), Seg::new(v, Ink::Soft)]));
-        }
+        let d = &self.dispatcher;
+        self.screen.push(Row::new(vec![
+            Seg::new(format!("{:<12}", "DISPATCHER"), Ink::Text).bold(),
+            Seg::new(format!("{:<12}", "casting"), Ink::Muted),
+            Seg::new(format!("{:<22}", d.label()), Ink::Text),
+            Seg::new("gives the roles of a mission to the most competent", Ink::Muted),
+        ]));
     }
 }

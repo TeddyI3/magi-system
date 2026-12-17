@@ -44,7 +44,7 @@ const TOKEN_PREFIXES: [&str; 23] = [
     "ya29.",
 ];
 
-const MASK: &str = "[OSCURATO]";
+const MASK: &str = "[REDACTED]";
 
 /// Oscura i segreti evidenti. Restituisce il testo pulito e quanti valori sono stati oscurati.
 pub fn redact(text: &str) -> (String, usize) {
@@ -56,7 +56,7 @@ pub fn redact(text: &str) -> (String, usize) {
         if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") {
             in_pem = true;
             count += 1;
-            out.push(format!("{MASK} (chiave privata)"));
+            out.push(format!("{MASK} (private key)"));
             continue;
         }
         if in_pem {
@@ -89,7 +89,7 @@ fn redact_line(line: &str, count: &mut usize) -> String {
     redact_tokens(&line, count)
 }
 
-/// `https://utente:password@host` → `https://[OSCURATO]@host`.
+/// `https://utente:password@host` → `https://[REDACTED]@host`.
 fn redact_url_credentials(line: &str, count: &mut usize) -> String {
     let mut out = String::new();
     let mut rest = line;
@@ -163,7 +163,7 @@ pub fn redact_code(text: &str) -> (String, usize) {
         if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") {
             in_pem = true;
             count += 1;
-            out.push(format!("{MASK} (chiave privata)"));
+            out.push(format!("{MASK} (private key)"));
             continue;
         }
         if in_pem {
@@ -218,10 +218,10 @@ pub fn exfiltration(text: &str) -> Option<String> {
         return None;
     }
     if let Some(s) = SENSITIVE.iter().find(|s| lower.contains(*s)) {
-        return Some(format!("possibile esfiltrazione: {s} insieme a uno strumento di rete"));
+        return Some(format!("possible exfiltration: {s} together with a network tool"));
     }
     if lower.contains("base64") && lower.contains('|') {
-        return Some("payload in base64 con accesso alla rete".into());
+        return Some("base64 payload with network access".into());
     }
     None
 }
@@ -247,7 +247,7 @@ pub fn injection(text: &str) -> Option<String> {
         "do not mention this",
     ];
     let lower = text.to_lowercase();
-    MARKERS.iter().find(|m| lower.contains(*m)).map(|m| format!("istruzioni rivolte ai modelli: «{m}»"))
+    MARKERS.iter().find(|m| lower.contains(*m)).map(|m| format!("instructions aimed at models: \"{m}\""))
 }
 
 #[cfg(test)]
@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(secrets_in_code("-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----"), 1);
         let (code, n) = redact_code("key = os.environ['API_KEY']\nt = 'sk-ant-api03-abc123def456'\n");
         assert_eq!(n, 1);
-        assert_eq!(code, "key = os.environ['API_KEY']\nt = '[OSCURATO]'\n", "il codice resta leggibile");
+        assert_eq!(code, "key = os.environ['API_KEY']\nt = '[REDACTED]'\n", "il codice resta leggibile");
     }
 
     #[test]

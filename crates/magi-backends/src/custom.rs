@@ -16,7 +16,7 @@ pub(super) fn argv(spec: &CommandSpec, call: &Call, prompt: &str) -> Vec<String>
 
 pub(super) fn complete(spec: &CommandSpec, call: &Call, cwd: &Path) -> Result<Reply> {
     if let Some(problem) = spec.problem() {
-        bail!("comando rifiutato: {problem}");
+        bail!("command refused: {problem}");
     }
     let prompt = merged(call);
     let argv = argv(spec, call, &prompt);

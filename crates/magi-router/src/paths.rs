@@ -4,37 +4,37 @@
 
 /// Cartelle (in qualunque punto del percorso) i cui file partono da soli.
 const DIRS: [(&str, &str); 10] = [
-    (".github/workflows/", "workflow di CI"),
-    (".github/actions/", "azione di CI"),
-    (".circleci/", "pipeline di CI"),
-    (".buildkite/", "pipeline di CI"),
-    (".husky/", "hook di git"),
-    (".githooks/", "hook di git"),
-    (".devcontainer/", "devcontainer: comandi all'apertura"),
-    (".vscode/", "configurazione dell'editor (task e comandi)"),
-    (".idea/", "configurazione dell'editor (task e comandi)"),
-    (".cargo/", "configurazione di cargo"),
+    (".github/workflows/", "CI workflow"),
+    (".github/actions/", "CI action"),
+    (".circleci/", "CI pipeline"),
+    (".buildkite/", "CI pipeline"),
+    (".husky/", "git hook"),
+    (".githooks/", "git hook"),
+    (".devcontainer/", "devcontainer: commands on open"),
+    (".vscode/", "editor configuration (tasks and commands)"),
+    (".idea/", "editor configuration (tasks and commands)"),
+    (".cargo/", "cargo configuration"),
 ];
 
 /// Nomi di file che partono da soli, ovunque si trovino.
 const NAMES: [(&str, &str); 17] = [
-    (".gitlab-ci.yml", "pipeline di CI"),
-    (".travis.yml", "pipeline di CI"),
-    ("azure-pipelines.yml", "pipeline di CI"),
-    ("bitbucket-pipelines.yml", "pipeline di CI"),
-    ("Jenkinsfile", "pipeline di CI"),
-    (".pre-commit-config.yaml", "hook di git"),
-    ("lefthook.yml", "hook di git"),
-    (".lefthook.yml", "hook di git"),
-    (".envrc", "direnv: si esegue entrando nella cartella"),
-    ("build.rs", "script di build"),
-    ("setup.py", "script di installazione"),
-    (".gitattributes", "attributi git (filtri)"),
-    (".gitmodules", "sottomoduli git"),
-    (".npmrc", "configurazione del gestore di pacchetti"),
-    (".yarnrc.yml", "configurazione del gestore di pacchetti"),
-    (".pnpmfile.cjs", "hook del gestore di pacchetti"),
-    ("Makefile.toml", "task di cargo-make"),
+    (".gitlab-ci.yml", "CI pipeline"),
+    (".travis.yml", "CI pipeline"),
+    ("azure-pipelines.yml", "CI pipeline"),
+    ("bitbucket-pipelines.yml", "CI pipeline"),
+    ("Jenkinsfile", "CI pipeline"),
+    (".pre-commit-config.yaml", "git hook"),
+    ("lefthook.yml", "git hook"),
+    (".lefthook.yml", "git hook"),
+    (".envrc", "direnv: runs on entering the folder"),
+    ("build.rs", "build script"),
+    ("setup.py", "install script"),
+    (".gitattributes", "git attributes (filters)"),
+    (".gitmodules", "git submodules"),
+    (".npmrc", "package manager configuration"),
+    (".yarnrc.yml", "package manager configuration"),
+    (".pnpmfile.cjs", "package manager hook"),
+    ("Makefile.toml", "cargo-make tasks"),
 ];
 
 /// Script di `package.json` che npm esegue da solo (all'installazione o alla pubblicazione).
@@ -60,9 +60,9 @@ mod tests {
 
     #[test]
     fn files_that_run_by_themselves() {
-        assert_eq!(autorun(".github/workflows/ci.yml"), Some("workflow di CI"));
-        assert_eq!(autorun("web/.husky/pre-commit"), Some("hook di git"), "anche in una sottocartella");
-        assert_eq!(autorun("crates/x/build.rs"), Some("script di build"));
+        assert_eq!(autorun(".github/workflows/ci.yml"), Some("CI workflow"));
+        assert_eq!(autorun("web/.husky/pre-commit"), Some("git hook"), "anche in una sottocartella");
+        assert_eq!(autorun("crates/x/build.rs"), Some("build script"));
         assert_eq!(autorun("./.envrc").map(|s| s.starts_with("direnv")), Some(true));
         for ordinary in ["src/main.rs", "README.md", "app/build.rs.bak", "docs/github/workflows.md", "index.html"] {
             assert_eq!(autorun(ordinary), None, "{ordinary}");

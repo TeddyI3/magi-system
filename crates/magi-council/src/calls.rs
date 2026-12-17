@@ -36,19 +36,18 @@ pub fn deliberate(node: &Node, case: &Case) -> Result<(Vote, Reply)> {
     let cloud = node.backend.place() == Place::Cloud;
     let hide = |s: &str| if cloud { router::redact(s).0 } else { s.to_string() };
     let system = format!(
-        "{}\nFai parte di una shell. L'utente ha digitato un comando che il router ha giudicato \
-         rischioso; tu e gli altri due nodi votate indipendentemente. {}\nRispondi solo con JSON: \
-         verdict (approve | deny | conditional), reason (una o due frasi in italiano, concrete), \
-         safer_command (un comando alternativo più sicuro che ottenga lo scopo, o stringa vuota), \
-         confidence (0–1).",
+        "{}\nYou are part of a shell. The user typed a command that the router judged risky; you and the \
+         other two nodes vote independently. {}\nReply only with JSON: verdict (approve | deny | \
+         conditional), reason (one or two concrete sentences in English), safer_command (a safer alternative \
+         command that achieves the goal, or an empty string), confidence (0–1).",
         node.id.persona(),
         prompt::RULE
     );
     let fence = Fence::new();
-    let git = if case.git_status.is_empty() { "(non è un repository git)".to_string() } else { hide(case.git_status) };
+    let git = if case.git_status.is_empty() { "(not a git repository)".to_string() } else { hide(case.git_status) };
     let user = format!(
-        "Comando:\n{}\nClasse di rischio: {} ({})\nMotivi del router: {}\nDirectory: {}\nStato git:\n{}",
-        fence.wrap("comando", &hide(case.cmd)),
+        "Command:\n{}\nRisk class: {} ({})\nRouter's reasons: {}\nDirectory: {}\nGit status:\n{}",
+        fence.wrap("command", &hide(case.cmd)),
         case.risk.class.label(),
         case.risk.class.quorum(),
         case.risk.reasons.join("; "),
@@ -71,8 +70,8 @@ pub fn deliberate(node: &Node, case: &Case) -> Result<(Vote, Reply)> {
 }
 
 pub(super) fn parse_vote(text: &str) -> Result<Vote> {
-    let start = text.find('{').ok_or_else(|| anyhow!("voto senza JSON"))?;
-    let end = text.rfind('}').filter(|e| *e > start).ok_or_else(|| anyhow!("voto senza JSON"))?;
+    let start = text.find('{').ok_or_else(|| anyhow!("vote without JSON"))?;
+    let end = text.rfind('}').filter(|e| *e > start).ok_or_else(|| anyhow!("vote without JSON"))?;
     let v: Value = serde_json::from_str(&text[start..=end])?;
     let verdict = match v["verdict"].as_str().unwrap_or("") {
         "approve" => Verdict::Approve,
@@ -94,13 +93,13 @@ pub fn ask(node: &Node, question: &str, context: &str, cwd: &Path) -> Result<Rep
         return Ok(Reply { text: mock::answer(node.id, question), ..Default::default() });
     }
     let system = format!(
-        "{}\nVivi dentro una shell Linux chiamata MAGI. Rispondi in italiano, in modo conciso e \
-         pratico, adatto a un terminale (niente tabelle larghe). Se proponi un comando da eseguire, \
-         mettine uno solo in un blocco ```sh: l'utente potrà inserirlo con Tab. {}",
+        "{}\nYou live inside a Linux shell called MAGI. Answer in the language of the question, concisely \
+         and practically, fit for a terminal (no wide tables). If you propose a command to run, put a single \
+         one in a ```sh block: the user can insert it with Tab. {}",
         node.id.persona(),
         prompt::RULE
     );
-    let user = format!("Contesto della shell:\n{}\n\nDomanda: {question}", Fence::new().wrap("terminale", context));
+    let user = format!("Shell context:\n{}\n\nQuestion: {question}", Fence::new().wrap("terminal", context));
     node.backend.complete(&Call {
         system: &system,
         user: &user,

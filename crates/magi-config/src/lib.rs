@@ -17,13 +17,18 @@ pub struct Config {
     pub shell: String,
     /// Programmi a schermo intero: girano col terminale reale, fuori dalla TUI.
     pub interactive: Vec<String>,
-    /// Tetto indicativo di spesa per sessione, in dollari (stime riportate dalle CLI).
-    pub budget_usd: f64,
     /// Soglia di complessità oltre cui una domanda va a MELCHIOR.
     pub complexity_threshold: f32,
     /// Tempo massimo di attesa per una risposta da una CLI.
     pub timeout_secs: u64,
     pub nodes: Nodes,
+    /// The model that runs on this machine (a backend, e.g. `ollama:gemma4:12b`).
+    /// Wherever a list of backends says `local`, it means this one.
+    pub local_model: Option<String>,
+    /// Who assigns the roles of a mission.
+    pub dispatcher: DispatcherConfig,
+    /// What each model is good at: entries here replace the built-in ones.
+    pub skills: BTreeMap<String, Skill>,
     /// Il supervisore: si sveglia solo quando scatta un allarme.
     pub seele: SeeleConfig,
     /// Le missioni: un nodo scrive in una copia del progetto, un altro rivede.
@@ -41,31 +46,45 @@ pub struct Nodes {
     pub casper: NodeConfig,
 }
 
-impl Nodes {
-    pub fn get(&self, name: NodeName) -> &NodeConfig {
-        match name {
-            NodeName::Melchior => &self.melchior,
-            NodeName::Balthasar => &self.balthasar,
-            NodeName::Casper => &self.casper,
-        }
-    }
-}
-
-/// Un nodo del consiglio, per nome.
+/// Who holds a role in a mission: a fixed node, or whoever is most competent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum NodeName {
+pub enum Seat {
+    Auto,
     Melchior,
     Balthasar,
     Casper,
 }
 
-impl NodeName {
-    pub fn label(self) -> &'static str {
-        match self {
-            NodeName::Melchior => "MELCHIOR",
-            NodeName::Balthasar => "BALTHASAR",
-            NodeName::Casper => "CASPER",
+/// How good a model is at each role, from 0 to 10, and what it is best at. A
+/// guide for the dispatcher and the tie-break without one: opinions, not measures.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skill {
+    pub plan: u8,
+    pub code: u8,
+    pub review: u8,
+    #[serde(default)]
+    pub good_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DispatcherConfig {
+    /// `false`: no model, the highest skill wins.
+    pub enabled: bool,
+    pub backends: Vec<String>,
+    pub effort: String,
+    pub timeout_secs: u64,
+}
+
+impl Default for DispatcherConfig {
+    fn default() -> Self {
+        DispatcherConfig {
+            enabled: true,
+            backends: ["local", "claude:haiku", "mock"].map(String::from).to_vec(),
+            effort: "low".into(),
+            timeout_secs: 60,
         }
     }
 }
@@ -73,11 +92,13 @@ impl NodeName {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MissionConfig {
-    /// Il nodo che scrive. Deve usare claude o codex: le sole CLI che sanno
-    /// modificare file restando nella copia di lavoro.
-    pub writer: NodeName,
-    /// Il nodo che rivede il diff: meglio una famiglia diversa dallo scrittore.
-    pub reviewer: NodeName,
+    /// Who designs, writes and supervises: `auto` gives each role to the most
+    /// competent node for the request. Only claude and codex may write.
+    pub planner: Seat,
+    pub writer: Seat,
+    pub reviewer: Seat,
+    /// Plan before writing: always, never, or (unset) when the dispatcher thinks it helps.
+    pub plan: Option<bool>,
     /// Giri scrittura → revisione al massimo (1 = nessuna correzione; massimo 5).
     pub rounds: u8,
     /// Sforzo di ragionamento per scrivere e rivedere.
@@ -92,8 +113,10 @@ pub struct MissionConfig {
 impl Default for MissionConfig {
     fn default() -> Self {
         MissionConfig {
-            writer: NodeName::Melchior,
-            reviewer: NodeName::Balthasar,
+            planner: Seat::Auto,
+            writer: Seat::Auto,
+            reviewer: Seat::Auto,
+            plan: None,
             rounds: 2,
             effort: "medium".into(),
             timeout_secs: 900,
@@ -112,7 +135,7 @@ impl MissionConfig {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-        Some(state.join("magi").join("missioni"))
+        Some(state.join("magi").join("missions"))
     }
 
     pub fn rounds(&self) -> u8 {
@@ -191,14 +214,14 @@ impl Trigger {
 impl Trigger {
     pub fn label(self) -> &'static str {
         match self {
-            Trigger::ApprovedRisky => "via libera a un comando rischioso",
-            Trigger::SplitVote => "voto diviso",
-            Trigger::OutsideProject => "fuori dal progetto",
-            Trigger::RiskySuggestion => "suggerimento rischioso",
-            Trigger::Exfiltration => "esfiltrazione",
-            Trigger::Injection => "iniezione di istruzioni",
-            Trigger::Secrets => "segreti",
-            Trigger::AutoRun => "file che si eseguono da soli",
+            Trigger::ApprovedRisky => "risky command approved",
+            Trigger::SplitVote => "split vote",
+            Trigger::OutsideProject => "outside the project",
+            Trigger::RiskySuggestion => "risky suggestion",
+            Trigger::Exfiltration => "exfiltration",
+            Trigger::Injection => "prompt injection",
+            Trigger::Secrets => "secrets",
+            Trigger::AutoRun => "files that run by themselves",
         }
     }
 }
@@ -214,12 +237,24 @@ pub struct SeeleConfig {
     pub triggers: Vec<Trigger>,
 }
 
+/// Starting points, to be corrected in `[skills]` with your own experience.
+fn default_skill(key: &str, family: &str) -> Skill {
+    let s = |plan, code, review, good_at: &str| Skill { plan, code, review, good_at: good_at.into() };
+    match (key, family) {
+        ("claude:haiku", _) => s(5, 6, 5, "small, quick edits"),
+        (_, "claude") => s(9, 9, 8, "architecture, changes across many files, refactoring, clear explanations"),
+        (_, "codex") => s(8, 8, 9, "finding bugs, algorithms, tests, scripts and systems code"),
+        (_, "agy") => s(8, 7, 7, "web interfaces and visual design, reading very large codebases"),
+        _ => s(4, 4, 4, ""),
+    }
+}
+
 impl Default for SeeleConfig {
     fn default() -> Self {
         SeeleConfig {
             enabled: true,
             // Locale se c'è; altrimenti il modello predefinito più rapido tra le CLI.
-            backends: ["ollama:qwen3:14b", "claude:haiku", "codex", "agy", "mock"].map(String::from).to_vec(),
+            backends: ["local", "claude:haiku", "codex", "agy", "mock"].map(String::from).to_vec(),
             effort: "low".into(),
             on_unavailable: OnUnavailable::Ask,
             triggers: Trigger::ALL.to_vec(),
@@ -258,10 +293,12 @@ impl Default for Config {
             ]
             .map(String::from)
             .to_vec(),
-            budget_usd: 2.0,
             complexity_threshold: 0.6,
             timeout_secs: 180,
             nodes: Nodes::default(),
+            local_model: None,
+            dispatcher: DispatcherConfig::default(),
+            skills: BTreeMap::new(),
             seele: SeeleConfig::default(),
             mission: MissionConfig::default(),
             security: SecurityConfig::default(),
@@ -271,6 +308,16 @@ impl Default for Config {
 }
 
 impl Config {
+    /// A list of backends with `local` replaced by `local_model` (dropped if unset).
+    pub fn expand(&self, backends: &[String]) -> Vec<String> {
+        backends.iter().filter_map(|b| if b == "local" { self.local_model.clone() } else { Some(b.clone()) }).collect()
+    }
+
+    /// The skill of a model: `[skills]` first (`claude:opus`, then `claude`), then the built-in guess.
+    pub fn skill(&self, key: &str, family: &str) -> Skill {
+        self.skills.get(key).or_else(|| self.skills.get(family)).cloned().unwrap_or_else(|| default_skill(key, family))
+    }
+
     /// Problemi che non impediscono di partire ma che l'utente deve vedere.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -279,21 +326,22 @@ impl Config {
             ("BALTHASAR", &self.nodes.balthasar.backends),
             ("CASPER", &self.nodes.casper.backends),
             ("SEELE", &self.seele.backends),
+            ("DISPATCHER", &self.dispatcher.backends),
         ] {
-            out.extend(spec::problems(owner, specs, &self.commands));
+            out.extend(spec::problems(owner, &self.expand(specs), &self.commands));
         }
         for (name, cmd) in &self.commands {
             if let Some(p) = cmd.problem() {
-                out.push(format!("[commands.{name}] ignorato: {p}"));
+                out.push(format!("[commands.{name}] ignored: {p}"));
             }
         }
         if !self.seele.enabled {
-            out.push("SEELE è disattivato: nessun supervisore sulle decisioni del consiglio".into());
+            out.push("SEELE is disabled: nobody supervises the council's decisions".into());
         } else if self.seele.on_unavailable == OnUnavailable::Allow {
-            out.push("SEELE: on_unavailable = \"allow\": se non risponde, le decisioni passano".into());
+            out.push("SEELE: on_unavailable = \"allow\": if it does not answer, decisions pass".into());
         }
         if !self.security.isolate_cli {
-            out.push("isolate_cli = false: le CLI leggono hook e istruzioni del progetto".into());
+            out.push("isolate_cli = false: the CLIs read the project's hooks and instructions".into());
         }
         out.extend(self.mission_warnings());
         out
@@ -302,23 +350,19 @@ impl Config {
     fn mission_warnings(&self) -> Vec<String> {
         let m = &self.mission;
         let mut out = Vec::new();
-        if m.writer == m.reviewer {
-            out.push(format!("[mission] {} scrive e rivede: la revisione incrociata perde senso", m.writer.label()));
+        if m.writer != Seat::Auto && m.writer == m.reviewer {
+            out.push("[mission] the same node writes and reviews: the cross-check is worth less".into());
         }
-        let can_write = self.nodes.get(m.writer).backends.iter().any(|b| {
-            matches!(b.parse::<spec::Spec>(), Ok(spec::Spec::Claude(_) | spec::Spec::Codex(_) | spec::Spec::Mock))
-        });
-        if !can_write {
-            out.push(format!(
-                "[mission] {} non ha claude né codex fra i backend: non potrà scrivere",
-                m.writer.label()
-            ));
+        for (name, k) in &self.skills {
+            if k.plan.max(k.code).max(k.review) > 10 {
+                out.push(format!("[skills.\"{name}\"] scores go from 0 to 10"));
+            }
         }
         if m.rounds != m.rounds() {
-            out.push(format!("[mission] rounds = {}: uso {}", m.rounds, m.rounds()));
+            out.push(format!("[mission] rounds = {}: using {}", m.rounds, m.rounds()));
         }
         if m.dir.as_ref().is_some_and(|d| !d.is_absolute()) {
-            out.push("[mission] dir deve essere un percorso assoluto: uso quello predefinito".into());
+            out.push("[mission] dir must be an absolute path: using the default".into());
         }
         out
     }
@@ -406,19 +450,32 @@ mod tests {
     }
 
     #[test]
-    fn missions_default_to_cross_review() {
+    fn missions_assign_roles_by_default() {
         let m = MissionConfig::default();
-        assert_eq!((m.writer, m.reviewer, m.rounds()), (NodeName::Melchior, NodeName::Balthasar, 2));
-        let c = parse(
-            "[mission]\nwriter = \"casper\"\nreviewer = \"casper\"\nrounds = 9\n[nodes.casper]\nbackends = [\"agy\"]",
-        )
-        .unwrap();
-        let w = c.warnings();
-        assert!(w.iter().any(|w| w.contains("scrive e rivede")), "{w:?}");
-        assert!(w.iter().any(|w| w.contains("non potrà scrivere")), "agy da solo non scrive: {w:?}");
+        assert_eq!((m.planner, m.writer, m.reviewer, m.rounds()), (Seat::Auto, Seat::Auto, Seat::Auto, 2));
+        let c = parse("[mission]\nwriter = \"casper\"\nreviewer = \"casper\"\nrounds = 9").unwrap();
+        assert!(c.warnings().iter().any(|w| w.contains("writes and reviews")), "{:?}", c.warnings());
         assert_eq!(c.mission.rounds(), 5);
-        assert!(parse("[mission]\nwriter = \"melchor\"").is_err(), "un refuso nel nome è un errore");
-        assert!(parse("[mission]\ndir = \"relativa\"").unwrap().mission.dir().is_none());
+        assert!(parse("[mission]\nwriter = \"melchor\"").is_err(), "a typo in a name is an error");
+        assert!(parse("[mission]\ndir = \"relative\"").unwrap().mission.dir().is_none());
+    }
+
+    #[test]
+    fn one_setting_names_the_local_model() {
+        let c = Config::default();
+        assert_eq!(c.expand(&c.seele.backends)[0], "claude:haiku", "no local model yet: the next one");
+        let c = parse("local_model = \"ollama:gemma4:12b\"").unwrap();
+        assert_eq!(c.expand(&c.seele.backends)[0], "ollama:gemma4:12b");
+        assert_eq!(c.expand(&c.dispatcher.backends)[0], "ollama:gemma4:12b");
+        assert!(parse("local_model = \"olama:x\"").unwrap().warnings().len() >= 2, "a typo is reported");
+    }
+
+    #[test]
+    fn skills_can_be_corrected() {
+        let c = parse("[skills.codex]\nplan = 9\ncode = 10\nreview = 9").unwrap();
+        assert_eq!(c.skill("codex", "codex").code, 10);
+        assert_eq!(c.skill("claude:opus", "claude").code, 9, "the others keep the built-in guess");
+        assert!(c.skill("claude:haiku", "claude").code < 9);
     }
 
     #[test]

@@ -50,10 +50,27 @@ pub(super) fn argv(model: Option<&str>, call: &Call) -> Vec<String> {
     a
 }
 
+/// Il messaggio dei filtri di sicurezza, se è per quello che il turno è finito.
+/// `stop_reason` è il segnale certo; i testi coprono le versioni che non lo riportano.
+fn refusal(v: &Value) -> Option<String> {
+    const MESSAGES: [&str; 3] = ["safeguards flagged", "can't help with this. Start a new session", "our Usage Policy"];
+    let said = v["result"].as_str().unwrap_or("").trim();
+    let is_error = v["is_error"].as_bool().unwrap_or(false);
+    let flagged = v["stop_reason"] == "refusal" || (is_error && MESSAGES.iter().any(|m| said.contains(m)));
+    flagged.then(|| {
+        // La prima frase basta: il resto sono collegamenti e inviti a /feedback.
+        let first = said.trim_start_matches("API Error: ").split(". ").next().unwrap_or("");
+        if first.is_empty() { super::REFUSED.to_string() } else { format!("{} ({first})", super::REFUSED) }
+    })
+}
+
 pub(super) fn parse(stdout: &str, ok: bool) -> Result<Reply, String> {
-    let v: Value = serde_json::from_str(stdout.trim()).map_err(|_| "risposta non JSON".to_string())?;
+    let v: Value = serde_json::from_str(stdout.trim()).map_err(|_| "non-JSON reply".to_string())?;
+    if let Some(e) = refusal(&v) {
+        return Err(e);
+    }
     if v["is_error"].as_bool().unwrap_or(false) || !ok {
-        return Err(v["result"].as_str().unwrap_or("errore").to_string());
+        return Err(v["result"].as_str().unwrap_or("error").to_string());
     }
     let usage = &v["usage"];
     let n = |k: &str| usage[k].as_u64().unwrap_or(0);
@@ -61,7 +78,6 @@ pub(super) fn parse(stdout: &str, ok: bool) -> Result<Reply, String> {
         text: structured_or(&v, "result"),
         input_tokens: n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens"),
         output_tokens: n("output_tokens"),
-        cost_usd: v["total_cost_usd"].as_f64().unwrap_or(0.0),
         denied: v["permission_denials"].as_array().map_or(0, |d| d.len() as u32),
     })
 }
@@ -71,7 +87,7 @@ pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path) -> Result<R
     let o = run(&Job::new(&argv, cwd, call.timeout).stdin(call.user).cancel(call.cancel))?;
     match parse(&o.stdout, o.ok) {
         Ok(reply) => Ok(reply),
-        Err(e) if e == "risposta non JSON" => Err(fail("claude", &o)),
+        Err(e) if e == "non-JSON reply" => Err(fail("claude", &o)),
         Err(e) => bail!("claude: {}", magi_text::one_line(&e, 300)),
     }
 }
@@ -133,8 +149,22 @@ mod tests {
     }
 
     #[test]
+    fn safety_refusals_are_recognised() {
+        let flagged = r#"{"is_error":true,"stop_reason":"refusal","result":"API Error: Opus 5.5's safeguards flagged this session. Our intentionally broad safeguards..."}"#;
+        let e = parse(flagged, false).unwrap_err();
+        assert!(crate::refused(&e) && e.contains("(Opus 5.5's safeguards flagged this session)"), "{e}");
+        let silent = r#"{"is_error":false,"stop_reason":"refusal","result":""}"#;
+        assert!(crate::refused(&parse(silent, true).unwrap_err()), "anche senza errore né testo");
+        let old = r#"{"is_error":true,"result":"API Error: Opus 5.5 can't help with this. Start a new session to continue."}"#;
+        assert!(crate::refused(&parse(old, false).unwrap_err()));
+        assert!(!crate::refused(&parse(r#"{"result":"quota","is_error":true}"#, true).unwrap_err()));
+        let about = r#"{"is_error":false,"stop_reason":"end_turn","result":"safeguards flagged: ecco cosa vuol dire"}"#;
+        assert!(parse(about, true).is_ok(), "una risposta che ne parla non è un rifiuto");
+    }
+
+    #[test]
     fn parses_reply_and_usage() {
-        let out = r#"{"result":"ciao","is_error":false,"total_cost_usd":0.01,
+        let out = r#"{"result":"ciao","is_error":false,
                       "usage":{"input_tokens":3,"cache_read_input_tokens":10,"output_tokens":5}}"#;
         let r = parse(out, true).unwrap();
         assert_eq!((r.text.as_str(), r.input_tokens, r.output_tokens), ("ciao", 13, 5));

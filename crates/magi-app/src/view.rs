@@ -21,6 +21,8 @@ pub enum Ink {
     Alert,
     /// Approvazioni, codice suggerito, la cartella corrente.
     Good,
+    /// Code inside an answer: it gets its own background.
+    Code,
     /// Privacy: segreti oscurati.
     Privacy,
     /// SEELE.
@@ -47,26 +49,124 @@ impl Seg {
     }
 }
 
-/// Una riga della scrollback o del registro.
+/// A row of the transcript or of the log.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Row(pub Vec<Seg>);
+pub struct Row {
+    pub segs: Vec<Seg>,
+    /// A coloured bar on the left edge: who is speaking, or how it went.
+    pub gutter: Option<Ink>,
+    /// Indentation of the lines after the first, when the row wraps.
+    pub hang: u16,
+    /// A short note aligned to the right (a duration, an exit code).
+    pub right: Option<Seg>,
+}
 
 impl Row {
     pub fn new(segs: Vec<Seg>) -> Row {
-        Row(segs)
+        Row { segs, ..Row::default() }
     }
 
     pub fn one(text: impl Into<String>, ink: Ink) -> Row {
-        Row(vec![Seg::new(text, ink)])
+        Row::new(vec![Seg::new(text, ink)])
     }
 
     pub fn blank() -> Row {
-        Row(Vec::new())
+        Row::default()
     }
 
-    /// Il testo senza inchiostri (per il contesto delle domande, per i test).
+    pub fn gutter(mut self, ink: Ink) -> Row {
+        self.gutter = Some(ink);
+        self
+    }
+
+    pub fn hang(mut self, columns: u16) -> Row {
+        self.hang = columns;
+        self
+    }
+
+    pub fn right(mut self, seg: Seg) -> Row {
+        self.right = Some(seg);
+        self
+    }
+
+    /// The text without inks (for the context of the questions, for the tests).
     pub fn text(&self) -> String {
-        self.0.iter().map(|s| s.text.as_str()).collect()
+        self.segs.iter().map(|s| s.text.as_str()).collect()
+    }
+}
+
+/// `[name](target)` → `name`: in a terminal the target is noise.
+fn unlink(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(open) = rest.find('[') {
+        let link = rest[open..].find("](").and_then(|mid| {
+            let end = rest[open + mid..].find(')')?;
+            Some((&rest[open + 1..open + mid], open + mid + end + 1))
+        });
+        match link {
+            Some((name, after)) if !name.is_empty() && !name.contains('[') => {
+                out.push_str(&rest[..open]);
+                out.push_str(name);
+                rest = &rest[after..];
+            }
+            _ => {
+                out.push_str(&rest[..open + 1]);
+                rest = &rest[open + 1..];
+            }
+        }
+    }
+    out + rest
+}
+
+/// A line of an answer: `code` and **bold** become inks, bullets get a hanging indent.
+pub fn markdown(line: &str) -> Row {
+    let line = &unlink(line);
+    let trimmed = line.trim_start();
+    let indent = line.len() - trimmed.len();
+    let (body, bullet, heading) = if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* "))
+    {
+        (rest, true, false)
+    } else if trimmed.starts_with('#') && trimmed.trim_start_matches('#').starts_with(' ') {
+        (trimmed.trim_start_matches('#').trim_start(), false, true)
+    } else {
+        (trimmed, false, false)
+    };
+    let mut segs = vec![Seg::new(" ".repeat(indent), Ink::Soft)];
+    if bullet {
+        segs.push(Seg::new("• ", Ink::Accent));
+    }
+    let base = if heading { Ink::Text } else { Ink::Soft };
+    let mut push = |text: &str, ink: Ink, bold: bool| {
+        if !text.is_empty() {
+            segs.push(Seg { text: text.to_string(), ink, bold });
+        }
+    };
+    for (i, part) in body.split('`').enumerate() {
+        // An odd number of backticks: the last one is text, not the start of code.
+        let code = i % 2 == 1 && i < body.matches('`').count();
+        if code {
+            push(part, Ink::Code, false);
+            continue;
+        }
+        if i % 2 == 1 {
+            push("`", base, heading);
+        }
+        for (j, chunk) in part.split("**").enumerate() {
+            let strong = j % 2 == 1;
+            push(chunk, if strong { Ink::Text } else { base }, heading || strong);
+        }
+    }
+    Row::new(segs).hang((indent + if bullet { 2 } else { 0 }) as u16)
+}
+
+/// `0.4 s`, `12 s`, `3 min 05 s`.
+pub fn duration(d: std::time::Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..=9 => format!("{:.1} s", d.as_secs_f32()),
+        10..=59 => format!("{s} s"),
+        _ => format!("{} min {:02} s", s / 60, s % 60),
     }
 }
 
@@ -85,6 +185,19 @@ mod tests {
     fn rows_keep_text_and_roles() {
         let r = Row::new(vec![Seg::new("SEELE ", Ink::Seele).bold(), Seg::new("veto", Ink::Alert)]);
         assert_eq!(r.text(), "SEELE veto");
-        assert!(r.0[0].bold && !r.0[1].bold);
+        assert!(r.segs[0].bold && !r.segs[1].bold);
+    }
+
+    #[test]
+    fn light_markdown() {
+        let r = markdown("  - use `ls -la` for **all** files");
+        assert_eq!(r.text(), "  • use ls -la for all files");
+        assert_eq!(r.hang, 4);
+        assert!(r.segs.iter().any(|s| s.ink == Ink::Code && s.text == "ls -la"));
+        assert!(r.segs.iter().any(|s| s.bold && s.text == "all"));
+        assert_eq!(markdown("a lone ` stays").text(), "a lone ` stays");
+        assert_eq!(markdown("see [a.py](/tmp/a.py), [b](c) and x[0] (y)").text(), "see a.py, b and x[0] (y)");
+        assert_eq!(markdown("## Title").text(), "Title");
+        assert_eq!(markdown("#!/bin/sh").text(), "#!/bin/sh");
     }
 }

@@ -1,194 +1,142 @@
 # MAGI 三賢者
 
-Una shell da terminale con un **consiglio di tre modelli** sotto la scocca.
-I modelli sono le CLI che hai già installato e con cui hai già fatto l'accesso
-(`claude`, `codex`, `agy`, `ollama`, o qualsiasi altra): niente API, niente chiavi.
-Si usa come una shell normale; in più puoi fare domande al consiglio (`??`),
-i comandi pericolosi vengono messi ai voti prima di partire e puoi affidare un
-lavoro a una **missione**: un nodo scrive il codice in una copia del progetto,
-un nodo di un'altra famiglia lo rivede, e tu decidi se farlo entrare.
+A terminal shell with a **council of three models** under the hood.
+The models are the CLIs you already have installed and logged in to (`claude`, `codex`, `agy`,
+`ollama`, or any other): no APIs, no keys. It works like a normal shell; on top of that you can ask
+the council questions (`??`), dangerous commands are put to a vote before they run, and you can hand
+work to a **mission**: the best planner designs it, the best coder writes it in a copy of the
+project, another one supervises, and you decide whether it goes in.
 
-| Nodo | Ruolo | Ordine dei backend (il primo installato vince) |
+| Node | Role in the council | Backends, in order (the first one installed wins) |
 |---|---|---|
-| **MELCHIOR · 1** | lo scienziato: pianifica, ragiona | `claude -p` opus → agy → codex |
-| **BALTHASAR · 2** | la madre: sicurezza, privacy, revisione | `codex exec` → claude haiku → agy |
-| **CASPER · 3** | la donna: intuito pratico, risposte rapide | `agy -p` → claude haiku → codex |
-| **SEELE** | il supervisore: dorme, si sveglia sugli allarmi | ollama qwen3:14b → claude haiku → codex → agy → regole |
+| **MELCHIOR · 1** | the scientist: plans, reasons | `claude` opus → agy → codex |
+| **BALTHASAR · 2** | the mother: safety, privacy | `codex` → claude haiku → agy |
+| **CASPER · 3** | the woman: practical intuition, quick answers | `agy` → claude haiku → codex |
+| **SEELE** | the supervisor: asleep until an alarm fires | local model → claude haiku → codex → agy → rules |
+| **Dispatcher** | gives each role of a mission to the most competent | local model → claude haiku → skill table |
 
-Su questa macchina oggi: MELCHIOR = Claude, BALTHASAR = Codex, CASPER = Gemini (agy),
-SEELE = Claude Haiku finché non installi Ollama. Tre famiglie diverse nel consiglio,
-quindi voti più indipendenti.
-
-## Avvio
+## Start
 
 ```sh
-cargo run --release          # oppure: cargo build --release && ./target/release/magi
-./target/release/magi --nodes   # mostra quali backend sono stati rilevati
+cargo install --path crates/magi --locked   # installs `magi` in ~/.cargo/bin
+magi                                        # the shell
+magi --nodes                                # which CLIs were found, who sits where
+
+magi --ask "command to see the free space"        # a question, without the TUI
+magi --vote "git push --force origin main"        # a vote; the command is never run
+magi --mission "add slugify() with its tests"     # a mission; at the end it asks what to do
 ```
 
-Ogni CLI va usata con l'accesso che ha già: `claude` con l'account claude.ai,
-`codex` con l'account ChatGPT, `agy` con l'account Google. Nessun abbonamento API:
-magi toglie dall'ambiente delle CLI le variabili delle chiavi API (`ANTHROPIC_API_KEY`,
-`OPENAI_API_KEY`, `GEMINI_API_KEY`, …), così non possono passare alla fatturazione a
-token nemmeno se una chiave è impostata. La "stima" in alto è il prezzo di listino che
-`claude -p` riporta per ogni chiamata: con l'abbonamento non la paghi, consumi la quota.
-Se nessuna CLI è installata, magi parte in **modalità demo**: la shell e le
-deliberazioni funzionano con regole locali deterministiche.
+Each CLI is used with the login it already has: `claude` with claude.ai, `codex` with ChatGPT, `agy`
+with Google. magi removes the API key variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+`GEMINI_API_KEY`, …) from their environment, so they cannot switch to per-token billing. With no CLI
+installed magi starts in **demo mode**, with fixed local rules.
 
-```sh
-magi --ask "comando per vedere lo spazio libero"     # domanda senza TUI
-magi --vote "git push --force origin main"           # fa votare, non esegue
-magi --missione "aggiungi slugify() con i test"      # missione senza TUI, poi chiede cosa fare
-cp magi.example.toml ~/.config/magi/magi.toml        # per cambiare nodi e ordine
-```
+To change models or behaviour: `cp magi.example.toml ~/.config/magi/magi.toml`.
 
-Come vengono invocate le CLI per il consiglio, SEELE e le domande (sempre in sola lettura):
+## What you type
 
-| CLI | Invocazione |
+| Input | Effect |
 |---|---|
-| claude | `claude -p --output-format json --tools "" --system-prompt … --json-schema …` |
-| codex | `codex exec --sandbox read-only --ephemeral --output-schema … -o <file> -` |
-| agy | `agy --output-format json --mode plan --json-schema … -p …` |
-| ollama | `ollama run <modello> [--format json]` |
-| altre | `[commands.<nome>]` in magi.toml, con segnaposto `{prompt}` / `{system}` |
+| a command | runs with `/bin/sh -c`; risky ones go to the council first |
+| `?? question` or Ctrl+Space | the router picks who answers, by complexity |
+| `:mission request` | planned, written in a copy, reviewed; then you decide |
+| `!command` | runs without asking the council |
+| `:nodes`, `:help` | who sits where; the help page (also F1) |
 
-E nelle missioni, dentro la copia di lavoro:
+The frame of the command line says what Enter will do *while you type*: a question, a mission, or a
+command the council will vote on, and why. `→` at the end of the line completes from the history, Tab
+inserts the command suggested by the last answer, F2 hides the council, F3 opens the mission. Pasted
+text arrives whole: its newlines never run anything. Full-screen programs (vim, htop, ssh…) get the
+real terminal.
 
-| Ruolo | Invocazione |
-|---|---|
-| scrittore claude | `claude -p --restricted --tools Read,Glob,Grep,Edit,Write --permission-mode acceptEdits --permission-prompts none` |
-| scrittore codex | `codex exec --sandbox workspace-write` con `/tmp` escluso e una cartella temporanea privata |
-| revisore | come sopra ma in sola lettura (`--tools Read,Glob,Grep`, `--sandbox read-only`, `--mode plan`) |
+## The vote
 
-## Uso
+- **destructive** (`rm -r` in the project, `git reset --hard`, `curl … | sh`): a majority, 2 of 3
+- **irreversible** (deletions outside the project, `push --force`, `sudo`, `dd`, `mkfs`): unanimity
 
-| Input | Effetto |
-|---|---|
-| `comando` | eseguito con `/bin/sh -c`, output nella scrollback |
-| `?? domanda` / Ctrl+Spazio | il router sceglie il nodo in base alla complessità |
-| `!comando` | esegue senza deliberazione |
-| `:missione richiesta` | un nodo scrive in una copia del progetto, un altro rivede, decidi tu |
-| F3 | apre la missione: seguirla, applicarla, vedere il diff, scartarla |
-| Tab | inserisce il comando suggerito dall'ultima risposta |
-| `:nodi`, `:aiuto` | stato dei nodi, aiuto |
-| F2 | mostra/nasconde il pannello del consiglio |
-| PagSu / PagGiù | scorre l'output |
-| Ctrl+C / Ctrl+D | interrompe il comando / esce |
+Each node votes 承認 approve, 否決 deny or 条件 conditional, and may propose a safer version: `s` puts
+it on the command line, to be read and confirmed with Enter. A node that does not answer never
+approves. Obvious secrets are redacted before anything goes to the cloud.
 
-I programmi a schermo intero (vim, htop, ssh, …) ricevono il terminale reale
-e al ritorno la TUI si ridisegna. Gli interpreti (python3, node, bash) solo se aperti
-senza uno script o un modulo: `python3 -m unittest` stampa nella scrollback.
+## Missions: the right model for each role
 
-## Deliberazione
+1. **Roles.** The dispatcher reads the request, knows what each model is good at (`[skills]`) and
+   proposes a **planner**, a **writer** and a **reviewer**. The rules in the code have the last word:
+   - only **claude or codex** may write: they are the only CLIs verified to stay inside the copy;
+   - the reviewer comes from **another family** than the writer, so even if one model is the best at
+     everything, it does not grade its own work;
+   - a small, obvious change can skip the plan.
+2. **Plan.** The planner reads a copy of the project (a git worktree at the last commit, in
+   `~/.local/state/magi/missions`) and designs the solution: steps, files, risks.
+3. **Write.** The writer works only in the copy, without network.
+4. **Review.** The reviewer reads the diff: 承認 approves, 修正 asks for changes, 否決 rejects. If it
+   asks for changes the writer fixes them (`rounds = 2`).
+5. **SEELE** wakes if the diff holds secrets, files that run by themselves (CI, hooks, build scripts),
+   symbolic links, exfiltration or instructions aimed at models.
+6. **You decide**: `a` applies (files only, never a commit), `k` keeps the copy, `x` twice discards. If
+   the reviewer did not approve or SEELE vetoed, only `!` applies.
 
-Il router classifica i comandi rischiosi:
+The mission has five pages (activity, plan, files, review, diff: keys 1–5) and goes on if you hide it
+with Esc. `[mission]` can fix any role to a node instead of `"auto"`.
 
-- **distruttivo** (`rm -r` nel progetto, `git reset --hard`, `curl … | sh`): basta la maggioranza, 2 su 3
-- **irreversibile** (cancellazioni fuori dal progetto, `push --force`, `sudo`, `dd`, `mkfs`): serve l'unanimità
+The built-in skill scores are a starting guess, not a measurement: correct them in `[skills]`. The
+dispatcher is meant for a **local model**: name it once, `local_model = "ollama:…"`, and both the
+dispatcher and SEELE use it. Until then they use Claude Haiku; with `[dispatcher] enabled = false`
+the highest score wins, with no extra call.
 
-Ogni nodo vota 承認 approva, 否決 nega o 条件 condizionato, e può proporre una
-versione più sicura. Un nodo che non risponde non approva mai. Con `s` la versione sicura va
-nella riga di comando: la rileggi e la confermi con Invio.
-
-Le domande per i modelli non locali passano prima da un filtro che oscura i
-segreti evidenti (chiavi API, token, password).
-
-## Missioni
-
-`:missione aggiungi slugify() a testo.py, con i test` (o `magi --missione "…"` senza TUI):
-
-1. magi crea una **copia del progetto** all'ultimo commit (un git worktree in
-   `~/.local/state/magi/missioni`), fuori dal progetto;
-2. **MELCHIOR scrive** solo dentro la copia. Con claude gira in modalità ristretta: niente
-   shell, niente rete, file solo nella copia, file di git protetti. Con codex gira nella sua
-   sandbox: scrive solo nella copia, senza rete;
-3. **BALTHASAR rivede** il diff, in sola lettura: 承認 approva, 修正 chiede modifiche, 否決 respinge,
-   con i problemi trovati (gravità, file, riga);
-4. se chiede modifiche, MELCHIOR **corregge** e BALTHASAR rivede di nuovo (`rounds = 2`);
-5. **SEELE** si sveglia se il diff contiene segreti, file che si eseguono da soli (CI, hook,
-   script di build, `postinstall`), collegamenti simbolici, esfiltrazioni o istruzioni ai modelli;
-6. **decidi tu**, nella finestra della missione (F3): `a` applica (solo i file: nessun commit,
-   rivedi con `git diff`), `d` mostra il diff, `t` tieni la copia, `r` scarta. Se il revisore
-   non approva o SEELE pone il veto, `a` non basta: serve `!`.
-
-La missione lavora sotto: con Esc nascondi la finestra e continui a usare la shell, il pannello
-mostra a che punto è. Se il progetto aveva modifiche non registrate, la copia non le vede (parte
-dall'ultimo commit) e magi te lo dice. Se il diff non si applica più, la copia resta per unirla a mano.
-
-Chi scrive e chi rivede si sceglie in `[mission]`: lo scrittore deve usare **claude o codex**,
-le sole CLI verificate a restare nella cartella. agy in modalità accept-edits scrive anche fuori,
-quindi può solo rivedere.
+**If Claude's safety filters stop a request** (it also happens to legitimate ones, mostly about
+cybersecurity and biology) magi says so, leaves the project untouched and puts the request back on the
+command line. It does not pass it to another model by itself.
 
 ## SEELE
 
-Sopra il consiglio c'è SEELE, pensato per un modello locale. Dorme finché non
-scatta un allarme. Gli allarmi sono regole nel codice, che nessun modello può spegnere:
+Above the council sits SEELE. Its alarms are rules in the code, which no model can switch off: a risky
+command approved, a split vote, files outside the project, a risky suggestion, exfiltration,
+injection (in the answer **or in what the model read**), secrets, files that run by themselves.
 
-| Allarme | Quando |
-|---|---|
-| `approved_risky` | il consiglio approva un comando rischioso: l'esecuzione aspetta SEELE |
-| `split_vote` | un nodo approva e un altro nega |
-| `outside_project` | il comando tocca file fuori dal progetto o usa `sudo` |
-| `risky_suggestion` | una risposta di `??` suggerisce un comando rischioso: Tab resta bloccato |
-| `exfiltration` | chiavi ssh, `.env` o credenziali insieme a uno strumento di rete |
-| `injection` | istruzioni rivolte ai modelli, nella risposta **o nel testo che il modello ha letto** |
-| `secrets` | la domanda contiene segreti (se SEELE è locale risponde lui e nulla lascia la macchina), o il codice di una missione ne contiene |
-| `auto_run` | una missione tocca file che si eseguono da soli: CI, hook di git, script di build, `postinstall` |
+Its power is one-way: 異議なし (no objection) lets pass what was already decided, 拒否 (veto) hands the
+decision back to you. It cannot approve anything. If it does not answer, with `on_unavailable = "ask"`
+(default) magi shows you the alarm and asks.
 
-Il suo potere è a senso unico: 異議なし (nessuna obiezione) lascia passare ciò che il
-consiglio ha già deciso, 拒否 (veto) riporta la decisione a te. Non può approvare né
-sbloccare niente: se il modello risponde "approve" o qualcosa di illeggibile, conta
-come guasto. Se SEELE non risponde, con `on_unavailable = "ask"` (predefinito) magi
-ti mostra l'allarme e chiede a te; non lascia mai passare in silenzio.
+## Safety
 
-Se Ollama non c'è, SEELE usa il primo modello predefinito disponibile (Claude Haiku
-qui). Funziona, ma i dati gli arrivano oscurati e l'allarme `secrets` ripiega
-sull'oscuramento.
+- The configuration comes only from `$MAGI_CONFIG` or `~/.config/magi/magi.toml`, **never from the
+  current folder**. Unknown keys are errors.
+- The models' CLIs run in an **empty private folder**, get no API keys, have a time limit (after which
+  their whole process group dies) and bounded output.
+- `agy` does not contain itself (it can write files in any mode), so it always runs in a **bubblewrap
+  cage**: the disk is read-only and common key folders are hidden. Without `bwrap` magi does not use it.
+- The router reads shell syntax: separators, newlines, `$(…)`, `sh -c`, `eval`, prefixes such as `env`,
+  `xargs`, `timeout`, and `find -delete` do not get around it.
+- Text from models is never run or shown as it is: escape sequences are stripped, and in prompts
+  untrusted data sits between random delimiters.
+- Missions use git without hooks, fsmonitor or external diffs, do not trust the copy's `.git` file, and
+  apply a patch only if all of it applies.
 
-## Sicurezza
+The full analysis, with the remaining risks, is in [docs/SICUREZZA.md](docs/SICUREZZA.md) (Italian).
 
-- La configurazione viene solo da `$MAGI_CONFIG` o `~/.config/magi/magi.toml`, **mai dalla
-  cartella corrente**: un `magi.toml` dentro un repository scaricato non viene letto. Le chiavi
-  sconosciute sono un errore; backend e comandi non validi diventano avvisi all'avvio.
-- Le CLI dei modelli girano in una **cartella privata vuota** (`[security] isolate_cli`): non
-  leggono hook, `CLAUDE.md` o `AGENTS.md` del progetto. Non ricevono chiavi API, hanno un tempo
-  massimo (scaduto il quale muore tutto il loro gruppo di processi) e un output limitato.
-- Il router legge la sintassi della shell: separatori, a capo, `$(…)`, `sh -c`, `eval`, prefissi
-  come `env`, `xargs`, `timeout`, `find -delete` non lo aggirano.
-- Il testo dei modelli non è mai eseguito né mostrato così com'è: viene ripulito dalle sequenze di
-  escape, e nei prompt i dati non fidati sono chiusi fra delimitatori casuali. Anche la "versione
-  sicura" (`s` nella deliberazione) va nella riga di comando, da rileggere e confermare.
-- Le missioni scrivono solo in una copia separata; magi usa git senza hook, fsmonitor né diff
-  esterni, e non si fida del file `.git` della copia. Il lavoro entra nel progetto solo col tuo sì,
-  come modifiche ai file (mai un commit) e solo se la patch si applica tutta.
+## Structure
 
-L'analisi completa, con i problemi trovati e i rischi che restano, è in
-[docs/SICUREZZA.md](docs/SICUREZZA.md).
-
-## Struttura
-
-Un workspace Cargo di undici crate, ognuno con un solo compito; le dipendenze vanno solo verso il
-basso e un test lo verifica.
+A Cargo workspace of eleven crates; dependencies only point down, and a test checks it.
 
 ```
-crates/magi            binario: argomenti, --nodes, --ask, --vote, --missione
-crates/magi-tui        Ratatui e Crossterm: tasti, tema, disegno, ciclo eventi
-crates/magi-app        stato della shell ed eventi, senza libreria grafica
-crates/magi-mission    missioni: copia, scrittura, revisione, correzione, SEELE, decisione
-crates/magi-council    consiglio, SEELE, engine (decisioni condivise fra TUI e CLI)
-crates/magi-config     schema di magi.toml, caricamento, avvisi
-crates/magi-backends   le CLI dei modelli (claude, codex, agy, ollama, custom) come processi isolati
-crates/magi-shell      comandi dell'utente, interruzione, terminale diretto
-crates/magi-git        git senza effetti collaterali: ramo, stato, copie di lavoro
-crates/magi-router     lexer della shell, rischio, privacy, file che si eseguono da soli
-crates/magi-text       pulizia del testo esterno, recinti per i prompt, identificatori
+crates/magi            binary: arguments, --nodes, --ask, --vote, --mission
+crates/magi-tui        Ratatui and Crossterm: theme, views, event loop
+crates/magi-app        shell state and events, with no graphics library
+crates/magi-mission    missions: copy, plan, writing, review, SEELE, decision
+crates/magi-council    council, casting (who does what), SEELE, shared decisions
+crates/magi-config     magi.toml: schema, loading, warnings
+crates/magi-backends   the models' CLIs as isolated processes
+crates/magi-shell      the user's commands
+crates/magi-git        git without side effects, working copies
+crates/magi-router     shell lexer, risk, privacy, files that run by themselves
+crates/magi-text       cleaning of external text, fences for prompts, identifiers
 ```
 
 ```sh
-cargo test --workspace                  # 129 test, nessuna chiamata ai modelli
-cargo test -p magi-router               # un crate da solo
+cargo test --workspace                  # never calls a model
 cargo clippy --workspace --all-targets
 ```
 
-L'architettura (strati, flussi, punti di estensione, test) è in
-[docs/ARCHITETTURA.md](docs/ARCHITETTURA.md); il piano di sviluppo in [docs/PIANO.md](docs/PIANO.md).
+Architecture: [docs/ARCHITETTURA.md](docs/ARCHITETTURA.md); plan: [docs/PIANO.md](docs/PIANO.md) (both in Italian).

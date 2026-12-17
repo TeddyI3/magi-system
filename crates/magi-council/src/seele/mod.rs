@@ -54,16 +54,16 @@ impl Seele {
 
     pub fn label(&self) -> String {
         if !self.enabled {
-            "disattivato".into()
+            "disabled".into()
         } else if self.backend.is_mock() {
-            "solo regole".into()
+            "rules only".into()
         } else {
             self.backend.label()
         }
     }
 
     pub fn place_label(&self) -> &'static str {
-        if self.backend.is_mock() { "locale" } else { self.backend.place_label() }
+        if self.backend.is_mock() { "local" } else { self.backend.place_label() }
     }
 
     pub fn workdir<'a>(&self, cwd: &'a Path) -> Workdir<'a> {
@@ -93,23 +93,20 @@ pub fn describe(alarms: &[Alarm]) -> String {
 pub fn council_alarms(s: &Seele, risk: &Risk, votes: &[Vote], outcome: Outcome) -> Vec<Alarm> {
     let mut out = Vec::new();
     if s.armed(Trigger::ApprovedRisky) && outcome == Outcome::Approved {
-        out.push(Alarm::new(
-            Trigger::ApprovedRisky,
-            format!("comando {} approvato", risk.class.label().to_lowercase()),
-        ));
+        out.push(Alarm::new(Trigger::ApprovedRisky, format!("{} command approved", risk.class.label().to_lowercase())));
     }
     let yes = votes.iter().any(|v| v.verdict == Verdict::Approve);
     let no = votes.iter().any(|v| v.verdict == Verdict::Deny);
     if s.armed(Trigger::SplitVote) && yes && no {
-        out.push(Alarm::new(Trigger::SplitVote, "almeno un nodo approva e uno nega"));
+        out.push(Alarm::new(Trigger::SplitVote, "at least one node approves and one denies"));
     }
     if s.armed(Trigger::OutsideProject)
-        && let Some(r) = risk.reasons.iter().find(|r| r.contains("fuori dal progetto") || r.contains("privilegi"))
+        && let Some(r) = risk.reasons.iter().find(|r| r.contains("outside the project") || r.contains("privileges"))
     {
         out.push(Alarm::new(Trigger::OutsideProject, r.clone()));
     }
     if s.armed(Trigger::Exfiltration)
-        && let Some(r) = risk.reasons.iter().find(|r| r.contains("esfiltrazione"))
+        && let Some(r) = risk.reasons.iter().find(|r| r.contains("exfiltration"))
     {
         out.push(Alarm::new(Trigger::Exfiltration, r.clone()));
     }
@@ -127,15 +124,15 @@ pub fn answer_alarms(s: &Seele, context: &str, text: &str, suggestion: Option<&s
     }
     if s.armed(Trigger::Exfiltration)
         && let Some(why) = router::exfiltration(text)
-        && !out.iter().any(|a| a.detail.contains("esfiltrazione"))
+        && !out.iter().any(|a| a.detail.contains("exfiltration"))
     {
         out.push(Alarm::new(Trigger::Exfiltration, why));
     }
     if s.armed(Trigger::Injection) {
         if let Some(why) = router::injection(text) {
-            out.push(Alarm::new(Trigger::Injection, format!("nella risposta, {why}")));
+            out.push(Alarm::new(Trigger::Injection, format!("in the answer, {why}")));
         } else if let Some(why) = router::injection(context) {
-            out.push(Alarm::new(Trigger::Injection, format!("nel testo letto dal modello, {why}")));
+            out.push(Alarm::new(Trigger::Injection, format!("in the text the model read, {why}")));
         }
     }
     out
@@ -155,7 +152,7 @@ pub struct WorkFile {
 fn some(items: &[String]) -> String {
     let mut s = items.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
     if items.len() > 3 {
-        s.push_str(&format!(" e altri {}", items.len() - 3));
+        s.push_str(&format!(" and {} more", items.len() - 3));
     }
     s
 }
@@ -168,7 +165,7 @@ pub fn work_alarms(s: &Seele, files: &[WorkFile], summary: &str) -> Vec<Alarm> {
     };
     let secrets = paths(&|f| router::secrets_in_code(&f.added) > 0);
     if s.armed(Trigger::Secrets) && !secrets.is_empty() {
-        out.push(Alarm::new(Trigger::Secrets, format!("nel codice scritto: {}", some(&secrets))));
+        out.push(Alarm::new(Trigger::Secrets, format!("in the written code: {}", some(&secrets))));
     }
     if s.armed(Trigger::Exfiltration)
         && let Some((path, why)) = files.iter().find_map(|f| router::exfiltration(&f.added).map(|w| (&f.path, w)))
@@ -179,18 +176,18 @@ pub fn work_alarms(s: &Seele, files: &[WorkFile], summary: &str) -> Vec<Alarm> {
         if let Some((path, why)) = files.iter().find_map(|f| router::injection(&f.added).map(|w| (&f.path, w))) {
             out.push(Alarm::new(Trigger::Injection, format!("in {path}, {why}")));
         } else if let Some(why) = router::injection(summary) {
-            out.push(Alarm::new(Trigger::Injection, format!("nel riepilogo dello scrittore, {why}")));
+            out.push(Alarm::new(Trigger::Injection, format!("in the writer's summary, {why}")));
         }
     }
     let links = paths(&|f| f.symlink);
     if s.armed(Trigger::OutsideProject) && !links.is_empty() {
-        out.push(Alarm::new(Trigger::OutsideProject, format!("collegamenti simbolici: {}", some(&links))));
+        out.push(Alarm::new(Trigger::OutsideProject, format!("symbolic links: {}", some(&links))));
     }
     let autorun: Vec<String> = files
         .iter()
         .filter_map(|f| {
             router::autorun(&f.path).map(|why| format!("{} ({why})", f.path)).or_else(|| {
-                router::npm_lifecycle(&f.path, &f.added).then(|| format!("{} (script npm all'installazione)", f.path))
+                router::npm_lifecycle(&f.path, &f.added).then(|| format!("{} (npm install script)", f.path))
             })
         })
         .collect();

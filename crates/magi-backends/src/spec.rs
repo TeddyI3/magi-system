@@ -26,17 +26,17 @@ impl CommandSpec {
     /// Perché questa CLI non va usata, se c'è un motivo.
     pub fn problem(&self) -> Option<String> {
         let Some(prog) = self.argv.first() else {
-            return Some("argv è vuoto".into());
+            return Some("argv is empty".into());
         };
         if prog.contains('/') && !prog.starts_with('/') {
-            return Some(format!("«{prog}»: usa un percorso assoluto o un nome nel PATH"));
+            return Some(format!("\"{prog}\": use an absolute path or a name on PATH"));
         }
         let name = prog.rsplit('/').next().unwrap_or(prog);
         let placeholder = self.argv.iter().any(|a| a.contains("{prompt}") || a.contains("{system}"));
         if SHELLS.contains(&name) && placeholder {
             return Some(format!(
-                "«{name}» con {{prompt}}/{{system}}: il testo dei modelli finirebbe interpretato da una shell; \
-                 passa il prompt su stdin (stdin = true) o chiama il programma direttamente"
+                "\"{name}\" with {{prompt}}/{{system}}: a shell would interpret the models' text; pass the prompt on \
+         stdin (stdin = true) or call the program directly"
             ));
         }
         None
@@ -66,11 +66,11 @@ impl FromStr for Spec {
             ("codex", m) => Ok(Spec::Codex(m)),
             ("agy", m) => Ok(Spec::Agy(m)),
             ("ollama", Some(m)) => Ok(Spec::Ollama(m)),
-            ("ollama", None) => Err("«ollama» vuole il modello: ollama:<nome>".into()),
+            ("ollama", None) => Err("\"ollama\" needs a model: ollama:<name>".into()),
             ("cmd", Some(n)) => Ok(Spec::Cmd(n)),
-            ("cmd", None) => Err("«cmd» vuole un nome: cmd:<nome> con [commands.<nome>]".into()),
+            ("cmd", None) => Err("\"cmd\" needs a name: cmd:<name> with [commands.<name>]".into()),
             ("mock", None) => Ok(Spec::Mock),
-            _ => Err(format!("backend sconosciuto: «{s}»")),
+            _ => Err(format!("unknown backend: \"{s}\"")),
         }
     }
 }
@@ -88,7 +88,7 @@ fn available(spec: Spec, commands: &BTreeMap<String, CommandSpec>, probe: &Probe
     match spec {
         Spec::Claude(model) => probe.has("claude").then_some(Backend::Claude { model }),
         Spec::Codex(model) => probe.has("codex").then_some(Backend::Codex { model }),
-        Spec::Agy(model) => probe.has("agy").then_some(Backend::Agy { model }),
+        Spec::Agy(model) => (probe.has("agy") && probe.cage).then_some(Backend::Agy { model }),
         Spec::Ollama(model) => probe.has_ollama_model(&model).then_some(Backend::Ollama { model }),
         Spec::Cmd(name) => {
             let cmd = commands.get(&name)?;
@@ -105,7 +105,7 @@ pub fn problems(owner: &str, specs: &[String], commands: &BTreeMap<String, Comma
         match s.parse::<Spec>() {
             Err(e) => out.push(format!("{owner}: {e}")),
             Ok(Spec::Cmd(name)) if !commands.contains_key(&name) => {
-                out.push(format!("{owner}: cmd:{name} ma manca [commands.{name}]"));
+                out.push(format!("{owner}: cmd:{name} but [commands.{name}] is missing"));
             }
             Ok(_) => {}
         }
@@ -118,7 +118,7 @@ mod tests {
     use super::*;
 
     fn probe(programs: &[&str]) -> Probe {
-        Probe { programs: programs.iter().map(|s| s.to_string()).collect(), ollama_models: None }
+        Probe { programs: programs.iter().map(|s| s.to_string()).collect(), ollama_models: None, cage: true }
     }
 
     #[test]
@@ -135,6 +135,11 @@ mod tests {
         let specs = ["claude:opus", "ollama:qwen3:14b", "codex"].map(String::from);
         assert!(matches!(resolve(&specs, &BTreeMap::new(), &probe(&["codex"])), Backend::Codex { model: None }));
         assert!(resolve(&specs, &BTreeMap::new(), &probe(&[])).is_mock());
+        let agy = ["agy".to_string()];
+        assert!(matches!(resolve(&agy, &BTreeMap::new(), &probe(&["agy"])), Backend::Agy { .. }));
+        let open = Probe { cage: false, ..probe(&["agy"]) };
+        assert!(resolve(&agy, &BTreeMap::new(), &open).is_mock(), "no cage, no agy");
+        assert_eq!(open.warnings().len(), 1);
     }
 
     #[test]

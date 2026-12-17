@@ -59,7 +59,7 @@ fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
 fn error(stderr: &[u8]) -> String {
     let cleaned = text::clean(&String::from_utf8_lossy(stderr));
     let lines: Vec<&str> = cleaned.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let msg = if lines.is_empty() { "errore".to_string() } else { lines.join(" · ") };
+    let msg = if lines.is_empty() { "error".to_string() } else { lines.join(" · ") };
     format!("git: {}", text::one_line(&msg, 300))
 }
 

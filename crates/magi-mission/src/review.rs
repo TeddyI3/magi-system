@@ -29,9 +29,9 @@ impl Verdict {
 
     pub fn label(self) -> &'static str {
         match self {
-            Verdict::Approve => "APPROVA",
-            Verdict::Changes => "CHIEDE MODIFICHE",
-            Verdict::Reject => "RESPINGE",
+            Verdict::Approve => "APPROVES",
+            Verdict::Changes => "ASKS FOR CHANGES",
+            Verdict::Reject => "REJECTS",
         }
     }
 }
@@ -46,9 +46,9 @@ pub enum Severity {
 impl Severity {
     pub fn label(self) -> &'static str {
         match self {
-            Severity::High => "alta",
-            Severity::Medium => "media",
-            Severity::Low => "bassa",
+            Severity::High => "high",
+            Severity::Medium => "medium",
+            Severity::Low => "low",
         }
     }
 }
@@ -81,7 +81,7 @@ pub struct Review {
 impl Review {
     /// Il giudizio in testo, per lo scrittore e per SEELE.
     pub fn as_text(&self) -> String {
-        let mut s = format!("verdetto: {}\nsintesi: {}", self.verdict.label(), self.summary);
+        let mut s = format!("verdict: {}\nsummary: {}", self.verdict.label(), self.summary);
         for i in &self.issues {
             s.push_str(&format!("\n- [{}] {} — {}", i.severity.label(), i.place(), i.problem));
         }
@@ -122,14 +122,14 @@ pub fn schema() -> Value {
 /// Legge il giudizio anche se il JSON è circondato da altro testo. Un verdetto
 /// mancante o sconosciuto è un errore: meglio nessun giudizio che uno inventato.
 pub fn parse(raw: &str) -> Result<Review, String> {
-    let start = raw.find('{').ok_or("il revisore non ha risposto in JSON")?;
-    let end = raw.rfind('}').filter(|e| *e > start).ok_or("il revisore non ha risposto in JSON")?;
-    let v: Value = serde_json::from_str(&raw[start..=end]).map_err(|e| format!("JSON del revisore non valido: {e}"))?;
+    let start = raw.find('{').ok_or("the reviewer did not reply in JSON")?;
+    let end = raw.rfind('}').filter(|e| *e > start).ok_or("the reviewer did not reply in JSON")?;
+    let v: Value = serde_json::from_str(&raw[start..=end]).map_err(|e| format!("invalid reviewer JSON: {e}"))?;
     let verdict = match v["verdict"].as_str() {
         Some("approve") => Verdict::Approve,
         Some("changes") => Verdict::Changes,
         Some("reject") => Verdict::Reject,
-        other => return Err(format!("verdetto del revisore non valido: {other:?}")),
+        other => return Err(format!("invalid reviewer verdict: {other:?}")),
     };
     let mut issues: Vec<Issue> = v["issues"]
         .as_array()
@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(r.summary, "quasi");
         assert_eq!(r.issues.len(), 2, "un problema vuoto non conta");
         assert_eq!((r.issues[0].place(), r.issues[1].place()), ("b.py:12".to_string(), "a.py".to_string()));
-        assert!(r.as_text().contains("- [alta] b.py:12 — divisione per zero"));
+        assert!(r.as_text().contains("- [high] b.py:12 — divisione per zero"));
     }
 
     #[test]

@@ -8,6 +8,8 @@ use std::process::{Command, Stdio};
 pub struct Probe {
     pub programs: Vec<String>,
     pub ollama_models: Option<Vec<String>>,
+    /// Bubblewrap works: the CLIs that do not contain themselves can be used.
+    pub cage: bool,
 }
 
 impl Probe {
@@ -17,11 +19,24 @@ impl Probe {
         wanted.dedup();
         let programs: Vec<String> = wanted.into_iter().filter(|p| on_path(p)).collect();
         let ollama_models = programs.iter().any(|p| p == "ollama").then(list_ollama).flatten();
-        Probe { programs, ollama_models }
+        let cage = programs.iter().any(|p| p == "agy") && super::cage::works();
+        Probe { programs, ollama_models, cage }
     }
 
     pub fn has(&self, program: &str) -> bool {
         self.programs.iter().any(|p| p == program)
+    }
+
+    /// What the user should know about the CLIs of this machine.
+    pub fn warnings(&self) -> Vec<String> {
+        if self.has("agy") && !self.cage {
+            vec![
+                "agy is not used: it can write anywhere and bubblewrap (bwrap), which contains it, does not work here"
+                    .into(),
+            ]
+        } else {
+            Vec::new()
+        }
     }
 
     pub fn has_ollama_model(&self, model: &str) -> bool {

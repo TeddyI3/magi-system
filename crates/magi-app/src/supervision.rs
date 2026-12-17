@@ -1,7 +1,7 @@
 //! SEELE nell'app: si sveglia sugli allarmi, giudica in un thread, e il suo
 //! giudizio può solo fermare (un veto riporta la decisione all'utente).
 
-use super::view::{Ink, Seg};
+use super::view::{Ink, Row, Seg};
 use super::{App, Lamp, Msg, Target, Watch};
 use magi_backends::{Place, Reply};
 use magi_council::engine::{self, Responder};
@@ -12,8 +12,7 @@ use magi_router::Risk;
 impl App {
     fn alarm_log(&mut self, alarms: &[Alarm]) {
         let names = alarms.iter().map(|a| a.trigger.label()).collect::<Vec<_>>().join(", ");
-        self.screen
-            .log(vec![Seg::new("SEELE ", Ink::Seele).bold(), Seg::new(format!("si sveglia · {names}"), Ink::Soft)]);
+        self.screen.log(vec![Seg::new("SEELE ", Ink::Seele).bold(), Seg::new(format!("wakes · {names}"), Ink::Soft)]);
     }
 
     pub(super) fn wake_for_case(
@@ -54,7 +53,7 @@ impl App {
         let id = self.supervisor.next_review;
         self.supervisor.next_review += 1;
         self.alarm_log(&alarms);
-        self.screen.say(format!("{:<12}si sveglia: {}", "SEELE", seele::describe(&alarms)), Ink::Seele);
+        self.screen.push(Row::one(format!("SEELE wakes: {}", seele::describe(&alarms)), Ink::Seele).gutter(Ink::Seele));
         self.supervisor.lamp = Lamp::Reviewing;
         let s = self.supervisor.seele.clone();
         let tx = self.tx.clone();
@@ -79,8 +78,8 @@ impl App {
     }
 
     pub(super) fn on_ruling(&mut self, target: Target, result: Result<(Ruling, Reply), String>, place: Place) {
-        let ruling = result.map(|(ruling, reply)| {
-            self.usage.account(&reply, place);
+        let ruling = result.map(|(ruling, _)| {
+            self.usage.count(place);
             ruling
         });
         let ruling = seele::settle(&self.supervisor.seele, ruling);
@@ -111,10 +110,8 @@ impl App {
         if engine::runs_automatically(outcome, Some(&ruling)) {
             let (cmd, quorum) = (d.cmd.clone(), d.risk.class.quorum());
             self.deliberation = None;
-            self.screen.say(
-                format!("⟐ consiglio: 承認 approvato ({quorum}) · SEELE 異議なし: {}", ruling.reason()),
-                Ink::Good,
-            );
+            self.screen
+                .say(format!("◆ council: 承認 approved ({quorum}) · SEELE 異議なし: {}", ruling.reason()), Ink::Good);
             self.execute(cmd);
         }
     }
@@ -125,13 +122,16 @@ impl App {
             if held {
                 self.suggestion = None;
             }
-            let tail = if held { " · suggerimento ritirato" } else { "" };
-            self.screen.say(format!("{:<12}拒否 VETO: {}{tail}", "SEELE", ruling.reason()), Ink::Seele);
+            let tail = if held { " · suggestion withdrawn" } else { "" };
+            self.screen
+                .push(Row::one(format!("SEELE 拒否 veto: {}{tail}", ruling.reason()), Ink::Seele).gutter(Ink::Seele));
         } else {
             if held && let Some(s) = self.suggestion.as_mut() {
                 s.held = None;
             }
-            self.screen.say(format!("{:<12}異議なし: {}", "SEELE", ruling.reason()), Ink::Muted);
+            self.screen.push(
+                Row::one(format!("SEELE 異議なし no objection: {}", ruling.reason()), Ink::Muted).gutter(Ink::Seele),
+            );
         }
     }
 }

@@ -42,8 +42,8 @@ impl App {
 
     pub(super) fn on_vote(&mut self, case_id: u32, node: NodeId, result: Result<(Vote, Reply), String>, place: Place) {
         let vote = match result {
-            Ok((vote, reply)) => {
-                self.usage.account(&reply, place);
+            Ok((vote, _)) => {
+                self.usage.count(place);
                 vote
             }
             Err(e) => {
@@ -86,7 +86,7 @@ impl App {
         }
         if engine::runs_automatically(c.outcome, None) {
             self.deliberation = None;
-            self.screen.say(format!("⟐ consiglio: 承認 approvato ({quorum}) · {summary}"), Ink::Good);
+            self.screen.say(format!("◆ council: 承認 approved ({quorum}) · {summary}"), Ink::Good);
             self.execute(cmd);
         }
     }
@@ -96,7 +96,7 @@ impl App {
         let decided = d.outcome.is_some();
         match key {
             Key::Esc | Key::Char('n') => {
-                self.screen.say("⟐ consiglio: comando annullato", Ink::Muted);
+                self.screen.say("◆ council: command cancelled", Ink::Muted);
                 self.close_deliberation();
             }
             // La versione sicura viene da un modello: va nella riga di comando,
@@ -105,12 +105,12 @@ impl App {
                 let safer = d.safer.clone().unwrap_or_default();
                 self.close_deliberation();
                 self.editor.set(safer);
-                self.screen.say("⟐ versione sicura nella riga di comando: rileggila e premi Invio", Ink::Good);
+                self.screen.say("◆ safer version placed on the command line: read it, then press Enter", Ink::Good);
             }
             Key::Char('y' | '!') if decided => {
                 let cmd = d.cmd.clone();
-                self.screen.log(vec![Seg::new("prevaricato dall'utente", Ink::Alert)]);
-                self.screen.say("⟐ consiglio prevaricato: esecuzione su tua responsabilità", Ink::Alert);
+                self.screen.log(vec![Seg::new("overridden by the user", Ink::Alert)]);
+                self.screen.say("◆ council overridden: running on your responsibility", Ink::Alert);
                 self.close_deliberation();
                 self.execute(cmd);
             }

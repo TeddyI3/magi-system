@@ -14,7 +14,11 @@ magi-app.workspace = true
 magi-backends.workspace = true
 magi-council.workspace = true
 magi-mission.workspace = true
+magi-router.workspace = true
 magi-shell.workspace = true
+
+[dev-dependencies]
+magi-config.workspace = true
 
 [lints]
 workspace = true

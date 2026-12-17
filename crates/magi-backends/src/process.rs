@@ -71,7 +71,7 @@ impl<'a> Job<'a> {
 }
 
 pub fn run(job: &Job) -> Result<Output> {
-    let (prog, args) = job.argv.split_first().ok_or_else(|| anyhow!("comando vuoto"))?;
+    let (prog, args) = job.argv.split_first().ok_or_else(|| anyhow!("empty command"))?;
     let mut cmd = Command::new(prog);
     for var in API_KEY_VARS {
         cmd.env_remove(var);
@@ -87,7 +87,7 @@ pub fn run(job: &Job) -> Result<Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    let mut child = cmd.spawn().with_context(|| format!("avvio di {prog}"))?;
+    let mut child = cmd.spawn().with_context(|| format!("starting {prog}"))?;
     let group = child.id();
 
     if let (Some(text), Some(mut pipe)) = (job.stdin, child.stdin.take()) {
@@ -110,9 +110,9 @@ pub fn run(job: &Job) -> Result<Output> {
             let _ = child.kill();
             let _ = child.wait();
             if cancelled {
-                bail!("{prog}: interrotto");
+                bail!("{prog}: interrupted");
             }
-            bail!("{prog}: nessuna risposta in {} s", job.timeout.as_secs());
+            bail!("{prog}: no reply within {} s", job.timeout.as_secs());
         }
         std::thread::sleep(Duration::from_millis(50));
     };
@@ -155,10 +155,10 @@ impl PrivateDir {
             match std::fs::DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Ok(PrivateDir { path }),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e).context("cartella temporanea privata"),
+                Err(e) => return Err(e).context("private temporary folder"),
             }
         }
-        bail!("impossibile creare una cartella temporanea privata")
+        bail!("cannot create a private temporary folder")
     }
 
     pub fn path(&self) -> &Path {
@@ -194,9 +194,9 @@ mod tests {
             std::env::set_var("OPENAI_API_KEY", "sk-prova");
             std::env::set_var("GEMINI_API_KEY", "prova");
         }
-        let script = "echo ${ANTHROPIC_API_KEY:-nessuna}${OPENAI_API_KEY}${GEMINI_API_KEY}";
+        let script = "echo ${ANTHROPIC_API_KEY:-none}${OPENAI_API_KEY}${GEMINI_API_KEY}";
         let out = run(&Job::new(&sh(script), Path::new("/"), Duration::from_secs(5))).unwrap();
-        assert_eq!(out.stdout.trim(), "nessuna");
+        assert_eq!(out.stdout.trim(), "none");
     }
 
     #[test]
@@ -225,7 +225,7 @@ mod tests {
                 flag.store(true, Ordering::Relaxed);
             });
             let err = run(&Job::new(&argv, dir.path(), Duration::from_secs(30)).cancel(Some(&flag))).unwrap_err();
-            assert!(err.to_string().contains("interrotto"));
+            assert!(err.to_string().contains("interrupted"));
         });
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(2500));

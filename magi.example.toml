@@ -1,86 +1,128 @@
-# MAGI — configurazione d'esempio.
-# Copia in ~/.config/magi/magi.toml (oppure indica un file con $MAGI_CONFIG) e modifica.
-# Un magi.toml nella cartella corrente non viene mai letto: un repository scaricato non
-# può cambiare i modelli, definire comandi o spegnere SEELE. Le chiavi sconosciute sono
-# un errore, così un refuso non passa inosservato.
+# MAGI — example configuration.
+# Copy it to ~/.config/magi/magi.toml (or point $MAGI_CONFIG at a file) and edit it.
+# A magi.toml in the current folder is never read: a downloaded repository cannot change
+# the models, define commands or switch SEELE off. Unknown keys are errors, so a typo
+# does not go unnoticed.
 
-shell = "/bin/sh"            # interprete per i comandi: <shell> -c "<cmd>"
-budget_usd = 2.00            # tetto indicativo (stime di costo riportate dalle CLI)
-complexity_threshold = 0.6   # domande più complesse → MELCHIOR
-timeout_secs = 180           # attesa massima per una risposta da una CLI
+shell = "/bin/sh"            # runs your commands: <shell> -c "<cmd>"
+complexity_threshold = 0.6   # questions above this go to MELCHIOR
+timeout_secs = 180           # longest wait for a vote or an answer
 
-# Programmi che prendono il terminale intero: girano fuori dalla TUI.
+# The model that runs on this machine, as a backend. Wherever a list below says "local",
+# it means this one: the dispatcher and SEELE use it as soon as you choose it. While it is
+# unset they use the next backend in their list.
+# local_model = "ollama:gemma4:12b"
+
+# Programs that take the whole terminal: they run outside the TUI.
 interactive = ["vim", "nvim", "nano", "less", "man", "htop", "btop", "ssh", "tmux", "lazygit",
                "python3", "claude", "codex", "agy", "ollama"]
 
-# Ogni nodo prova i backend in ordine e usa il primo la cui CLI è installata.
-#   claude[:modello]   Claude Code       claude -p, nessuno strumento (alias: opus, sonnet, haiku)
-#   codex[:modello]    OpenAI Codex      codex exec --sandbox read-only
-#   agy[:modello]      Antigravity       agy -p --mode plan (vedi: agy models)
-#   ollama:<modello>   modello locale    ollama run
-#   cmd:<nome>         CLI personalizzata, definita sotto in [commands.<nome>]
-#   mock               regole deterministiche, nessun modello
-# Conviene dare ai tre nodi famiglie diverse: i voti sono più indipendenti.
+# Every node tries its backends in order and uses the first whose CLI is installed.
+#   local              the model named in local_model
+#   claude[:model]     Claude Code       claude -p, no tools (aliases: opus, sonnet, haiku)
+#   codex[:model]      OpenAI Codex      codex exec --sandbox read-only
+#   agy[:model]        Antigravity       agy -p in a read-only cage (see: agy models; needs bubblewrap)
+#   ollama:<model>     local model       ollama run
+#   cmd:<name>         your own CLI, defined below in [commands.<name>]
+#   mock               fixed rules, no model
+# Give the three nodes different families: their votes are more independent.
 
-[nodes.melchior]   # lo scienziato: pianifica, ragiona
+[nodes.melchior]   # the scientist: plans, reasons
 backends = ["claude:opus", "agy", "codex", "mock"]
 effort = "medium"
 
-[nodes.balthasar]  # la madre: custode di sicurezza e privacy
+[nodes.balthasar]  # the mother: guardian of safety and privacy
 backends = ["codex", "claude:haiku", "agy", "mock"]
 effort = "low"
 
-[nodes.casper]     # la donna: intuito pratico, risposte rapide
+[nodes.casper]     # the woman: practical intuition, quick answers
 backends = ["agy", "claude:haiku", "codex", "mock"]
 effort = "low"
 
-# SEELE: il supervisore sopra il consiglio. Dorme finché non scatta un allarme
-# (le regole sono nel codice, nessun modello le può spegnere); allora esamina la
-# decisione e può solo fermarla: lascia passare o pone il veto, mai approva.
-# Se il modello locale non c'è, usa il primo modello predefinito disponibile.
+# Missions (:mission in the shell, magi --mission): the most competent node designs the
+# solution, the most competent one writes it in a separate copy of the project (a git
+# worktree at the last commit), the most competent one from another family supervises.
+# SEELE looks if an alarm fires, and nothing enters the project without your yes (never as
+# a commit).
+[mission]
+# "auto" gives the role to the most competent node for the request; a name (melchior |
+# balthasar | casper) fixes it. Only claude and codex may write: claude runs in restricted
+# mode (no shell, no network, files only inside the copy), codex in its sandbox (writes only
+# inside the copy, no network, but its commands can read files outside). agy writes outside
+# the folder too, so it can only plan and review.
+planner = "auto"
+writer = "auto"
+reviewer = "auto"
+# plan = true           # always plan; false: never; unset: the dispatcher decides
+rounds = 2              # writing → review rounds at most (1 = no fixes)
+effort = "medium"       # reasoning effort of the three roles
+timeout_secs = 900      # longest wait for each step
+# dir = "/absolute/path"   # where the copies are made (default: ~/.local/state/magi/missions)
+
+# The dispatcher reads the request and proposes who does what. The rules in the code have the
+# last word: no writer outside claude and codex, no reviewer of the writer's own family when
+# there is another one. If it is disabled or does not answer, the highest skill wins.
+[dispatcher]
+enabled = true
+backends = ["local", "claude:haiku", "mock"]
+effort = "low"
+timeout_secs = 60
+
+# What each model is good at, from 0 to 10. The dispatcher reads these lines, so good_at
+# counts as much as the numbers. The built-in values are only a starting guess, not a
+# measurement: correct them with what you see. A key is a family (claude, codex, agy) or a
+# model (claude:opus).
+#
+# [skills.claude]
+# plan = 9
+# code = 9
+# review = 8
+# good_at = "architecture, changes across many files, refactoring, clear explanations"
+#
+# [skills.codex]
+# plan = 8
+# code = 8
+# review = 9
+# good_at = "finding bugs, algorithms, tests, scripts and systems code"
+#
+# [skills.agy]
+# plan = 8
+# code = 7
+# review = 7
+# good_at = "web interfaces and visual design, reading very large codebases"
+
+# SEELE: the supervisor above the council. It sleeps until an alarm fires (the rules are in
+# the code, no model can switch them off); then it examines the decision and can only stop
+# it: it lets it pass or vetoes it, it never approves.
 [seele]
 enabled = true
-backends = ["ollama:qwen3:14b", "claude:haiku", "codex", "agy", "mock"]
+backends = ["local", "claude:haiku", "codex", "agy", "mock"]
 effort = "low"
-on_unavailable = "ask"   # se SEELE non risponde: "ask" chiede a te, "allow" lascia passare
+on_unavailable = "ask"   # if SEELE does not answer: "ask" asks you, "allow" lets it pass
 triggers = [
-  "approved_risky",    # il consiglio approva un comando rischioso
-  "split_vote",        # un nodo approva e un altro nega
-  "outside_project",   # file fuori dal progetto o privilegi elevati
-  "risky_suggestion",  # una risposta suggerisce un comando rischioso
-  "exfiltration",      # chiavi, .env o credenziali dirette in rete
-  "injection",         # istruzioni rivolte ai modelli, nella risposta o nel testo letto
-  "secrets",           # segreti in una domanda (se SEELE è locale risponde lui) o nel codice di una missione
-  "auto_run",          # una missione tocca file che si eseguono da soli: CI, hook, script di build
+  "approved_risky",    # the council approves a risky command
+  "split_vote",        # one node approves and another denies
+  "outside_project",   # files outside the project, or elevated privileges
+  "risky_suggestion",  # an answer suggests a risky command
+  "exfiltration",      # keys, .env or credentials heading for the network
+  "injection",         # instructions aimed at models, in the answer or in the text it read
+  "secrets",           # secrets in a question (a local SEELE answers it) or in a mission's code
+  "auto_run",          # a mission touches files that run by themselves: CI, hooks, build scripts
 ]
 
-# Missioni (:missione nella shell, magi --missione): un nodo scrive in una copia separata del
-# progetto (git worktree, all'ultimo commit), un nodo di un'altra famiglia rivede il diff, SEELE
-# controlla se scatta un allarme, e niente entra nel progetto senza il tuo sì (mai come commit).
-# Lo scrittore deve usare claude o codex: claude gira in modalità ristretta (niente Bash né rete,
-# file solo nella copia), codex nella sua sandbox (scrive solo nella copia, senza rete, ma i suoi
-# comandi possono leggere file fuori). agy non può scrivere: scrive anche fuori dalla cartella.
-[mission]
-writer = "melchior"     # chi scrive (melchior | balthasar | casper)
-reviewer = "balthasar"  # chi rivede: meglio una famiglia diversa dallo scrittore
-rounds = 2              # giri scrittura → revisione al massimo (1 = nessuna correzione)
-effort = "medium"       # sforzo di ragionamento per scrivere e rivedere
-timeout_secs = 900      # attesa massima per ogni scrittura e ogni revisione
-# dir = "/percorso/assoluto"   # dove nascono le copie (predefinito: ~/.local/state/magi/missioni)
-
 [security]
-# Le CLI dei modelli girano in una cartella vuota e privata invece che nel progetto:
-# niente hook, CLAUDE.md, AGENTS.md o regole del repository. Il contesto lo passa magi.
+# The models' CLIs run in an empty private folder instead of the project: no hooks, CLAUDE.md,
+# AGENTS.md or rules from the repository. magi passes the context itself.
 isolate_cli = true
 
-# Qualsiasi altra CLI. Segnaposto in argv: {prompt} {system}. Ogni segnaposto diventa
-# un solo argomento: una shell (sh -c "… {prompt}") viene rifiutata, perché finirebbe
-# per interpretare il testo dei modelli. Programma per nome nel PATH o percorso assoluto.
-# Con stdin = true il prompt arriva su stdin invece che in {prompt}.
-# local = true dice a magi che il modello gira sulla macchina (niente oscuramento).
+# Any other CLI. Placeholders in argv: {prompt} {system}. Each one becomes a single argument:
+# a shell (sh -c "… {prompt}") is refused, because it would interpret the models' text. The
+# program is a name on PATH or an absolute path. With stdin = true the prompt arrives on
+# stdin instead of {prompt}. local = true tells magi that the model runs on this machine
+# (nothing is redacted).
 #
 # [commands.llama]
-# argv = ["llama-cli", "-m", "/percorso/modello.gguf", "-no-cnv", "-p", "{prompt}"]
+# argv = ["llama-cli", "-m", "/path/to/model.gguf", "-no-cnv", "-p", "{prompt}"]
 # local = true
 #
-# Poi, per esempio:  [seele]  backends = ["cmd:llama", "claude:haiku", "mock"]
+# Then, for example:  local_model = "cmd:llama"

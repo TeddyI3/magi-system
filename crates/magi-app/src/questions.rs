@@ -2,10 +2,10 @@
 //! [`engine::plan_question`]; la risposta viene ripulita, mostrata e, se
 //! scatta un allarme, il suo suggerimento resta trattenuto finché SEELE non giudica.
 
-use super::view::{Ink, Row, Seg};
+use super::view::{self, Ink, Row, Seg};
 use super::{App, Lamp, Msg, NodeState, Suggestion};
 use magi_backends::{Place, Reply};
-use magi_council::engine::{self, Budget, QuestionPlan, Responder};
+use magi_council::engine::{self, QuestionPlan, Responder};
 use magi_council::seele;
 
 /// Righe del terminale mandate come contesto insieme alla domanda.
@@ -17,20 +17,16 @@ impl App {
             return;
         }
         if magi_router::looks_like_work(&question) {
-            self.screen.say(
-                "  suggerimento: per far scrivere il codice e farlo rivedere da un altro nodo usa :missione <richiesta>",
-                Ink::Muted,
-            );
+            self.screen
+                .say("  tip: to have code written and reviewed by different nodes, use :mission <request>", Ink::Muted);
         }
         let context = self.context();
-        let budget = Budget { spent_usd: self.usage.spent_usd, limit_usd: self.cfg.budget_usd };
         let plan = engine::plan_question(
             &question,
             &context,
             &self.nodes,
             &self.supervisor.seele,
             self.cfg.complexity_threshold,
-            budget,
         );
         self.announce(&plan);
         let place = match plan.responder {
@@ -62,7 +58,7 @@ impl App {
         let rows = &self.screen.rows;
         let recent: Vec<String> = rows[rows.len().saturating_sub(CONTEXT_LINES)..].iter().map(Row::text).collect();
         format!(
-            "directory: {}\nramo git: {}\nultimo codice di uscita: {}\nultime righe del terminale:\n{}",
+            "directory: {}\ngit branch: {}\nlast exit code: {}\nlast terminal lines:\n{}",
             self.session.short_cwd(),
             self.session.branch.as_deref().unwrap_or("-"),
             self.session.last_exit,
@@ -77,10 +73,10 @@ impl App {
                 let why = plan.local_reason.clone().unwrap_or_default();
                 let label = self.supervisor.seele.label();
                 self.screen.push(Row::new(vec![
-                    Seg::new("⟐ ROUTER ", Ink::Muted),
+                    Seg::new("◆ ROUTER ", Ink::Muted),
                     Seg::new(format!("{why} → "), Ink::Muted),
                     Seg::new("SEELE", Ink::Seele).bold(),
-                    Seg::new(format!(" ({label} · locale, nulla lascia la macchina)"), Ink::Muted),
+                    Seg::new(format!(" ({label} · local, nothing leaves this machine)"), Ink::Muted),
                 ]));
             }
             Responder::Node(id) => {
@@ -88,18 +84,17 @@ impl App {
                 if plan.redacted > 0 {
                     self.screen.log(vec![
                         Seg::new("BALTHASAR ", Ink::Privacy),
-                        Seg::new(format!("oscurati {} segreti prima del cloud", plan.redacted), Ink::Soft),
+                        Seg::new(format!("{} secrets redacted before the cloud", plan.redacted), Ink::Soft),
                     ]);
                 }
-                if plan.over_budget {
-                    self.screen.log(vec![Seg::new("budget superato · nessun modello locale", Ink::Alert)]);
-                }
-                self.screen.push(Row::new(vec![
-                    Seg::new("⟐ ROUTER ", Ink::Muted),
-                    Seg::new(format!("complessità {:.2} → ", plan.complexity), Ink::Muted),
-                    Seg::new(id.name(), Ink::Who(plan.responder)).bold(),
-                    Seg::new(format!(" ({} · {})", node.backend.label(), node.backend.place_label()), Ink::Muted),
-                ]));
+                self.screen.push(
+                    Row::new(vec![
+                        Seg::new(id.name(), Ink::Who(plan.responder)).bold(),
+                        Seg::new(format!(" · {} · {}", node.backend.label(), node.backend.place_label()), Ink::Muted),
+                    ])
+                    .gutter(Ink::Who(plan.responder))
+                    .right(Seg::new(format!("complexity {:.2}", plan.complexity), Ink::Muted)),
+                );
             }
         }
         let who = plan.responder;
@@ -124,21 +119,22 @@ impl App {
                 if let Responder::Node(id) = by {
                     self.node_state[id.index()] = NodeState::Error;
                 }
-                self.screen.say(format!("{}: {}", by.name(), magi_text::one_line(&e, 300)), Ink::Alert);
+                self.screen.push(Row::one(magi_text::one_line(&e, 300), Ink::Alert).gutter(Ink::Alert));
+                if magi_backends::refused(&e) {
+                    self.screen.say(
+                        "  often a false positive (cybersecurity, biology): ↑ recalls the question so you can rephrase it",
+                        Ink::Accent,
+                    );
+                }
                 return;
             }
         };
-        self.usage.account(&reply, place);
+        self.usage.count(place);
         let body = magi_text::clean(&reply.text);
         self.render_answer(by, &body);
         if reply.output_tokens > 0 {
-            let cost = if place == Place::Cloud && reply.cost_usd > 0.0 {
-                format!(" · ~${:.4}", reply.cost_usd)
-            } else {
-                String::new()
-            };
-            let usage = format!("{}{} tok in / {} out{cost}", " ".repeat(12), reply.input_tokens, reply.output_tokens);
-            self.screen.push(Row::one(usage, Ink::Muted));
+            let usage = format!("{} tokens in · {} out", reply.input_tokens, reply.output_tokens);
+            self.screen.push(Row::one(usage, Ink::Muted).gutter(Ink::Who(by)));
         }
         let found = engine::suggestion(&body);
         // Le risposte del consiglio passano dalle regole di SEELE; le sue no.
@@ -153,19 +149,17 @@ impl App {
         }
     }
 
-    /// La risposta riga per riga: nome di chi parla, testo, blocchi di codice in evidenza.
+    /// The answer line by line, with the speaker's colour on the left edge.
     fn render_answer(&mut self, by: Responder, body: &str) {
         let mut in_code = false;
-        let mut first = true;
         for raw in body.lines() {
             if raw.trim_start().starts_with("```") {
                 in_code = !in_code;
                 continue;
             }
-            let prefix = if first { format!("{:<12}", by.name()) } else { " ".repeat(12) };
-            first = false;
-            let text = if in_code { Seg::new(format!("  {raw}"), Ink::Good) } else { Seg::new(raw, Ink::Soft) };
-            self.screen.push(Row::new(vec![Seg::new(prefix, Ink::Who(by)).bold(), text]));
+            let row =
+                if in_code { Row::new(vec![Seg::new(format!(" {raw} "), Ink::Code)]) } else { view::markdown(raw) };
+            self.screen.push(row.gutter(Ink::Who(by)));
         }
     }
 }

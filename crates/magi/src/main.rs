@@ -11,16 +11,16 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-const HELP: &str = "magi — shell con un consiglio di modelli (via CLI locali)
+const HELP: &str = "magi — a shell with a council of models (through local CLIs)
 
-  magi                 avvia la shell
-  magi --nodes         mostra le CLI trovate e il backend di ogni nodo
-  magi --ask \"...\"     chiede al consiglio ed esce (senza TUI)
-  magi --vote \"cmd\"    fa votare il consiglio su un comando ed esce (non lo esegue)
-  magi --missione \"…\"  un nodo scrive in una copia del progetto, un altro rivede;
-                       alla fine chiede se applicare (a), tenere la copia (t) o scartarla (r)
+  magi                 start the shell
+  magi --nodes         show the CLIs found and the backend of every node
+  magi --ask \"...\"     ask the council and exit (no TUI)
+  magi --vote \"cmd\"    have the council vote on a command and exit (it is never run)
+  magi --mission \"…\"   plan, write in a copy of the project, review; then it asks whether
+                       to apply (a), keep the copy (k) or discard it (x)
 
-configurazione: $MAGI_CONFIG oppure ~/.config/magi/magi.toml (mai la cartella corrente)";
+configuration: $MAGI_CONFIG or ~/.config/magi/magi.toml (never the current folder)";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,16 +35,17 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let loaded = magi_config::load();
+    let mut loaded = magi_config::load();
     if let Some(e) = &loaded.error {
-        eprintln!("magi.toml non valido, uso i valori predefiniti: {e}");
+        eprintln!("invalid magi.toml, using the defaults: {e}");
     }
     let probe = Probe::detect(&loaded.config.commands);
-    let (nodes, seele) = engine::assemble(&loaded.config, &probe);
+    loaded.warnings.extend(probe.warnings());
+    let (nodes, seele, dispatcher) = engine::assemble(&loaded.config, &probe);
 
     if has("--nodes") {
-        loaded.warnings.iter().for_each(|w| eprintln!("attenzione: {w}"));
-        cli::nodes(&nodes, &seele, &probe);
+        loaded.warnings.iter().for_each(|w| eprintln!("warning: {w}"));
+        cli::nodes(&nodes, &seele, &dispatcher, &probe);
         return Ok(());
     }
     if let Some(q) = value("--ask") {
@@ -65,14 +66,14 @@ fn main() -> Result<()> {
         }
         Ok(())
     };
-    if has("--missione") || has("--mission") {
-        let brief = value("--missione").or_else(|| value("--mission")).unwrap_or_default();
+    if has("--mission") || has("--missione") {
+        let brief = value("--mission").or_else(|| value("--missione")).unwrap_or_default();
         on(&[SIGINT, SIGTERM, SIGHUP])?;
-        return cli::mission(&brief, &loaded.config, &nodes, &seele, &stop);
+        return cli::mission(&brief, loaded.config, nodes, seele, dispatcher, &stop);
     }
     on(&[SIGTERM, SIGHUP])?;
 
-    let mut app = App::new(loaded.config.clone(), nodes, seele);
+    let mut app = App::new(loaded.config.clone(), nodes, seele, dispatcher);
     magi_tui::banner(
         &mut app,
         &magi_tui::Startup {
