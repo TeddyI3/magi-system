@@ -1,11 +1,11 @@
-//! Testo che non controlliamo (output dei comandi, errori delle CLI, risposte
-//! dei modelli, file letti):
+//! Text we do not control (output of commands, errors of the CLIs, replies of the
+//! models, files that were read):
 //!
-//! - [`clean`]: lo ripulisce prima che arrivi al terminale;
-//! - [`fence`]: lo recinta nei prompt, così non si fa passare per istruzioni;
-//! - [`ids`]: identificatori casuali, per i recinti e le cartelle temporanee.
+//! - [`mod@clean`]: cleans it before it reaches the terminal;
+//! - [`fence`]: fences it in the prompts, so it cannot pass for instructions;
+//! - [`ids`]: random identifiers, for the fences and the temporary folders.
 //!
-//! Nessuna dipendenza: è lo strato più basso del workspace.
+//! No dependencies: it is the lowest layer of the workspace.
 
 pub mod clean;
 pub mod fence;

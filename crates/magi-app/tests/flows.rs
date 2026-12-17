@@ -1,5 +1,5 @@
-//! L'app intera senza terminale e senza modelli: tasti simulati, consiglio e
-//! SEELE in modalità demo. Possibile perché l'app non dipende dall'interfaccia.
+//! The whole app without a terminal and without models: simulated keys, council
+//! and SEELE in demo mode. Possible because the app does not depend on the interface.
 
 use magi_app::{App, Key, Mode, NodeState, Stage, Tab};
 use magi_backends::Backend;
@@ -29,11 +29,11 @@ fn type_line(app: &mut App, line: &str) {
     app.on_key(Key::Enter);
 }
 
-/// Smista i messaggi finché la condizione non è vera (al massimo 10 secondi).
+/// Dispatches messages until the condition holds (10 seconds at most).
 fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
     let start = Instant::now();
     while !done(app) {
-        assert!(start.elapsed() < Duration::from_secs(10), "tempo scaduto");
+        assert!(start.elapsed() < Duration::from_secs(10), "time is up");
         std::thread::sleep(Duration::from_millis(10));
         app.drain();
     }
@@ -49,39 +49,39 @@ fn simple_cd_moves_compound_cd_does_not() {
     let start = app.session.cwd.clone();
     type_line(&mut app, "cd / && true");
     settle(&mut app, |a| a.running.is_none());
-    assert_eq!(app.session.cwd, start, "una riga composta va intera alla shell");
+    assert_eq!(app.session.cwd, start, "a compound line goes whole to the shell");
     assert!(app.screen.log.iter().any(|e| e.row.text().contains("only affects that line")));
 
     type_line(&mut app, "cd /");
     assert_eq!(app.session.cwd, std::path::PathBuf::from("/"));
     type_line(&mut app, "cd -");
-    assert_eq!(app.session.cwd, start, "cd - usa la cartella precedente della sessione");
+    assert_eq!(app.session.cwd, start, "cd - uses the session's previous folder");
 }
 
 #[test]
 fn commands_run_and_history_remembers_them() {
     let mut app = demo_app();
-    type_line(&mut app, "echo ciao-magi");
-    settle(&mut app, |a| a.running.is_none() && screen_text(a).contains("\nciao-magi"));
+    type_line(&mut app, "echo hello-magi");
+    settle(&mut app, |a| a.running.is_none() && screen_text(a).contains("\nhello-magi"));
     assert_eq!(app.session.last_exit, 0);
     app.on_key(Key::Up);
-    assert_eq!(app.editor.text(), "echo ciao-magi");
+    assert_eq!(app.editor.text(), "echo hello-magi");
 }
 
 #[test]
 fn risky_commands_go_to_the_council_and_s_never_executes() {
     let mut app = demo_app();
-    type_line(&mut app, "rm -rf ./cartella-di-prova-magi");
-    assert!(app.deliberation.is_some(), "un comando distruttivo apre la deliberazione");
+    type_line(&mut app, "rm -rf ./magi-test-folder");
+    assert!(app.deliberation.is_some(), "a destructive command opens the vote");
     settle(&mut app, |a| a.deliberation.as_ref().is_some_and(|d| d.outcome.is_some()));
     let d = app.deliberation.as_ref().unwrap();
-    assert_eq!(d.outcome, Some(Outcome::Conditional), "in demo: 1 approva, 2 condizionati");
-    assert_eq!(d.safer.as_deref(), Some("gio trash ./cartella-di-prova-magi"));
+    assert_eq!(d.outcome, Some(Outcome::Conditional), "in demo mode: 1 approves, 2 conditional");
+    assert_eq!(d.safer.as_deref(), Some("gio trash ./magi-test-folder"));
 
     app.on_key(Key::Char('s'));
     assert!(app.deliberation.is_none());
-    assert!(app.running.is_none(), "la versione sicura non parte da sola");
-    assert_eq!(app.editor.text(), "gio trash ./cartella-di-prova-magi");
+    assert!(app.running.is_none(), "the safer version does not run by itself");
+    assert_eq!(app.editor.text(), "gio trash ./magi-test-folder");
     assert!(app.node_state.iter().all(|s| *s == NodeState::Idle));
 }
 
@@ -99,22 +99,22 @@ fn escape_cancels_a_deliberation() {
 #[test]
 fn answers_offer_a_suggestion_that_tab_inserts() {
     let mut app = demo_app();
-    type_line(&mut app, "?? comando per vedere la data");
+    type_line(&mut app, "?? command to see the date");
     settle(&mut app, |a| a.suggestion.is_some());
-    assert!(app.suggestion.as_ref().unwrap().held.is_none(), "nessun allarme: niente da trattenere");
+    assert!(app.suggestion.as_ref().unwrap().held.is_none(), "no alarm: nothing to hold");
     app.on_key(Key::Tab);
     assert_eq!(app.editor.text(), "magi --nodes");
-    assert!(app.running.is_none(), "Tab inserisce, non esegue");
+    assert!(app.running.is_none(), "Tab inserts, it does not run");
 }
 
-// ── missioni ────────────────────────────────────────────────────────────────
+// ── missions ────────────────────────────────────────────────────────────────
 
-/// Un repository vero con un primo commit.
+/// A real repository with a first commit.
 fn git_repo() -> PrivateDir {
     let dir = PrivateDir::new().unwrap();
     let git = |args: &[&str]| {
         let out = Command::new("git")
-            .args(["-c", "user.name=prova", "-c", "user.email=prova@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"])
             .args(["-c", "core.hooksPath=/dev/null"])
             .args(args)
             .current_dir(dir.path())
@@ -123,13 +123,13 @@ fn git_repo() -> PrivateDir {
         assert!(out.status.success(), "git {args:?}");
     };
     git(&["init", "-q"]);
-    std::fs::write(dir.file("README.md"), "progetto\n").unwrap();
+    std::fs::write(dir.file("README.md"), "project\n").unwrap();
     git(&["add", "-A"]);
-    git(&["commit", "-qm", "inizio"]);
+    git(&["commit", "-qm", "start"]);
     dir
 }
 
-/// L'app demo, con le copie delle missioni in una cartella temporanea, dentro `project`.
+/// The demo app, with the mission copies in a temporary folder, inside `project`.
 fn mission_app(state: &Path, project: &Path) -> App {
     let mut cfg = Config::default();
     cfg.mission.dir = Some(state.to_path_buf());
@@ -226,7 +226,7 @@ fn missions_need_a_repository_and_give_the_request_back() {
 #[test]
 fn work_disguised_as_a_question_gets_a_hint() {
     let mut app = demo_app();
-    type_line(&mut app, "?? crea una webapp per le note");
+    type_line(&mut app, "?? build a web app for notes");
     assert!(screen_text(&app).contains(":mission"));
     settle(&mut app, |a| a.node_state.iter().all(|s| *s == NodeState::Idle));
 }

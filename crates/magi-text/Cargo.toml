@@ -1,6 +1,6 @@
 [package]
 name = "magi-text"
-description = "Testo non fidato: pulizia per il terminale, recinti per i prompt, identificatori casuali"
+description = "Untrusted text: cleaning for the terminal, fences for the prompts, random identifiers"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

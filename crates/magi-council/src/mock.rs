@@ -1,9 +1,9 @@
-//! I nodi senza CLI rispondono con regole fisse: la shell resta usabile e le
-//! deliberazioni si possono provare anche senza alcun modello.
+//! Nodes without a CLI reply with fixed rules: the shell stays usable and votes can
+//! be tried even without any model.
 
 use super::{Case, NodeId, Verdict, Vote};
 
-/// Il comando più sicuro per ottenere lo stesso scopo, se ne conosciamo uno.
+/// The safest command for the same goal, if we know one.
 pub fn safer_version(cmd: &str) -> Option<String> {
     let mut out = cmd.to_string();
     if out.contains("git push") && (out.contains(" --force") || out.contains(" -f")) {

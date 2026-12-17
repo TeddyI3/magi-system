@@ -1,6 +1,6 @@
-//! Le domande `??`: il piano (chi risponde, cosa si oscura) viene da
-//! [`engine::plan_question`]; la risposta viene ripulita, mostrata e, se
-//! scatta un allarme, il suo suggerimento resta trattenuto finché SEELE non giudica.
+//! The `??` questions: the plan (who answers, what is redacted) comes from
+//! [`engine::plan_question`]; the answer is cleaned, shown and, if an alarm fires,
+//! its suggestion is held until SEELE has ruled.
 
 use super::view::{self, Ink, Row, Seg};
 use super::{App, Lamp, Msg, NodeState, Suggestion};
@@ -8,7 +8,7 @@ use magi_backends::{Place, Reply};
 use magi_council::engine::{self, QuestionPlan, Responder};
 use magi_council::seele;
 
-/// Righe del terminale mandate come contesto insieme alla domanda.
+/// Terminal lines sent as context together with the question.
 const CONTEXT_LINES: usize = 40;
 
 impl App {
@@ -53,7 +53,7 @@ impl App {
         });
     }
 
-    /// Cartella, ramo, ultimo codice d'uscita e ultime righe del terminale.
+    /// Folder, branch, last exit code and last lines of the terminal.
     fn context(&self) -> String {
         let rows = &self.screen.rows;
         let recent: Vec<String> = rows[rows.len().saturating_sub(CONTEXT_LINES)..].iter().map(Row::text).collect();
@@ -66,7 +66,7 @@ impl App {
         )
     }
 
-    /// Dice nel terminale e nel registro dove va la domanda e perché.
+    /// Says, in the transcript and in the log, where the question goes and why.
     fn announce(&mut self, plan: &QuestionPlan) {
         match plan.responder {
             Responder::Seele => {
@@ -137,7 +137,7 @@ impl App {
             self.screen.push(Row::one(usage, Ink::Muted).gutter(Ink::Who(by)));
         }
         let found = engine::suggestion(&body);
-        // Le risposte del consiglio passano dalle regole di SEELE; le sue no.
+        // The council's answers go through SEELE's rules; its own do not.
         let alarms = match by {
             Responder::Node(_) => seele::answer_alarms(&self.supervisor.seele, &context, &body, found.as_deref()),
             Responder::Seele => Vec::new(),

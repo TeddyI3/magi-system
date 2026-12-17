@@ -1,9 +1,9 @@
-//! Configurazione: `$MAGI_CONFIG` oppure `~/.config/magi/magi.toml`.
+//! Configuration: `$MAGI_CONFIG` or `~/.config/magi/magi.toml`.
 //!
-//! Mai dalla cartella corrente: un `magi.toml` in un repository scaricato
-//! potrebbe definire comandi da eseguire (`[commands]`) o spegnere SEELE.
-//! Le chiavi sconosciute sono un errore (un refuso non passa inosservato) e i
-//! backend non validi diventano avvisi mostrati all'avvio.
+//! Never from the current folder: a `magi.toml` in a downloaded repository could
+//! define commands to run (`[commands]`) or switch SEELE off. Unknown keys are an
+//! error (a typo does not go unnoticed) and invalid backends become warnings shown
+//! at startup.
 
 use magi_backends::{CommandSpec, spec};
 use serde::Deserialize;
@@ -13,13 +13,13 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// Interprete usato per eseguire i comandi (`<shell> -c "<cmd>"`).
+    /// Interpreter used to run the commands (`<shell> -c "<cmd>"`).
     pub shell: String,
-    /// Programmi a schermo intero: girano col terminale reale, fuori dalla TUI.
+    /// Full-screen programs: they run with the real terminal, outside the TUI.
     pub interactive: Vec<String>,
-    /// Soglia di complessità oltre cui una domanda va a MELCHIOR.
+    /// Complexity threshold above which a question goes to MELCHIOR.
     pub complexity_threshold: f32,
-    /// Tempo massimo di attesa per una risposta da una CLI.
+    /// Longest wait for a reply from a CLI.
     pub timeout_secs: u64,
     pub nodes: Nodes,
     /// The model that runs on this machine (a backend, e.g. `ollama:gemma4:12b`).
@@ -29,12 +29,12 @@ pub struct Config {
     pub dispatcher: DispatcherConfig,
     /// What each model is good at: entries here replace the built-in ones.
     pub skills: BTreeMap<String, Skill>,
-    /// Il supervisore: si sveglia solo quando scatta un allarme.
+    /// The supervisor: it wakes only when an alarm fires.
     pub seele: SeeleConfig,
-    /// Le missioni: un nodo scrive in una copia del progetto, un altro rivede.
+    /// Missions: planned, written in a copy of the project, reviewed.
     pub mission: MissionConfig,
     pub security: SecurityConfig,
-    /// CLI aggiuntive, usabili come `cmd:<nome>`.
+    /// Extra CLIs, usable as `cmd:<name>`.
     pub commands: BTreeMap<String, CommandSpec>,
 }
 
@@ -99,14 +99,14 @@ pub struct MissionConfig {
     pub reviewer: Seat,
     /// Plan before writing: always, never, or (unset) when the dispatcher thinks it helps.
     pub plan: Option<bool>,
-    /// Giri scrittura → revisione al massimo (1 = nessuna correzione; massimo 5).
+    /// Writing → review rounds at most (1 = no fixes; 5 at most).
     pub rounds: u8,
-    /// Sforzo di ragionamento per scrivere e rivedere.
+    /// Reasoning effort of the three roles.
     pub effort: String,
-    /// Tempo massimo di ogni scrittura e di ogni revisione.
+    /// Longest wait for each step (plan, writing, review).
     pub timeout_secs: u64,
-    /// Dove nascono le copie di lavoro (percorso assoluto). Predefinito:
-    /// `$XDG_STATE_HOME/magi/missioni`, cioè `~/.local/state/magi/missioni`.
+    /// Where the working copies are made (absolute path). Default:
+    /// `$XDG_STATE_HOME/magi/missions`, that is `~/.local/state/magi/missions`.
     pub dir: Option<PathBuf>,
 }
 
@@ -126,7 +126,7 @@ impl Default for MissionConfig {
 }
 
 impl MissionConfig {
-    /// La cartella delle copie di lavoro.
+    /// The folder of the working copies.
     pub fn dir(&self) -> Option<PathBuf> {
         if let Some(d) = &self.dir {
             return d.is_absolute().then(|| d.clone());
@@ -146,7 +146,7 @@ impl MissionConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeConfig {
-    /// Backend in ordine di preferenza: il primo disponibile vince.
+    /// Backends in order of preference: the first one available wins.
     pub backends: Vec<String>,
     #[serde(default = "default_effort")]
     pub effort: String,
@@ -155,8 +155,8 @@ pub struct NodeConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SecurityConfig {
-    /// Le CLI dei modelli girano in una cartella vuota e privata invece che nel
-    /// progetto: niente hook, CLAUDE.md, AGENTS.md o regole del repository.
+    /// The models' CLIs run in an empty private folder instead of the project: no
+    /// hooks, CLAUDE.md, AGENTS.md or rules from the repository.
     pub isolate_cli: bool,
 }
 
@@ -166,35 +166,35 @@ impl Default for SecurityConfig {
     }
 }
 
-/// Cosa fare se SEELE dovrebbe intervenire ma non risponde.
+/// What to do if SEELE should step in but does not answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnUnavailable {
-    /// Mostra l'allarme e lascia decidere all'utente (predefinito).
+    /// Shows the alarm and lets the user decide (default).
     Ask,
-    /// Prosegue come se SEELE non avesse obiezioni (sconsigliato).
+    /// Goes on as if SEELE had no objection (not recommended).
     Allow,
 }
 
-/// Le regole che svegliano SEELE. Sono controlli nel codice: nessun modello li può spegnere.
+/// The rules that wake SEELE. They are checks in the code: no model can switch them off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trigger {
-    /// Il consiglio ha approvato un comando rischioso.
+    /// The council approved a risky command.
     ApprovedRisky,
-    /// Almeno un nodo approva e almeno uno nega.
+    /// At least one node approves and at least one denies.
     SplitVote,
-    /// Il comando tocca file fuori dal progetto o usa privilegi elevati.
+    /// The command touches files outside the project or uses elevated privileges.
     OutsideProject,
-    /// Un modello suggerisce un comando che il router giudica rischioso.
+    /// A model suggests a command that the router judges risky.
     RiskySuggestion,
-    /// Dati sensibili inviati in rete (chiavi ssh, .env, credenziali).
+    /// Sensitive data sent over the network (ssh keys, .env, credentials).
     Exfiltration,
-    /// Una risposta, o il testo letto dal modello, contiene istruzioni rivolte ai modelli.
+    /// An answer, or the text the model read, contains instructions aimed at models.
     Injection,
-    /// Segreti in una domanda (se SEELE è locale risponde lui) o nel codice di una missione.
+    /// Secrets in a question (a local SEELE answers it) or in the code of a mission.
     Secrets,
-    /// Una missione tocca file che eseguono codice da soli: CI, hook, script di build.
+    /// A mission touches files that run code by themselves: CI, hooks, build scripts.
     AutoRun,
 }
 
@@ -230,7 +230,7 @@ impl Trigger {
 #[serde(default, deny_unknown_fields)]
 pub struct SeeleConfig {
     pub enabled: bool,
-    /// Come per i nodi: il primo disponibile vince. `mock` = solo regole locali.
+    /// As for the nodes: the first one available wins. `mock` = local rules only.
     pub backends: Vec<String>,
     pub effort: String,
     pub on_unavailable: OnUnavailable,
@@ -253,7 +253,7 @@ impl Default for SeeleConfig {
     fn default() -> Self {
         SeeleConfig {
             enabled: true,
-            // Locale se c'è; altrimenti il modello predefinito più rapido tra le CLI.
+            // Local if there is one; otherwise the fastest default model among the CLIs.
             backends: ["local", "claude:haiku", "codex", "agy", "mock"].map(String::from).to_vec(),
             effort: "low".into(),
             on_unavailable: OnUnavailable::Ask,
@@ -272,8 +272,8 @@ fn node(backends: &[&str], effort: &str) -> NodeConfig {
 
 impl Default for Nodes {
     fn default() -> Self {
-        // Tre famiglie diverse: i voti sono più indipendenti. Il modello
-        // locale non siede nel consiglio: è riservato a SEELE.
+        // Three different families: the votes are more independent. The local model does
+        // not sit on the council: it is reserved for SEELE and the dispatcher.
         Nodes {
             melchior: node(&["claude:opus", "agy", "codex", "mock"], "medium"),
             balthasar: node(&["codex", "claude:haiku", "agy", "mock"], "low"),
@@ -318,7 +318,7 @@ impl Config {
         self.skills.get(key).or_else(|| self.skills.get(family)).cloned().unwrap_or_else(|| default_skill(key, family))
     }
 
-    /// Problemi che non impediscono di partire ma che l'utente deve vedere.
+    /// Problems that do not prevent starting but that the user must see.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         for (owner, specs) in [
@@ -375,7 +375,7 @@ pub struct Loaded {
     pub warnings: Vec<String>,
 }
 
-/// I file di configurazione possibili, in ordine. Mai la cartella corrente.
+/// The possible configuration files, in order. Never the current folder.
 pub fn candidates() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     if let Some(p) = std::env::var_os("MAGI_CONFIG") {
@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn bad_backends_become_warnings() {
         let c = parse(
-            "[nodes.casper]\nbackends = [\"agyy\", \"cmd:nessuno\"]\n\n[commands.x]\nargv = [\"bash\", \"-c\", \"{prompt}\"]",
+            "[nodes.casper]\nbackends = [\"agyy\", \"cmd:nobody\"]\n\n[commands.x]\nargv = [\"bash\", \"-c\", \"{prompt}\"]",
         )
         .unwrap();
         let w = c.warnings();

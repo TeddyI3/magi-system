@@ -1,4 +1,4 @@
-//! Cosa è installato su questa macchina: rilevato una volta all'avvio.
+//! What is installed on this machine: detected once, at startup.
 
 use super::spec::CommandSpec;
 use std::collections::BTreeMap;
@@ -46,13 +46,13 @@ impl Probe {
     }
 }
 
-/// Un nome nel `PATH` o un percorso assoluto a un file esistente.
+/// A name on `PATH` or an absolute path to an existing file.
 pub fn on_path(program: &str) -> bool {
     if program.starts_with('/') {
         return Path::new(program).is_file();
     }
     if program.contains('/') {
-        // Percorsi relativi: dipenderebbero dalla cartella corrente. Mai.
+        // Relative paths would depend on the current folder. Never.
         return false;
     }
     std::env::var_os("PATH")
@@ -84,6 +84,6 @@ mod tests {
         assert!(on_path("/bin/sh") || on_path("/usr/bin/sh"));
         assert!(!on_path("./sh"));
         assert!(!on_path("bin/sh"));
-        assert!(!on_path("programma-che-non-esiste-magi"));
+        assert!(!on_path("program-that-does-not-exist-magi"));
     }
 }

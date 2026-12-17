@@ -1,4 +1,4 @@
-//! La riga di comando: testo, cursore (in caratteri, non byte) e storia.
+//! The command line: text, cursor (in characters, not bytes) and history.
 
 #[derive(Default)]
 pub struct LineEditor {
@@ -13,7 +13,7 @@ impl LineEditor {
         &self.text
     }
 
-    /// Posizione del cursore, in caratteri.
+    /// Cursor position, in characters.
     pub fn cursor(&self) -> usize {
         self.cursor
     }
@@ -109,13 +109,13 @@ impl LineEditor {
         }
     }
 
-    /// Sostituisce il testo e mette il cursore in fondo.
+    /// Replaces the text and puts the cursor at the end.
     pub fn set(&mut self, text: impl Into<String>) {
         self.text = text.into();
         self.cursor = self.len();
     }
 
-    /// Aggiunge un prefisso (es. `?? `) se non c'è già.
+    /// Adds a prefix (e.g. `?? `) unless it is already there.
     pub fn prefix(&mut self, p: &str) {
         if !self.text.starts_with(p.trim_end()) {
             self.text.insert_str(0, p);
@@ -123,7 +123,7 @@ impl LineEditor {
         }
     }
 
-    /// Prende la riga per eseguirla e la registra nella storia.
+    /// Takes the line to run it and records it in the history.
     pub fn submit(&mut self) -> String {
         let line = std::mem::take(&mut self.text);
         self.cursor = 0;

@@ -1,6 +1,6 @@
 [package]
 name = "magi"
-description = "MAGI: una shell con un consiglio di modelli sotto la scocca e un supervisore sopra"
+description = "MAGI: a shell with a council of models under the hood and a supervisor above it"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

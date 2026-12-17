@@ -1,6 +1,6 @@
-//! Scrittore e revisore senza modelli: rendono provabile l'intero flusso, anche
-//! nella demo, senza consumare quote. Lo scrittore mette la richiesta in un
-//! file; il revisore chiede una modifica al primo giro e approva al secondo.
+//! Planner, writer and reviewer without models: they make the whole flow testable,
+//! also in the demo, without using up quotas. The writer puts the request in a
+//! file; the reviewer asks for a change in the first round and approves in the second.
 
 use super::plan::Plan;
 use super::review::{Issue, Review, Severity, Verdict};

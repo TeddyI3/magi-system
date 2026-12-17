@@ -1,6 +1,6 @@
 [package]
 name = "magi-backends"
-description = "Le CLI dei modelli (claude, codex, agy, ollama, comandi personalizzati) come processi isolati"
+description = "The models' CLIs (claude, codex, agy, ollama, custom commands) as isolated processes"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

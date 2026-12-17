@@ -1,33 +1,33 @@
-//! Ciò che l'app vuole mostrare, senza sapere come: righe fatte di segmenti con
-//! un *inchiostro* semantico ("errore", "SEELE", "chi parla"). L'interfaccia
-//! traduce gli inchiostri nei colori del suo tema. Così l'app non dipende da
-//! nessuna libreria grafica e si prova senza terminale.
+//! What the app wants to show, without knowing how: rows made of segments with a
+//! semantic *ink* ("error", "SEELE", "who is speaking"). The interface turns the
+//! inks into the colours of its theme. So the app depends on no graphics library
+//! and can be tested without a terminal.
 
 use magi_council::engine::Responder;
 use std::time::SystemTime;
 
-/// Il ruolo di un pezzo di testo, non il suo colore.
+/// The role of a piece of text, not its colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ink {
-    /// Il testo scritto dall'utente.
+    /// The text written by the user.
     Text,
-    /// Output dei comandi, testo delle risposte.
+    /// Output of commands, text of answers.
     Soft,
-    /// Etichette e note secondarie.
+    /// Labels and secondary notes.
     Muted,
-    /// Tasti, avvisi, il prompt dopo un comando riuscito.
+    /// Keys, warnings, the prompt after a successful command.
     Accent,
-    /// Errori, stderr, blocchi.
+    /// Errors, stderr, blocks.
     Alert,
-    /// Approvazioni, codice suggerito, la cartella corrente.
+    /// Approvals, suggested code, the current folder.
     Good,
     /// Code inside an answer: it gets its own background.
     Code,
-    /// Privacy: segreti oscurati.
+    /// Privacy: redacted secrets.
     Privacy,
     /// SEELE.
     Seele,
-    /// Chi parla: un nodo del consiglio o SEELE.
+    /// Who is speaking: a node of the council or SEELE.
     Who(Responder),
 }
 
@@ -170,7 +170,7 @@ pub fn duration(d: std::time::Duration) -> String {
     }
 }
 
-/// Una voce del registro del router, con l'ora in cui è successa.
+/// An entry of the router's log, with the time it happened.
 #[derive(Clone, Debug)]
 pub struct LogEntry {
     pub at: SystemTime,

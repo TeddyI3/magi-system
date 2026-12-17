@@ -1,5 +1,5 @@
-//! SEELE nell'app: si sveglia sugli allarmi, giudica in un thread, e il suo
-//! giudizio può solo fermare (un veto riporta la decisione all'utente).
+//! SEELE in the app: it wakes on alarms, rules in a thread, and its ruling can
+//! only stop things (a veto hands the decision back to the user).
 
 use super::view::{Ink, Row, Seg};
 use super::{App, Lamp, Msg, Target, Watch};
@@ -106,7 +106,7 @@ impl App {
         };
         d.seele = Watch::Ruled(alarms, ruling.clone());
         let outcome = d.outcome.unwrap_or(Outcome::Conditional);
-        // SEELE non approva mai: al massimo lascia passare ciò che il consiglio ha approvato.
+        // SEELE never approves: at most it lets pass what the council approved.
         if engine::runs_automatically(outcome, Some(&ruling)) {
             let (cmd, quorum) = (d.cmd.clone(), d.risk.class.quorum());
             self.deliberation = None;

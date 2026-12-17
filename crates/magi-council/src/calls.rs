@@ -1,6 +1,6 @@
-//! Le richieste ai modelli del consiglio. Tutto ciò che non scrive l'utente
-//! (output del terminale, stato git, il comando stesso, che può arrivare da un
-//! suggerimento) viene recintato; verso il cloud i segreti vengono oscurati.
+//! The requests to the council's models. Everything the user did not write (terminal
+//! output, git status, the command itself, which may come from a suggestion) is
+//! fenced; on its way to the cloud, secrets are redacted.
 
 use super::{Case, Node, Verdict, Vote, mock};
 use anyhow::{Result, anyhow};
@@ -11,7 +11,7 @@ use magi_text::fence::{self as prompt, Fence};
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// La motivazione di un voto non supera questa lunghezza.
+/// The reason of a vote is never longer than this.
 const MAX_REASON: usize = 400;
 
 fn vote_schema() -> Value {
@@ -28,7 +28,7 @@ fn vote_schema() -> Value {
     })
 }
 
-/// Un nodo vota su un comando rischioso.
+/// A node votes on a risky command.
 pub fn deliberate(node: &Node, case: &Case) -> Result<(Vote, Reply)> {
     if node.backend.is_mock() {
         return Ok((mock::vote(node.id, case), Reply::default()));
@@ -87,7 +87,7 @@ pub(super) fn parse_vote(text: &str) -> Result<Vote> {
     })
 }
 
-/// Una domanda in linguaggio naturale. `context` (il terminale) è dato non fidato.
+/// A question in natural language. `context` (the terminal) is untrusted data.
 pub fn ask(node: &Node, question: &str, context: &str, cwd: &Path) -> Result<Reply> {
     if node.backend.is_mock() {
         return Ok(Reply { text: mock::answer(node.id, question), ..Default::default() });
@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn votes_parse_from_noisy_json() {
         let vote =
-            parse_vote("ecco: {\"verdict\":\"deny\",\"reason\":\"no\",\"safer_command\":\"\",\"confidence\":0.9}")
+            parse_vote("here: {\"verdict\":\"deny\",\"reason\":\"no\",\"safer_command\":\"\",\"confidence\":0.9}")
                 .unwrap();
         assert_eq!(vote.verdict, Verdict::Deny);
         assert!(vote.safer.is_none());
@@ -127,12 +127,12 @@ mod tests {
 
     #[test]
     fn votes_are_sanitized() {
-        let raw = "{\"verdict\":\"approve\",\"reason\":\"ok\\u001b]52;c;eA==\\u0007 davvero\",\
+        let raw = "{\"verdict\":\"approve\",\"reason\":\"ok\\u001b]52;c;eA==\\u0007 really\",\
                    \"safer_command\":\"ls\\u001b[2J\",\"confidence\":7}";
         let vote = parse_vote(raw).unwrap();
-        assert_eq!(vote.reason, "ok davvero");
+        assert_eq!(vote.reason, "ok really");
         assert_eq!(vote.safer.as_deref(), Some("ls"));
         assert_eq!(vote.confidence, 1.0);
-        assert!(parse_vote("} prima {").is_err());
+        assert!(parse_vote("} first {").is_err());
     }
 }

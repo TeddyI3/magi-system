@@ -1,6 +1,6 @@
-//! I comandi interni: valgono solo come comando singolo. In una riga composta
-//! (`cd x && make`) la riga intera va alla shell, come farebbe `sh -c`.
-//! (`:missione` non passa di qui: il router la riconosce prima, a testo intero.)
+//! Built-in commands: they only count as a single command. In a compound line
+//! (`cd x && make`) the whole line goes to the shell, as `sh -c` would do.
+//! (`:mission` does not come through here: the router recognises it first, with its text whole.)
 
 use super::App;
 use super::view::{Ink, Row, Seg};
@@ -10,7 +10,7 @@ use magi_router::lexer;
 use std::path::PathBuf;
 
 impl App {
-    /// Esegue un comando interno; `false` se la riga non lo è.
+    /// Runs a built-in command; `false` if the line is not one.
     pub(super) fn builtin(&mut self, line: &str) -> bool {
         let parsed = lexer::parse(line);
         let Some(cmd) = parsed.simple() else {

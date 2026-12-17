@@ -114,7 +114,7 @@ decision back to you. It cannot approve anything. If it does not answer, with `o
 - Missions use git without hooks, fsmonitor or external diffs, do not trust the copy's `.git` file, and
   apply a patch only if all of it applies.
 
-The full analysis, with the remaining risks, is in [docs/SICUREZZA.md](docs/SICUREZZA.md) (Italian).
+The full analysis, with the remaining risks, is in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Structure
 
@@ -139,4 +139,4 @@ cargo test --workspace                  # never calls a model
 cargo clippy --workspace --all-targets
 ```
 
-Architecture: [docs/ARCHITETTURA.md](docs/ARCHITETTURA.md); plan: [docs/PIANO.md](docs/PIANO.md) (both in Italian).
+Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); plan: [docs/PLAN.md](docs/PLAN.md).

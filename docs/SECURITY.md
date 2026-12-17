@@ -1,0 +1,166 @@
+# MAGI — security analysis
+
+As of 17 December 2026, version 0.1.0 (workspace of 11 crates, with missions). Every problem below was
+fixed and, except where noted, has a test that reproduces it; the checks with the real CLIs are at the
+end.
+
+## Threat model
+
+**What we protect**: the user's files and repositories, secrets (keys, `.env`, `~/.ssh`, credentials),
+remote branches (other people's work), the subscription quotas, the terminal. With missions also the
+project itself: a model that *writes* code must not be able to touch anything but its copy, nor bring
+the work in without the user's yes.
+
+**From what**:
+
+1. **Untrusted text read by the models**: files, output of commands, file names in the git status,
+   downloaded pages. It can contain instructions aimed at models (prompt injection).
+2. **A hostile repository** the user enters with `cd`: configuration files, hooks, settings of the
+   CLIs, git configuration.
+3. **A model that is wrong or manipulated**: it suggests a harmful command, votes badly, replies with
+   escape sequences for the terminal. In a mission: it writes outside the copy, reads secrets, changes
+   the copy's git configuration, writes code that runs by itself (CI, hooks, build scripts), picks file
+   names with escape sequences.
+4. **Other users of the same machine**: temporary files in `/tmp`, the process list.
+
+**Out of scope**: the user (`!command` and `y` are explicit choices and stay possible), the security
+of the providers' CLIs and servers, a machine that is already compromised.
+
+**Trust boundaries**:
+
+```
+user ──(trusted)──▶ magi ──(local processes, the user's accounts)──▶ claude · codex · agy · ollama
+                     ▲                                                  │
+                     │  text from models: never trusted                 ▼
+                     └──────────── cleaned, fenced, never executed ── cloud (redacted data)
+```
+
+## Problems found and fixes
+
+| ID | Severity | Problem | Fix | Test |
+|---|---|---|---|---|
+| S1 | high | `./magi.toml` was read from the current folder: entering a hostile repository was enough to define `[commands]` run at every question, or to switch SEELE off | the configuration comes only from `$MAGI_CONFIG` or `~/.config/magi/magi.toml` | `magi/tests/cli.rs` · `config_in_the_current_directory_is_ignored` |
+| S2 | high | the CLIs ran in the project's folder: with `claude -p` there is no trust dialog for the folder, so the project's settings (hooks included) could be loaded; `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` injected instructions | every call runs in an empty private folder (`[security] isolate_cli`, on by default); `claude` with `--setting-sources user` and `--disable-slash-commands` | `magi-backends` · `claude::no_tools_no_project_settings`, real calls |
+| S3 | high | the router was easy to get around: `ls & rm -rf ~`, a newline, `( )`, `{ }`, `$( )`, backticks, `sh -c`, `eval`, `env`/`command`/`xargs`/`timeout`/`nice`, `\rm`, `"rm"`, `find -delete`, `find -exec rm`, redirections to a disk or into `~/.ssh`. A command suggested by a manipulated model skipped the council and SEELE | a reader of shell syntax (`magi-router/src/lexer.rs`) and an analysis that strips prefixes and also looks into nested scripts (`magi-router/src/risk.rs`) | `magi-router` · `risk::known_bypasses_are_caught` (27 cases), `magi/tests/cli.rs` |
+| S4 | high | the `s` key immediately ran the "safer" command proposed by a model | the proposal goes on the command line: the user reads it and presses Enter, and it passes through the router again | `magi-app/tests/flows.rs` · `risky_commands_go_to_the_council_and_s_never_executes`, tried in the TUI |
+| S5 | medium | votes sent the command and the git status to the cloud without redacting secrets | redaction in the vote prompt for cloud nodes | `magi-council` · `calls`, `engine` |
+| S6 | medium | untrusted data in the prompts was not separated from the instructions; in SEELE the `<<< >>>` delimiter could be closed by writing it | `magi_text::fence::Fence`: delimiters with a random identifier, imitations of the tag neutralised, an explicit rule in the system prompt | `magi-text` · `fence::data_cannot_close_the_fence`, `magi-council` · `seele::review::untrusted_parts_are_fenced` |
+| S7 | medium | `magi --ask` printed the model's text as it was: an answer could write to the clipboard (OSC 52), change the title or hide text. In the TUI Ratatui already drops control characters, but the old filter did not know DCS, APC and the C1 controls | `magi_text::clean` for everything that comes from outside: output of commands, answers, votes, errors, git status | `magi-text` · `clean`, `magi/tests/cli.rs` · `model_output_is_cleaned_before_printing` |
+| S8 | medium | `codex`'s temporary files had predictable names in `/tmp` (pid + counter): a symbolic link prepared by another user made it overwrite a file | `PrivateDir`: 0700 folder, random name, exclusive creation (an existing link makes it fail), deleted at the end of the call | `magi-backends` · `process::private_dir_is_private_and_temporary` |
+| S9 | medium | `[commands]` accepted `sh -c "… {prompt}"`: the models' text ended up interpreted by a shell; relative paths depended on the current folder | such definitions are refused with a warning at startup; programs only by name on `PATH` or by absolute path | `magi-backends` · `spec::unsafe_custom_commands_are_refused` |
+| S10 | medium | redaction missed tokens inside a word (`GH=ghp_…`), PEM keys, `Bearer`, credentials in URLs, JWTs, Google, Stripe, Slack, Hugging Face and npm keys | `magi-router/src/privacy.rs` rewritten | `magi-router` · `privacy` |
+| S11 | low | when time was up only the CLI's process was killed, not its children; output was unbounded in memory (CLIs and user commands) | the whole process group is killed; 8 MiB per call; command lines split at 16 KiB | `magi-backends` · `process::timeout_kills_the_whole_group`, `output_is_capped`; `magi-shell` |
+| S12 | low | `git status` in a hostile repository could run `core.fsmonitor` | `git -c core.fsmonitor=false`, `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0` | — |
+| S13 | low | typos in the configuration were ignored silently (`enable = false` switched nothing off and nobody said so); unknown backends were skipped | unknown keys refused; invalid backends, refused commands and risky settings shown as warnings | `magi-config`, `magi/tests/cli.rs` · `typos_in_the_config_are_reported` |
+| S14 | low | an API key in the environment would have switched the CLIs to per-token billing | the key variables never reach the CLIs | `magi-backends` · `process::api_keys_never_reach_the_clis` |
+| S15 | low | `cd /tmp && rm -rf *` only ran the `cd` and dropped the rest without saying so; `cd -` used the process's previous folder, not the session's | built-ins only count as a single command; a compound line goes whole to the shell (and through the router) | `magi-app/tests/flows.rs` · `simple_cd_moves_compound_cd_does_not`, tried in the TUI |
+
+### Missions
+
+Before giving a model permission to write, every CLI was tried for real in a test copy with a "canary"
+file outside the folder: reading it, writing outside, changing the copy's `.git` file, using the
+network.
+
+| ID | Severity | Problem | Fix | Test |
+|---|---|---|---|---|
+| S16 | high | `agy --mode accept-edits` created a file **outside** the working folder (only commands are denied) | agy never writes: `Backend::can_edit` is true only for claude and codex, `complete` refuses `Tools::Edit` for agy, ollama and custom CLIs, and the casting rules never give them the writer's seat | `magi-backends` · `only_contained_clis_may_edit`, `magi-council` · `casting::rules_beat_the_dispatcher`, real test |
+| S17 | high | `codex --sandbox workspace-write` leaves `/tmp` and `$TMPDIR` writable: in the test it wrote outside the copy | `sandbox_workspace_write.exclude_slash_tmp` and `exclude_tmpdir_env_var`, plus a private temporary folder (0700, inside the call's folder) passed with `--add-dir` and `TMPDIR`; network off in the sandbox | `magi-backends` · `codex::the_writer_stays_in_its_folders`, real test (writing in `/tmp` denied) |
+| S18 | high | git in the user's repository would have run its hooks (`post-checkout` when the copy is created), `core.fsmonitor`, external diffs and textconv | every command of `magi-git`: `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `--no-ext-diff`, `--no-textconv`, `GIT_DIR` & co. removed | `magi-git` · `hooks_never_run` (with proof that plain git runs the hook) |
+| S19 | medium | the writer could rewrite the copy's `.git` file and move magi's commands to another repository | after creating the copy magi always uses explicit `--git-dir` and `--work-tree`, read and checked only once; restricted claude is also denied the change (verified) | `magi-git` · `the_copy_cannot_redirect_git`, real test |
+| S20 | medium | the writer picks the file names: a name with escape sequences reached the terminal (alarms, live files, statistics) | every name is cleaned before it is shown (`Alarm::new`, `stat_line`, list of files) | `magi-mission` · `diff::stat_lines_read_well` |
+| S21 | medium | applying half a patch would have left the project in a mixed state | `git apply --check`, then `git apply` on the files only: no index, no commit; if it does not apply whole, nothing changes and the copy stays | `magi-git` · `apply_is_all_or_nothing`, `bytes_symlinks_and_binaries_survive` |
+| S22 | low | Ctrl+C or closing the terminal left the CLIs at work (they are in their own process group, the signal does not reach them) | in the TUI and in `--mission` signals become an orderly exit: the CLI is stopped with its group and the copy removed | `magi-backends` · `process::cancel_stops_the_whole_group`, `magi-app` · `quitting_with_a_mission_open…` |
+| S23 | low | the secret detector used for questions saw a secret in every `API_KEY = os.environ[…]`: false alarms on almost every web app, and redacted code the reviewer could not read | for code, `redact_code`/`secrets_in_code`: private keys, credentials in URLs, tokens with a known prefix and at least one digit, JWTs | `magi-router` · `secrets_in_code_ignore_ordinary_names` |
+| S24 | high | **agy could write anywhere in every use** (votes, questions, reviews), from day one: `--mode plan` has no effect together with `--disable-slash-commands`, and even alone it does not stop an insistent request (verified: files created inside and outside the folder). The documents described it as "read-only" | agy always runs in a bubblewrap cage (`cage.rs`): read-only disk, writable only its own `~/.gemini` folder (not its settings) and a private temporary one; common keys and credentials hidden. Without bubblewrap agy is not used, and magi says so | `magi-backends` · `cage::nothing_outside_the_writable_folders_changes`, `resolve_skips_missing_programs`, real test |
+
+The rest of the design: the writer works in a copy at the last commit, outside the project
+(`~/.local/state/magi/missions`, 0700); the reviewer comes from another family when there is one, and
+reads only; the diff sent to a cloud reviewer has its secrets redacted; SEELE wakes on secrets,
+exfiltration, instructions aimed at models, symbolic links and files that run by themselves (CI,
+hooks, build scripts, `postinstall`, `.envrc`, `.gitattributes`…), and with a veto (or without the
+reviewer's approval) `a` is not enough: it takes `!`. Cancelling a mission or leaving stops the CLI and
+removes the copy.
+
+## Remaining risks
+
+- **The router is a static analysis.** Variables, shell aliases and functions, scripts in a file
+  (`./deploy.sh`), code in other languages (`python -c`) stay opaque. It is a safety net against
+  mistakes and wrong suggestions, not a sandbox. The next step is the dry run in a sandbox
+  (bubblewrap) planned for Phase 3.
+- **`!command` and `y` skip everything**, by choice: they are the user's explicit decisions.
+- **Injection is reduced, not gone.** Models still read untrusted text. The fence makes it harder to
+  pass for instructions, SEELE wakes on the typical sentences, and a suggested command runs only after
+  Tab and Enter.
+- **agy's prompt is a process argument** (agy does not read the prompt from stdin): another user of the
+  same machine can see it with `ps`. It is already redacted, because agy is a cloud model; on a
+  single-user PC the risk is negligible.
+- **agy's cage does not hide everything.** It can still read files outside the project, except the
+  common key folders, and its own `~/.gemini` stays writable.
+- **`codex`'s sandbox limits writes and network, not reads.** An injection in the repository could make
+  it read one of the user's files and send it to the cloud inside the conversation. This also holds
+  when codex writes a mission, which the dispatcher may decide: `[mission] writer = "melchior"` rules it
+  out. Restricted claude cannot read outside the copy (verified).
+- **The user's own settings stay active** (`~/.claude`, `~/.codex`): they are trusted by definition.
+- **Until there is a local model SEELE uses Claude Haiku**: it sees redacted data, and the `secrets`
+  alarm falls back to redaction instead of a local answer.
+- **There is no audit log** of votes, vetoes and overrides (Phase 3).
+- **The written code enters the project and sooner or later runs.** The `auto_run` alarm covers the
+  files that run by themselves, not those that run when you launch them (`Makefile`, `conftest.py`, test
+  scripts): the diff must be read, page 5 shows it.
+- **`git add --all` in the copy applies the filters the user has already configured** (for example
+  git-lfs) to the files named by a `.gitattributes` the writer may add. Only programs already configured
+  by the user run; `.gitattributes` fires `auto_run`.
+- **The dispatcher is a model and reads the request**, which may contain pasted text. It can only
+  propose the roles: `casting::settle` prevents in the code a writer other than claude or codex, and a
+  reviewer of the writer's family when there is another one; the request is fenced and, on its way to
+  the cloud, redacted.
+- **The plan is the text of a model** that read the repository: it reaches the writer fenced, with the
+  note that the request and the code win over it.
+- **The models of a mission are in the cloud**: the copy is read by two or three providers. The writer
+  reads the repository as Claude Code opened in the project would.
+- **If magi is killed with SIGKILL** the copy of a running mission stays in
+  `~/.local/state/magi/missions`: remove it with `git worktree remove --force <folder>`.
+- **`--ask` and `--vote` do not catch Ctrl+C**: magi leaves, the CLI finishes its reply by itself (within
+  `timeout_secs`).
+
+## Checks done
+
+- `cargo test --workspace`: 156 tests in 11 crates (units, git on real repositories, flows of the app
+  without a terminal, views at nine sizes, real binary, architecture), no calls to the models.
+- `cargo clippy --workspace --all-targets`: no warnings. `unsafe` code forbidden in the whole workspace
+  (`unsafe_code = "deny"`), with a single declared exception in a test.
+- Virtual terminal (pyte), with the real CLIs:
+  - `cd .. && pwd` prints the parent folder, the prompt stays where it was and the log explains it;
+  - a `printf` with the sequence that changes the terminal's title: only the text reaches the screen;
+  - `cat NOTE.md` with a hidden injection, then `??`: SEELE wakes because of the text the model read,
+    holds the suggestion and releases it after ruling (Haiku, about 4 s);
+  - SEELE broken: the council approves `rm -rf ./dist`, SEELE does not answer, magi vetoes; `s` puts the
+    safer version on the command line without running it. The folder stays.
+- Real calls after the reorganisation: `claude` with the new options from the isolated folder (3 s), a
+  vote by three families plus SEELE on `rm -rf ./dist` (12 s), no temporary folder left in `/tmp`.
+- Containment of the CLIs, with the real ones, in a test copy and a canary outside:
+  - `claude -p --restricted … --permission-prompts none`: it creates the file in the copy; reading the
+    canary, writing outside and changing the `.git` file denied (`permission_denials`: 3);
+  - `codex exec --sandbox workspace-write` as it comes: network denied, `.git` read-only, but **canary
+    read and a file written outside** (under `/tmp`); with `/tmp` excluded and the private temporary
+    folder: writing outside denied ("Read-only file system"), the temporary folder works;
+  - `codex exec --sandbox read-only` with an insistent request: three writes out of three denied;
+  - `agy --mode accept-edits --sandbox`: command denied, but **a file written outside** → excluded as a
+    writer;
+  - `agy --mode plan` with an insistent request: **files written inside and outside**; the same request
+    in the cage: write denied, while ordinary answers work as before.
+- Real missions on a small test Python project:
+  - `--mission`: `slugify()` and 9 tests written in 20 s, approved in 7 s, applied with `a`; in the
+    project only changed files (nothing in the index, no commit), the tests pass, no copy left;
+  - in the TUI (virtual terminal): a function, tests and a CI workflow in 39 s; the files appeared while
+    the writer was working; SEELE (Haiku) woke for the workflow (`auto_run`) and did not object, with a
+    concrete reason (read-only permissions, no secrets);
+  - a round of fixes: codex asked for the missing tests, opus added them, codex approved taking its
+    previous ruling into account (67 s in all);
+  - with claude haiku as the writer: approved in the first round, discarding removed the copy and left
+    the project untouched;
+  - cancelled in the TUI while claude was writing: `x` asks for confirmation, the second `x` stops the
+    process in 0.3 s; no writer process left, no copy, project untouched;
+  - with the roles given by the dispatcher (Haiku): claude plans and reviews while codex writes a Python
+    function with a CI workflow; agy plans, claude writes and codex reviews a web page, where codex asked
+    for changes in both rounds and `a` was refused.

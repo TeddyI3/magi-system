@@ -1,14 +1,13 @@
-# MAGI — workspace. Ogni crate ha un solo compito e può dipendere solo dagli
-# strati sotto di lui (vedi docs/ARCHITETTURA.md; lo controlla il test
-# crates/magi/tests/architecture.rs).
+# MAGI — workspace. Every crate has a single job and may depend only on the layers
+# below it (see docs/ARCHITECTURE.md; crates/magi/tests/architecture.rs checks it).
 #
-#   interfacce    magi (binario) · magi-tui · magi-app
-#   lavoro        magi-mission (uno scrive in una copia, un altro rivede)
-#   decisioni     magi-council (consiglio, SEELE, engine)
-#   processi      magi-backends (CLI dei modelli) · magi-shell (comandi dell'utente) · magi-git
+#   interfaces    magi (binary) · magi-tui · magi-app
+#   work          magi-mission (plan, writing in a copy, review)
+#   decisions     magi-council (council, casting, SEELE, engine)
+#   processes     magi-backends (the models' CLIs) · magi-shell (the user's commands) · magi-git
 #   schema        magi-config
-#   analisi       magi-router (lexer, rischio, privacy)
-#   fondamenta    magi-text (pulizia, recinti, identificatori)
+#   analysis      magi-router (lexer, risk, privacy)
+#   foundations   magi-text (cleaning, fences, identifiers)
 
 [workspace]
 resolver = "3"
@@ -41,5 +40,5 @@ magi-text = { path = "crates/magi-text" }
 magi-tui = { path = "crates/magi-tui" }
 
 [workspace.lints.rust]
-# Nessun codice unsafe; l'unica eccezione dichiarata è in un test.
+# No unsafe code; the only declared exception is in a test.
 unsafe_code = "deny"

@@ -1,6 +1,6 @@
-//! Una CLI qualsiasi definita in `[commands.<nome>]`. I segnaposto `{prompt}` e
-//! `{system}` diventano argomenti singoli (mai testo per una shell: le specifiche
-//! che lo permetterebbero vengono rifiutate da [`CommandSpec::problem`]).
+//! Any CLI defined in `[commands.<name>]`. The placeholders `{prompt}` and
+//! `{system}` become single arguments (never text for a shell: the definitions that
+//! would allow it are refused by [`CommandSpec::problem`]).
 
 use super::process::{Job, run};
 use super::{Call, CommandSpec, Reply, fail, merged, plain_reply};
@@ -51,6 +51,6 @@ mod tests {
             cancel: None,
         };
         let reply = complete(&spec, &call, Path::new("/")).unwrap();
-        assert_eq!(reply.text, "S\n\nU; rm -rf ~", "il testo resta un solo argomento, mai interpretato");
+        assert_eq!(reply.text, "S\n\nU; rm -rf ~", "the text stays a single argument, never interpreted");
     }
 }

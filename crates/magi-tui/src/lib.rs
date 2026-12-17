@@ -1,9 +1,9 @@
-//! L'interfaccia nel terminale: traduce i tasti di Crossterm per l'app,
-//! disegna con Ratatui ciò che l'app descrive, e cede il terminale reale ai
-//! programmi interattivi. È l'unico crate che conosce la libreria grafica.
+//! The interface in the terminal: it translates Crossterm's keys for the app, draws
+//! with Ratatui what the app describes, and hands the real terminal over to
+//! interactive programs. It is the only crate that knows the graphics library.
 //!
-//! - `keys`: tasti di Crossterm → [`magi_app::Key`]
-//! - `theme`: palette e inchiostri → colori
+//! - `keys`: Crossterm keys → [`magi_app::Key`]
+//! - `theme`: palette and inks → colours
 //! - `ui`: the drawing (transcript, command line, council, vote, mission, help)
 
 mod keys;
@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// Cosa mostrare all'avvio sulla configurazione.
+/// What to show at startup about the configuration.
 pub struct Startup<'a> {
     pub config_path: Option<&'a Path>,
     pub config_error: Option<&'a str>,
@@ -118,7 +118,7 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App, stop: &AtomicB
     }
 }
 
-/// Cede il terminale reale a un programma interattivo e lo riprende dopo.
+/// Hands the real terminal over to an interactive program and takes it back afterwards.
 fn hand_over(term: &mut ratatui::DefaultTerminal, app: &mut App, cmd: &str) -> Result<()> {
     terminal::disable_raw_mode()?;
     execute!(std::io::stdout(), DisableBracketedPaste, terminal::LeaveAlternateScreen)?;
@@ -126,8 +126,8 @@ fn hand_over(term: &mut ratatui::DefaultTerminal, app: &mut App, cmd: &str) -> R
     let code = magi_shell::run_direct(&app.cfg.shell, cmd, &s.cwd, &s.env);
     execute!(std::io::stdout(), terminal::EnterAlternateScreen, EnableBracketedPaste)?;
     terminal::enable_raw_mode()?;
-    // Ridisegno completo; se il terminale non risponde alla richiesta della
-    // posizione del cursore, pulisce lo schermo a mano.
+    // Full redraw; if the terminal does not answer the request for the cursor
+    // position, it clears the screen by hand.
     if term.clear().is_err() {
         execute!(std::io::stdout(), terminal::Clear(terminal::ClearType::All))?;
     }

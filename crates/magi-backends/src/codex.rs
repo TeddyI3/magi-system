@@ -1,12 +1,12 @@
-//! OpenAI Codex: `codex exec`, con l'account ChatGPT. Nessuna sessione
-//! salvata; il prompt arriva su stdin, l'ultimo messaggio viene scritto in un
-//! file della cartella privata della chiamata.
+//! OpenAI Codex: `codex exec`, with the ChatGPT account. No saved session; the
+//! prompt arrives on stdin, the last message is written to a file in the call's
+//! private folder.
 //!
-//! - Di norma (e per il revisore) la sandbox è in sola lettura.
-//! - Lo scrittore di una missione usa `workspace-write`: scrive solo nella
-//!   cartella di lavoro e in una temporanea privata (il /tmp condiviso, che la
-//!   sandbox lascerebbe scrivibile, è escluso), senza rete. Verificato. Resta un
-//!   limite di codex: i comandi nella sandbox possono *leggere* file fuori.
+//! - Normally (and for the reviewer) the sandbox is read-only.
+//! - The writer of a mission uses `workspace-write`: it writes only in the working
+//!   folder and in a private temporary one (the shared /tmp, which the sandbox
+//!   would leave writable, is excluded), without network. Verified. One limit of
+//!   codex remains: commands in the sandbox can *read* files outside.
 
 use super::process::{Job, PrivateDir, run};
 use super::{Call, Reply, Tools, fail, strings};
@@ -58,7 +58,7 @@ pub(super) fn argv(
     a
 }
 
-/// Codex stampa «tokens used» seguito dal totale (es. 19,086).
+/// Codex prints "tokens used" followed by the total (e.g. 19,086).
 pub(super) fn tokens(stdout: &str) -> u64 {
     stdout
         .lines()
@@ -79,7 +79,7 @@ pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path, dir: &Priva
         None => None,
     };
     let prompt = format!("{}\n\n{}", call.system, call.user);
-    // La temporanea privata dello scrittore: dentro la cartella della chiamata, sparisce con lei.
+    // The writer's private temporary folder: inside the call's folder, it goes away with it.
     let tmp = dir.file("tmp");
     let argv = argv(model, call, &out_file, schema_file.as_deref(), &tmp);
     let mut job = Job::new(&argv, cwd, call.timeout).stdin(&prompt).cancel(call.cancel);
@@ -128,7 +128,7 @@ mod tests {
             user: "U",
             effort: "medium",
             schema: None,
-            workdir: Workdir::Project(Path::new("/copia")),
+            workdir: Workdir::Project(Path::new("/copy")),
             timeout: Duration::from_secs(1),
             tools: Tools::Edit,
             cancel: None,
@@ -136,7 +136,7 @@ mod tests {
         let a = argv(None, &call, Path::new("/x/out"), None, Path::new("/x/tmp"));
         let pair = |k: &str, v: &str| a.windows(2).any(|w| w[0] == k && w[1] == v);
         assert!(pair("--sandbox", "workspace-write"));
-        assert!(pair("-c", "sandbox_workspace_write.exclude_slash_tmp=true"), "niente /tmp condiviso");
+        assert!(pair("-c", "sandbox_workspace_write.exclude_slash_tmp=true"), "no shared /tmp");
         assert!(pair("-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true"));
         assert!(pair("--add-dir", "/x/tmp"));
         assert!(!a.iter().any(|x| x.contains("dangerously") || x == "danger-full-access"));
@@ -145,6 +145,6 @@ mod tests {
     #[test]
     fn token_count() {
         assert_eq!(tokens("...\ntokens used\n19,086\n"), 19086);
-        assert_eq!(tokens("niente"), 0);
+        assert_eq!(tokens("nothing"), 0);
     }
 }

@@ -1,8 +1,8 @@
-//! I comandi dell'utente: in cattura (output nella scrollback della TUI) o in
-//! modalità diretta, col terminale reale, per i programmi interattivi.
-//! (Le informazioni git del prompt stanno in `magi-git`.)
+//! The user's commands: captured (output in the TUI's transcript) or direct, with
+//! the real terminal, for interactive programs. (The git information of the prompt
+//! lives in `magi-git`.)
 //!
-//! Non conosce la TUI: gli eventi escono da una funzione `emit` fornita da chi chiama.
+//! It does not know the TUI: the events leave through an `emit` function given by the caller.
 
 use magi_router::lexer;
 use magi_text as text;
@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-/// Una riga più lunga di così viene spezzata (un flusso binario senza a capo non esaurisce la memoria).
+/// A line longer than this is split (a binary stream without newlines does not exhaust the memory).
 const MAX_LINE: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -21,7 +21,7 @@ pub enum ShellEvent {
     Done(i32),
 }
 
-/// Riceve gli eventi; restituisce `false` se nessuno ascolta più.
+/// Receives the events; returns `false` if nobody is listening any more.
 pub type Emit = Arc<dyn Fn(ShellEvent) -> bool + Send + Sync>;
 
 pub struct Running {
@@ -38,7 +38,7 @@ fn base(shell: &str, cmd: &str, cwd: &Path, env: &[(String, String)]) -> Command
     c
 }
 
-/// Avvia il comando nel suo gruppo di processi e inoltra stdout/stderr riga per riga.
+/// Starts the command in its own process group and forwards stdout/stderr line by line.
 pub fn spawn_captured(
     shell: &str,
     cmd: &str,
@@ -85,7 +85,7 @@ fn forward<R: Read + Send + 'static>(r: R, is_err: bool, emit: Emit) -> std::thr
     })
 }
 
-/// Interrompe l'intero gruppo di processi del comando in corso.
+/// Interrupts the whole process group of the running command.
 pub fn interrupt(pid: u32) {
     let _ = Command::new("kill")
         .args(["-s", "INT", "--", &format!("-{pid}")])
@@ -94,7 +94,7 @@ pub fn interrupt(pid: u32) {
         .status();
 }
 
-/// Esegue un comando col terminale reale (vim, htop, ssh, …).
+/// Runs a command with the real terminal (vim, htop, ssh, …).
 pub fn run_direct(shell: &str, cmd: &str, cwd: &Path, env: &[(String, String)]) -> i32 {
     base(shell, cmd, cwd, env)
         .stdin(Stdio::inherit())
@@ -105,8 +105,8 @@ pub fn run_direct(shell: &str, cmd: &str, cwd: &Path, env: &[(String, String)]) 
         .unwrap_or(127)
 }
 
-/// Le parole del primo comando di una riga e la posizione del programma (dopo
-/// sudo, env e assegnazioni).
+/// The words of the first command of a line and the position of the program (after
+/// sudo, env and assignments).
 fn first_command(cmd: &str) -> (Vec<String>, Option<usize>) {
     let parsed = lexer::parse(cmd);
     let words = parsed.commands.into_iter().next().map(|c| c.words).unwrap_or_default();
@@ -120,17 +120,17 @@ fn base_name(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-/// Il programma principale di una riga, per il registro e per decidere se ha
-/// bisogno del terminale reale.
+/// The main program of a line, for the log and to decide whether it needs the real
+/// terminal.
 pub fn program(cmd: &str) -> String {
     let (words, at) = first_command(cmd);
     at.map(|i| base_name(&words[i]).to_string()).unwrap_or_default()
 }
 
-/// Il comando vuole il terminale reale? I programmi di `interactive` sì, ma un
-/// interprete (python, node, una shell) solo se parte senza uno script, un modulo
-/// o del codice da eseguire: `python3 -m unittest` stampa e basta, e il suo output
-/// deve restare nella scrollback.
+/// Does the command want the real terminal? The `interactive` programs do, but an
+/// interpreter (python, node, a shell) only if it starts without a script, a module
+/// or code to run: `python3 -m unittest` just prints, and its output must stay in
+/// the transcript.
 pub fn needs_terminal(cmd: &str, interactive: &[String]) -> bool {
     const INTERPRETERS: [&str; 10] =
         ["python", "python3", "node", "ipython", "bash", "zsh", "fish", "sh", "dash", "irb"];
@@ -164,10 +164,10 @@ mod tests {
         let list: Vec<String> = ["vim", "python3", "node", "bash", "htop"].map(String::from).to_vec();
         let t = |cmd: &str| needs_terminal(cmd, &list);
         assert!(t("vim notes.md") && t("sudo htop"));
-        assert!(t("python3") && t("python3 -i") && t("bash --norc"), "le REPL sì");
-        assert!(!t("python3 -m unittest 2>&1 | tail -3"), "un modulo stampa e basta");
+        assert!(t("python3") && t("python3 -i") && t("bash --norc"), "REPLs do");
+        assert!(!t("python3 -m unittest 2>&1 | tail -3"), "a module just prints");
         assert!(!t("python3 script.py") && !t("node -e 'console.log(1)'") && !t("bash deploy.sh"));
-        assert!(!t("ls -la") && !t("cat x | python3"), "conta il primo comando");
+        assert!(!t("ls -la") && !t("cat x | python3"), "the first command counts");
     }
 
     #[test]
@@ -175,7 +175,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
         let emit: Emit = Arc::new(move |e| tx.lock().unwrap().send(e).is_ok());
-        let script = "printf '\\033]0;titolo\\007ok\\n'; head -c 40000 /dev/zero | tr '\\0' x";
+        let script = "printf '\\033]0;title\\007ok\\n'; head -c 40000 /dev/zero | tr '\\0' x";
         spawn_captured("/bin/sh", script, Path::new("/"), &[], emit).unwrap();
         let mut lines = Vec::new();
         loop {

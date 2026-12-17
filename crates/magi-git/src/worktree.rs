@@ -1,11 +1,10 @@
-//! Le copie di lavoro separate (git worktree) in cui scrive una missione.
+//! The separate working copies (git worktrees) where a mission writes.
 //!
-//! La copia nasce all'ultimo commit, fuori dal progetto. Subito dopo la
-//! creazione magi legge dove sta la sua cartella git; da lì in poi non si fida
-//! più del file `.git` della copia (chi ci scrive potrebbe cambiarlo): ogni
-//! comando indica in modo esplicito la cartella git e quella di lavoro.
-//! Il lavoro entra nel progetto solo come modifiche ai file, senza commit, e
-//! solo se la patch si applica tutta.
+//! The copy starts at the last commit, outside the project. Right after creating it
+//! magi reads where its git folder is; from then on it no longer trusts the copy's
+//! `.git` file (whoever writes there could change it): every command names the git
+//! folder and the working folder explicitly. The work enters the project only as
+//! changes to files, without a commit, and only if the whole patch applies.
 
 use super::{command, error, finish, run};
 use std::collections::HashMap;
@@ -14,10 +13,10 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Oltre questa dimensione la patch non viene letta né applicata.
+/// Beyond this size the patch is neither read nor applied.
 pub const MAX_PATCH: u64 = 16 * 1024 * 1024;
 
-/// Ogni diff: dall'indice della copia, niente rinomine indovinate, niente programmi esterni.
+/// Every diff: from the copy's index, no guessed renames, no external programs.
 const DIFF: [&str; 5] = ["diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv"];
 
 #[derive(Debug)]
@@ -31,20 +30,20 @@ pub struct Worktree {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileStat {
     pub path: String,
-    /// `None` per i file binari.
+    /// `None` for binary files.
     pub added: Option<u32>,
     pub removed: Option<u32>,
-    /// `A` nuovo, `M` modificato, `D` cancellato, `T` cambio di tipo.
+    /// `A` new, `M` modified, `D` deleted, `T` type changed.
     pub status: char,
-    /// Dopo la modifica il file è un collegamento simbolico.
+    /// After the change the file is a symbolic link.
     pub symlink: bool,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub files: Vec<FileStat>,
-    /// La patch completa rispetto al commit di partenza, binari compresi.
-    /// Byte esatti: i file non UTF-8 devono arrivare al progetto come sono.
+    /// The whole patch against the starting commit, binaries included. Exact bytes:
+    /// files that are not UTF-8 must reach the project as they are.
     pub patch: Vec<u8>,
 }
 
@@ -61,15 +60,15 @@ impl Snapshot {
         self.files.iter().filter_map(|f| f.removed).sum()
     }
 
-    /// La patch come testo (per leggerla), con i byte non validi sostituiti.
+    /// The patch as text (to read it), with invalid bytes replaced.
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.patch).into_owned()
     }
 }
 
 impl Worktree {
-    /// Una copia del repository che contiene `cwd`, all'ultimo commit, in `parent/<name>`.
-    /// `parent` viene creata con permessi 0700 se non c'è.
+    /// A copy of the repository that contains `cwd`, at the last commit, in
+    /// `parent/<name>`. `parent` is created with mode 0700 if it is missing.
     pub fn create(cwd: &Path, parent: &Path, name: &str) -> Result<Worktree, String> {
         let repo = super::toplevel(cwd).ok_or("not a git repository: a mission works on a git copy")?;
         let base = run(&repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
@@ -88,7 +87,7 @@ impl Worktree {
         let mut add = command(&repo);
         add.args(["worktree", "add", "--detach", "--quiet"]).arg(&path).arg(&base);
         finish(add)?;
-        // Il file .git della copia l'ha appena scritto git: è l'unica volta che lo si legge.
+        // git has just written the copy's .git file: this is the only time it is read.
         let gitdir = run(&path, &["rev-parse", "--absolute-git-dir"]).map(|s| PathBuf::from(s.trim_end()));
         let common = run(&repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
             .map(|s| PathBuf::from(s.trim_end()));
@@ -103,22 +102,22 @@ impl Worktree {
         }
     }
 
-    /// La cartella della copia.
+    /// The folder of the copy.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// La cartella principale del progetto.
+    /// The main folder of the project.
     pub fn repo(&self) -> &Path {
         &self.repo
     }
 
-    /// Il commit da cui è partita la copia.
+    /// The commit the copy started from.
     pub fn base(&self) -> &str {
         &self.base
     }
 
-    /// git sulla copia, con la cartella git e quella di lavoro esplicite.
+    /// git on the copy, with the git folder and the working folder made explicit.
     fn git(&self) -> Command {
         let mut c = command(&self.path);
         c.arg("--git-dir").arg(&self.gitdir).arg("--work-tree").arg(&self.path);
@@ -138,15 +137,15 @@ impl Worktree {
             .unwrap_or_default()
     }
 
-    /// I file cambiati finora, per mostrare l'avanzamento. Non tocca l'indice.
+    /// The files changed so far, to show the progress. It does not touch the index.
     pub fn changed(&self) -> Vec<String> {
         self.git_run(&["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"])
             .map(|out| parse_porcelain(&out))
             .unwrap_or_default()
     }
 
-    /// Registra nell'indice della copia tutto ciò che contiene (file nuovi
-    /// compresi, ignorati esclusi) e restituisce il diff dal commit di partenza.
+    /// Records in the copy's index everything it contains (new files included, ignored
+    /// ones excluded) and returns the diff from the starting commit.
     pub fn snapshot(&self) -> Result<Snapshot, String> {
         self.git_run(&["add", "--all"])?;
         let base = self.base.as_str();
@@ -176,8 +175,9 @@ impl Worktree {
         }
     }
 
-    /// Applica il lavoro al progetto: solo i file, senza commit e senza toccare
-    /// l'indice. Prima controlla che la patch si applichi tutta: se no, non cambia niente.
+    /// Applies the work to the project: only the files, without a commit and without
+    /// touching the index. It first checks that the whole patch applies: if not,
+    /// nothing changes.
     pub fn apply(&self, snapshot: &Snapshot) -> Result<(), String> {
         if snapshot.patch.is_empty() {
             return Ok(());
@@ -207,12 +207,12 @@ impl Worktree {
         if out.status.success() { Ok(()) } else { Err(error(&out.stderr)) }
     }
 
-    /// Toglie la copia e la sua registrazione nel repository.
+    /// Removes the copy and its registration in the repository.
     pub fn remove(self) -> Result<(), String> {
         remove_registered(&self.repo, &self.path)
     }
 
-    /// Lascia la copia dov'è, per guardarla a mano; restituisce la sua cartella.
+    /// Leaves the copy where it is, to look at it by hand; returns its folder.
     pub fn keep(self) -> PathBuf {
         self.path
     }
@@ -221,7 +221,7 @@ impl Worktree {
 fn remove_registered(repo: &Path, path: &Path) -> Result<(), String> {
     let mut c = command(repo);
     c.args(["worktree", "remove", "--force", "--force"]).arg(path);
-    // Se git non ci riesce (cartella già sparita o danneggiata), si toglie a mano.
+    // If git cannot do it (folder already gone or damaged), it is removed by hand.
     let _ = finish(c);
     if path.exists() {
         let _ = std::fs::remove_dir_all(path);
@@ -230,7 +230,7 @@ fn remove_registered(repo: &Path, path: &Path) -> Result<(), String> {
     if path.exists() { Err(format!("{} could not be removed", path.display())) } else { Ok(()) }
 }
 
-/// `XY percorso\0` per ogni voce di `git status --porcelain=v1 -z`.
+/// `XY path\0` for every entry of `git status --porcelain=v1 -z`.
 fn parse_porcelain(out: &str) -> Vec<String> {
     let mut paths: Vec<String> = out.split('\0').filter(|e| e.len() > 3).map(|e| e[3..].to_string()).collect();
     paths.sort();
@@ -238,7 +238,7 @@ fn parse_porcelain(out: &str) -> Vec<String> {
     paths
 }
 
-/// Unisce `--raw -z` (stato e modo di ogni file) e `--numstat -z` (righe).
+/// Joins `--raw -z` (status and mode of each file) and `--numstat -z` (lines).
 fn parse_stats(numstat: &str, raw: &str) -> Vec<FileStat> {
     let mut lines: HashMap<&str, (Option<u32>, Option<u32>)> = HashMap::new();
     for entry in numstat.split('\0') {
@@ -268,7 +268,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn worktree_of(repo: &TempDir, parent: &TempDir) -> Worktree {
-        Worktree::create(&repo.0, &parent.0.join("missions"), "prova").unwrap()
+        Worktree::create(&repo.0, &parent.0.join("missions"), "test").unwrap()
     }
 
     #[test]
@@ -280,20 +280,20 @@ mod tests {
 
         std::fs::write(wt.path().join("README.md"), "a\nb\n").unwrap();
         std::fs::create_dir(wt.path().join("src")).unwrap();
-        std::fs::write(wt.path().join("src/nuovo.txt"), "x\n").unwrap();
-        assert_eq!(wt.changed(), ["README.md", "src/nuovo.txt"]);
+        std::fs::write(wt.path().join("src/new.txt"), "x\n").unwrap();
+        assert_eq!(wt.changed(), ["README.md", "src/new.txt"]);
 
         let snap = wt.snapshot().unwrap();
         let by_path = |p: &str| snap.files.iter().find(|f| f.path == p).cloned().unwrap();
         assert_eq!(by_path("README.md").status, 'M');
-        assert_eq!((by_path("src/nuovo.txt").status, by_path("src/nuovo.txt").added), ('A', Some(1)));
+        assert_eq!((by_path("src/new.txt").status, by_path("src/new.txt").added), ('A', Some(1)));
         assert_eq!((snap.added(), snap.removed()), (2, 0));
 
         wt.apply(&snap).unwrap();
         assert_eq!(std::fs::read_to_string(repo.0.join("README.md")).unwrap(), "a\nb\n");
-        assert_eq!(std::fs::read_to_string(repo.0.join("src/nuovo.txt")).unwrap(), "x\n");
-        assert!(plain_git(&repo.0, &["diff", "--cached"]).is_empty(), "niente nell'indice del progetto");
-        assert!(plain_git(&repo.0, &["log", "--oneline"]).lines().count() == 1, "nessun commit");
+        assert_eq!(std::fs::read_to_string(repo.0.join("src/new.txt")).unwrap(), "x\n");
+        assert!(plain_git(&repo.0, &["diff", "--cached"]).is_empty(), "nothing in the project's index");
+        assert!(plain_git(&repo.0, &["log", "--oneline"]).lines().count() == 1, "no commit");
 
         let path = wt.path().to_path_buf();
         wt.remove().unwrap();
@@ -306,7 +306,7 @@ mod tests {
         let repo = repo_with(&[("a.txt", b"a\n")]);
         let parent = TempDir::new();
         let wt = worktree_of(&repo, &parent);
-        std::fs::write(wt.path().join(".git"), "gitdir: /nessun/posto\n").unwrap();
+        std::fs::write(wt.path().join(".git"), "gitdir: /no/where\n").unwrap();
         std::fs::write(wt.path().join("b.txt"), "b\n").unwrap();
         let snap = wt.snapshot().unwrap();
         assert_eq!(snap.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["b.txt"]);
@@ -317,17 +317,17 @@ mod tests {
     fn hooks_never_run() {
         let repo = repo_with(&[("a.txt", b"a\n")]);
         let parent = TempDir::new();
-        let marker = parent.0.join("hook-eseguito");
+        let marker = parent.0.join("hook-ran");
         let hook = repo.0.join(".git/hooks/post-checkout");
         std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // Con git normale l'hook parte davvero: il caso è valido.
-        plain_git(&repo.0, &["worktree", "add", "-q", "--detach", parent.0.join("normale").to_str().unwrap()]);
-        assert!(marker.exists(), "l'hook di prova non è eseguibile");
+        // With plain git the hook really runs: the case is valid.
+        plain_git(&repo.0, &["worktree", "add", "-q", "--detach", parent.0.join("plain").to_str().unwrap()]);
+        assert!(marker.exists(), "the test hook is not executable");
         std::fs::remove_file(&marker).unwrap();
 
         let wt = worktree_of(&repo, &parent);
-        assert!(!marker.exists(), "magi ha eseguito un hook del repository");
+        assert!(!marker.exists(), "magi ran one of the repository's hooks");
         wt.remove().unwrap();
     }
 
@@ -336,13 +336,13 @@ mod tests {
         let repo = repo_with(&[("a.txt", b"1\n2\n3\n"), ("b.txt", b"x\n")]);
         let parent = TempDir::new();
         let wt = worktree_of(&repo, &parent);
-        std::fs::write(wt.path().join("a.txt"), "1\ndue\n3\n").unwrap();
+        std::fs::write(wt.path().join("a.txt"), "1\ntwo\n3\n").unwrap();
         std::fs::write(wt.path().join("b.txt"), "y\n").unwrap();
         let snap = wt.snapshot().unwrap();
-        // Nel frattempo l'utente ha cambiato la stessa riga.
-        std::fs::write(repo.0.join("a.txt"), "1\nDUE\n3\n").unwrap();
+        // Meanwhile the user changed the same line.
+        std::fs::write(repo.0.join("a.txt"), "1\nTWO\n3\n").unwrap();
         assert!(wt.apply(&snap).is_err());
-        assert_eq!(std::fs::read_to_string(repo.0.join("b.txt")).unwrap(), "x\n", "nessun file a metà");
+        assert_eq!(std::fs::read_to_string(repo.0.join("b.txt")).unwrap(), "x\n", "no file left halfway");
         wt.remove().unwrap();
     }
 
@@ -353,17 +353,17 @@ mod tests {
         let wt = worktree_of(&repo, &parent);
         let latin1: &[u8] = b"caff\xe8\n";
         let binary: &[u8] = &[0, 159, 146, 150, 0, 1];
-        std::fs::write(wt.path().join("latino.txt"), latin1).unwrap();
-        std::fs::write(wt.path().join("dati.bin"), binary).unwrap();
-        std::os::unix::fs::symlink("/etc/passwd", wt.path().join("collegamento")).unwrap();
+        std::fs::write(wt.path().join("latin.txt"), latin1).unwrap();
+        std::fs::write(wt.path().join("data.bin"), binary).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", wt.path().join("link")).unwrap();
         let snap = wt.snapshot().unwrap();
         let get = |p: &str| snap.files.iter().find(|f| f.path == p).cloned().unwrap();
-        assert!(get("collegamento").symlink);
-        assert_eq!(get("dati.bin").added, None, "binary");
+        assert!(get("link").symlink);
+        assert_eq!(get("data.bin").added, None, "binary");
         wt.apply(&snap).unwrap();
-        assert_eq!(std::fs::read(repo.0.join("latino.txt")).unwrap(), latin1);
-        assert_eq!(std::fs::read(repo.0.join("dati.bin")).unwrap(), binary);
-        assert!(std::fs::symlink_metadata(repo.0.join("collegamento")).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(repo.0.join("latin.txt")).unwrap(), latin1);
+        assert_eq!(std::fs::read(repo.0.join("data.bin")).unwrap(), binary);
+        assert!(std::fs::symlink_metadata(repo.0.join("link")).unwrap().file_type().is_symlink());
         wt.remove().unwrap();
     }
 

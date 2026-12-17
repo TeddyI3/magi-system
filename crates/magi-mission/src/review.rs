@@ -1,20 +1,19 @@
-//! Il giudizio del revisore: JSON vincolato da schema (dove la CLI lo
-//! permette), ripulito e limitato prima di arrivare al terminale, allo
-//! scrittore o a SEELE.
+//! The reviewer's ruling: JSON bound by a schema (where the CLI allows it), cleaned
+//! and bounded before it reaches the terminal, the writer or SEELE.
 
 use magi_text as text;
 use serde_json::{Value, json};
 
-/// Problemi tenuti al massimo, i più gravi per primi.
+/// Issues kept at most, the most serious first.
 const MAX_ISSUES: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// Si può applicare così com'è.
+    /// It can be applied as it is.
     Approve,
-    /// Va corretto.
+    /// It must be fixed.
     Changes,
-    /// L'approccio è sbagliato o pericoloso.
+    /// The approach is wrong or dangerous.
     Reject,
 }
 
@@ -62,7 +61,7 @@ pub struct Issue {
 }
 
 impl Issue {
-    /// `file:riga`, o solo il file.
+    /// `file:line`, or just the file.
     pub fn place(&self) -> String {
         match self.line {
             Some(l) => format!("{}:{l}", self.file),
@@ -79,7 +78,7 @@ pub struct Review {
 }
 
 impl Review {
-    /// Il giudizio in testo, per lo scrittore e per SEELE.
+    /// The ruling as text, for the writer and for SEELE.
     pub fn as_text(&self) -> String {
         let mut s = format!("verdict: {}\nsummary: {}", self.verdict.label(), self.summary);
         for i in &self.issues {
@@ -119,8 +118,8 @@ pub fn schema() -> Value {
     })
 }
 
-/// Legge il giudizio anche se il JSON è circondato da altro testo. Un verdetto
-/// mancante o sconosciuto è un errore: meglio nessun giudizio che uno inventato.
+/// Reads the ruling even if the JSON has other text around it. A missing or unknown
+/// verdict is an error: better no ruling than an invented one.
 pub fn parse(raw: &str) -> Result<Review, String> {
     let start = raw.find('{').ok_or("the reviewer did not reply in JSON")?;
     let end = raw.rfind('}').filter(|e| *e > start).ok_or("the reviewer did not reply in JSON")?;
@@ -163,23 +162,23 @@ mod tests {
 
     #[test]
     fn reviews_parse_sort_and_clean() {
-        let raw = "ecco {\"verdict\":\"changes\",\"summary\":\"quasi\\u001b[2J\",\"issues\":[\
-                   {\"severity\":\"low\",\"file\":\"a.py\",\"line\":0,\"problem\":\"nome poco chiaro\"},\
-                   {\"severity\":\"high\",\"file\":\"b.py\",\"line\":12,\"problem\":\"divisione per zero\"},\
+        let raw = "here {\"verdict\":\"changes\",\"summary\":\"almost\\u001b[2J\",\"issues\":[\
+                   {\"severity\":\"low\",\"file\":\"a.py\",\"line\":0,\"problem\":\"unclear name\"},\
+                   {\"severity\":\"high\",\"file\":\"b.py\",\"line\":12,\"problem\":\"division by zero\"},\
                    {\"severity\":\"medium\",\"file\":\"c.py\",\"line\":3,\"problem\":\"\"}]}";
         let r = parse(raw).unwrap();
         assert_eq!(r.verdict, Verdict::Changes);
-        assert_eq!(r.summary, "quasi");
-        assert_eq!(r.issues.len(), 2, "un problema vuoto non conta");
+        assert_eq!(r.summary, "almost");
+        assert_eq!(r.issues.len(), 2, "an empty issue does not count");
         assert_eq!((r.issues[0].place(), r.issues[1].place()), ("b.py:12".to_string(), "a.py".to_string()));
-        assert!(r.as_text().contains("- [high] b.py:12 — divisione per zero"));
+        assert!(r.as_text().contains("- [high] b.py:12 — division by zero"));
     }
 
     #[test]
     fn no_verdict_no_review() {
         assert!(parse("{\"verdict\":\"ok\",\"summary\":\"\",\"issues\":[]}").is_err());
-        assert!(parse("tutto bene").is_err());
-        let r = parse("{\"verdict\":\"approve\",\"summary\":\"bene\",\"issues\":[]}").unwrap();
+        assert!(parse("all good").is_err());
+        let r = parse("{\"verdict\":\"approve\",\"summary\":\"good\",\"issues\":[]}").unwrap();
         assert_eq!((r.verdict, r.issues.len()), (Verdict::Approve, 0));
     }
 }

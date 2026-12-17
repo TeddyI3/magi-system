@@ -1,7 +1,7 @@
-//! Le decisioni condivise fra la TUI e i comandi senza TUI (`--ask`, `--vote`):
-//! come si assembla il consiglio, a chi va una domanda, cosa si oscura, come si
-//! conclude una votazione e quando un comando può partire da solo.
-//! Niente terminale e niente thread: solo logica, facile da provare.
+//! The decisions shared by the TUI and the commands without a TUI (`--ask`,
+//! `--vote`): how the council is assembled, who gets a question, what is redacted,
+//! how a vote is concluded and when a command may run by itself.
+//! No terminal and no threads: only logic, easy to test.
 
 use crate::casting::Dispatcher;
 use crate::seele::{self, Alarm, Ruling, Seele};
@@ -13,7 +13,7 @@ use magi_router::{self as router, Risk};
 use std::path::Path;
 use std::time::Duration;
 
-/// I tre nodi e SEELE, come li descrive la configurazione su questa macchina.
+/// The three nodes, SEELE and the dispatcher, as the configuration describes them on this machine.
 pub fn assemble(cfg: &Config, probe: &Probe) -> ([Node; 3], Seele, Dispatcher) {
     let timeout = Duration::from_secs(cfg.timeout_secs);
     let isolate = cfg.security.isolate_cli;
@@ -39,7 +39,7 @@ pub fn assemble(cfg: &Config, probe: &Probe) -> ([Node; 3], Seele, Dispatcher) {
     (nodes, Seele::new(&cfg.seele, seele_backend, timeout, isolate), dispatcher)
 }
 
-// ── domande ───────────────────────────────────────────────────────────────
+// ── questions ───────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Responder {
@@ -56,16 +56,16 @@ impl Responder {
     }
 }
 
-/// Come trattare una domanda: chi risponde e che cosa gli si manda.
+/// How to treat a question: who answers and what they are sent.
 #[derive(Debug, Clone)]
 pub struct QuestionPlan {
     pub responder: Responder,
     pub complexity: f32,
     pub question: String,
     pub context: String,
-    /// Segreti oscurati prima di mandare la domanda al cloud.
+    /// Secrets redacted before sending the question to the cloud.
     pub redacted: usize,
-    /// Perché risponde SEELE in locale (segreti), se è così.
+    /// Why SEELE answers locally (secrets), if that is the case.
     pub local_reason: Option<String>,
 }
 
@@ -80,7 +80,7 @@ pub fn plan_question(question: &str, context: &str, nodes: &[Node; 3], seele: &S
         None
     };
     if local_reason.is_some() && seele.is_local() {
-        // Dati che non devono uscire: risponde SEELE, sulla macchina, senza oscurare nulla.
+        // Data that must not leave: SEELE answers, on this machine, with nothing redacted.
         return QuestionPlan {
             responder: Responder::Seele,
             complexity,
@@ -100,7 +100,7 @@ pub fn plan_question(question: &str, context: &str, nodes: &[Node; 3], seele: &S
     QuestionPlan { responder: Responder::Node(target), complexity, question, context, redacted, local_reason: None }
 }
 
-/// Esegue la domanda pianificata. Bloccante: la TUI la chiama da un thread.
+/// Carries out the planned question. Blocking: the TUI calls it from a thread.
 pub fn answer(plan: &QuestionPlan, nodes: &[Node; 3], seele: &Seele, cwd: &Path) -> Result<Reply> {
     match plan.responder {
         Responder::Node(id) => crate::ask(&nodes[id.index()], &plan.question, &plan.context, cwd),
@@ -108,7 +108,7 @@ pub fn answer(plan: &QuestionPlan, nodes: &[Node; 3], seele: &Seele, cwd: &Path)
     }
 }
 
-/// Il primo blocco di codice non vuoto di una risposta: il comando che Tab inserisce.
+/// The first non-empty code block of an answer: the command that Tab inserts.
 pub fn suggestion(text: &str) -> Option<String> {
     let mut in_code = false;
     let mut code = String::new();
@@ -131,19 +131,19 @@ pub fn suggestion(text: &str) -> Option<String> {
     None
 }
 
-// ── votazioni ─────────────────────────────────────────────────────────────
+// ── votes ─────────────────────────────────────────────────────────────
 
-/// Come si chiude una votazione, prima dell'eventuale parere di SEELE.
+/// How a vote ends, before SEELE has its say.
 #[derive(Debug, Clone)]
 pub struct Conclusion {
     pub outcome: Outcome,
-    /// La proposta più sicura: tra quelle dei nodi, preferita una che il router non giudica rischiosa.
+    /// The safer proposal: among the nodes' ones, preferably one the router does not judge risky.
     pub safer: Option<String>,
     pub alarms: Vec<Alarm>,
 }
 
 impl Conclusion {
-    /// SEELE va svegliato? Un esito già bloccato non ne ha bisogno: può solo fermare.
+    /// Must SEELE be woken? An outcome already blocked does not need it: it can only stop things.
     pub fn needs_review(&self) -> bool {
         !self.alarms.is_empty() && self.outcome != Outcome::Blocked
     }
@@ -157,7 +157,7 @@ pub fn conclude(votes: &[Vote], risk: &Risk, seele: &Seele) -> Conclusion {
     Conclusion { outcome, safer, alarms }
 }
 
-/// Un comando parte da solo solo se il consiglio approva e SEELE, se interpellato, non obietta.
+/// A command runs by itself only if the council approves and SEELE, if asked, does not object.
 pub fn runs_automatically(outcome: Outcome, ruling: Option<&Ruling>) -> bool {
     outcome == Outcome::Approved && ruling.is_none_or(|r| !r.is_veto())
 }
@@ -191,23 +191,23 @@ mod tests {
     #[test]
     fn simple_and_hard_questions_go_to_different_nodes() {
         let s = seele_with(Backend::Mock);
-        let easy = plan_question("comando per vedere la data", "", &cloud_council(), &s, 0.6);
-        let hard = plan_question("perché fallisce il build?", "", &cloud_council(), &s, 0.6);
+        let easy = plan_question("command to see the date", "", &cloud_council(), &s, 0.6);
+        let hard = plan_question("why does the build fail?", "", &cloud_council(), &s, 0.6);
         assert_eq!(easy.responder, Responder::Node(NodeId::Casper));
         assert_eq!(hard.responder, Responder::Node(NodeId::Melchior));
     }
 
     #[test]
     fn secrets_stay_home_when_seele_is_local() {
-        let q = "perché non funziona? GITHUB_TOKEN=ghp_0123456789abcdefABCDEF";
+        let q = "why does it fail? GITHUB_TOKEN=ghp_0123456789abcdefABCDEF";
         let plan = plan_question(q, "", &cloud_council(), &seele_with(local()), 0.6);
         assert_eq!(plan.responder, Responder::Seele);
-        assert!(plan.question.contains("ghp_0123"), "in locale nulla viene oscurato");
+        assert!(plan.question.contains("ghp_0123"), "locally nothing is redacted");
     }
 
     #[test]
     fn secrets_are_redacted_when_only_the_cloud_is_there() {
-        let q = "perché non funziona? GITHUB_TOKEN=ghp_0123456789abcdefABCDEF";
+        let q = "why does it fail? GITHUB_TOKEN=ghp_0123456789abcdefABCDEF";
         let ctx = "export AWS_SECRET_ACCESS_KEY=abc";
         let plan = plan_question(q, ctx, &cloud_council(), &seele_with(Backend::Claude { model: None }), 0.6);
         assert!(matches!(plan.responder, Responder::Node(_)));
@@ -217,9 +217,9 @@ mod tests {
 
     #[test]
     fn first_code_block_is_the_suggestion() {
-        assert_eq!(suggestion("usa:\n```sh\ndf -h\n```\noppure\n```\ndu -sh\n```").as_deref(), Some("df -h"));
-        assert_eq!(suggestion("```\n\n```\n```sh\nls\n```").as_deref(), Some("ls"), "blocchi vuoti saltati");
-        assert_eq!(suggestion("niente codice"), None);
+        assert_eq!(suggestion("use:\n```sh\ndf -h\n```\nor\n```\ndu -sh\n```").as_deref(), Some("df -h"));
+        assert_eq!(suggestion("```\n\n```\n```sh\nls\n```").as_deref(), Some("ls"), "empty blocks skipped");
+        assert_eq!(suggestion("no code"), None);
     }
 
     #[test]
@@ -233,7 +233,7 @@ mod tests {
         let c = conclude(&votes, &risk, &s);
         assert_eq!(c.outcome, Outcome::Approved);
         assert_eq!(c.safer.as_deref(), Some("gio trash ./dist"));
-        assert!(c.needs_review(), "approvato e voto diviso");
+        assert!(c.needs_review(), "approved, with a split vote");
     }
 
     #[test]
@@ -243,6 +243,6 @@ mod tests {
         assert!(runs_automatically(Outcome::Approved, None));
         assert!(runs_automatically(Outcome::Approved, Some(&pass)));
         assert!(!runs_automatically(Outcome::Approved, Some(&veto)));
-        assert!(!runs_automatically(Outcome::Conditional, Some(&pass)), "SEELE non approva mai");
+        assert!(!runs_automatically(Outcome::Conditional, Some(&pass)), "SEELE never approves");
     }
 }

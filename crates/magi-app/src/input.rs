@@ -1,17 +1,17 @@
-//! Tasti e invio. I tasti arrivano già tradotti dall'interfaccia in [`Key`]:
-//! l'app non sa quale libreria di terminale li ha letti. Durante una
-//! deliberazione vanno alla finestra del consiglio, con la finestra della
-//! missione aperta vanno a lei, altrimenti alla riga di comando.
+//! Keys and submission. Keys arrive already translated by the interface into
+//! [`Key`]: the app does not know which terminal library read them. During a vote
+//! they go to the council's page, with the mission page open they go there,
+//! otherwise to the command line.
 
 use super::view::{Ink, Seg};
 use super::{App, Lamp, NodeState};
 use magi_router::{self as router, Intent};
 
-/// Un tasto, indipendente dalla libreria di terminale.
+/// A key, independent of the terminal library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Char(char),
-    /// Ctrl + carattere (Ctrl+Spazio arriva come `Ctrl(' ')`).
+    /// Ctrl + a character (Ctrl+Space arrives as `Ctrl(' ')`).
     Ctrl(char),
     Enter,
     Backspace,
@@ -98,7 +98,7 @@ impl App {
         }
     }
 
-    /// Tab: il comando suggerito va nella riga di comando, mai eseguito direttamente.
+    /// Tab: the suggested command goes on the command line, it is never run directly.
     fn take_suggestion(&mut self) {
         match &self.suggestion {
             Some(s) if s.held.is_some() => {

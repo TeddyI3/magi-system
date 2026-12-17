@@ -1,13 +1,13 @@
-//! Identificatori difficili da indovinare, senza dipendenze esterne.
+//! Identifiers that are hard to guess, without external dependencies.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// 16 cifre esadecimali imprevedibili: SipHash con chiavi casuali del sistema
-/// (`RandomState`) applicato a un contatore, all'ora e al pid. Non serve alla
-/// crittografia: impedisce che un testo o un altro utente indovinino il valore.
+/// 16 unpredictable hexadecimal digits: SipHash with the system's random keys
+/// (`RandomState`) applied to a counter, the time and the pid. It is not for
+/// cryptography: it keeps a text or another user from guessing the value.
 pub fn random_hex() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut h = RandomState::new().build_hasher();

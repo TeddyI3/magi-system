@@ -1,20 +1,20 @@
-//! Un lettore (volutamente piccolo) della sintassi della shell: quanto basta a
-//! trovare i comandi semplici di una riga. Gestisce virgolette ed escape, i
-//! separatori (`;` `&` `&&` `||` `|` `|&`, a capo, parentesi), le redirezioni e
-//! le sostituzioni `$(…)`, `` `…` ``, `<(…)`, `>(…)`, il cui contenuto va
-//! analizzato a sua volta. Non esegue espansioni: `$HOME` resta `$HOME`.
+//! A (deliberately small) reader of shell syntax: just enough to find the simple
+//! commands of a line. It handles quotes and escapes, the separators (`;` `&` `&&`
+//! `||` `|` `|&`, newlines, parentheses), redirections and the substitutions
+//! `$(…)`, `` `…` ``, `<(…)`, `>(…)`, whose content must be analysed in turn. It
+//! performs no expansion: `$HOME` stays `$HOME`.
 
-/// Un comando semplice: le parole (senza virgolette né escape) e le redirezioni.
+/// A simple command: the words (without quotes or escapes) and the redirections.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Command {
     pub words: Vec<String>,
-    /// Operatore e bersaglio, es. (`>`, `/dev/sda`).
+    /// Operator and target, e.g. (`>`, `/dev/sda`).
     pub redirects: Vec<(String, String)>,
-    /// Vero se riceve l'output del comando precedente tramite `|`.
+    /// True if it receives the output of the previous command through `|`.
     pub piped: bool,
 }
 
-/// Una riga letta: i comandi in ordine e il testo delle sostituzioni annidate.
+/// A line that was read: the commands in order and the text of the nested substitutions.
 #[derive(Debug, Default)]
 pub struct Parsed {
     pub commands: Vec<Command>,
@@ -22,7 +22,7 @@ pub struct Parsed {
 }
 
 impl Parsed {
-    /// La riga è un solo comando semplice, senza separatori né sostituzioni?
+    /// Is the line a single simple command, without separators or substitutions?
     pub fn simple(&self) -> Option<&Command> {
         match (self.commands.as_slice(), self.nested.is_empty()) {
             ([only], true) if !only.piped && only.redirects.is_empty() => Some(only),
@@ -167,7 +167,7 @@ impl Lexer {
         }
     }
 
-    /// `$(…)`, `<(…)`, `>(…)`: `skip` è la lunghezza del prefisso prima della `(`.
+    /// `$(…)`, `<(…)`, `>(…)`: `skip` is the length of the prefix before the `(`.
     fn substitution(&mut self, skip: usize) {
         let start = self.i;
         self.i += skip + 1;
@@ -223,7 +223,7 @@ impl Lexer {
     }
 
     fn redirection(&mut self) {
-        // Un numero subito prima è il descrittore (2>): non è una parola.
+        // A number right before it is the descriptor (2>): it is not a word.
         if self.in_word && !self.word.is_empty() && self.word.chars().all(|c| c.is_ascii_digit()) {
             self.word.clear();
             self.in_word = false;
@@ -231,7 +231,7 @@ impl Lexer {
         self.end_word();
         let mut op = String::new();
         while let Some(c) = self.peek(0).filter(|c| matches!(c, '<' | '>' | '&' | '|')) {
-            // `|` dopo `>` è `>|`; un `|` da solo resta una pipe.
+            // `|` after `>` is `>|`; a `|` on its own stays a pipe.
             if c == '|' && !op.ends_with('>') {
                 break;
             }
@@ -264,7 +264,7 @@ impl Lexer {
         if !done.words.is_empty() || !done.redirects.is_empty() {
             self.out.commands.push(done);
         } else if piped_next {
-            // `| |` o pipe in apertura: il prossimo comando non riceve nulla di noto.
+            // `| |` or a leading pipe: the next command receives nothing known.
             self.current.piped = false;
         }
     }

@@ -1,12 +1,12 @@
-//! Test d'architettura: gli strati del workspace scritti come dati e
-//! confrontati con i `Cargo.toml` veri. Un crate può dipendere solo da crate
-//! di strati più bassi; la libreria grafica resta dentro l'interfaccia.
-//! Aggiungere un crate obbliga a dargli uno strato qui.
+//! Architecture test: the layers of the workspace written as data and compared with
+//! the real `Cargo.toml` files. A crate may depend only on crates of lower layers;
+//! the graphics library stays inside the interface. Adding a crate means giving it
+//! a layer here.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// Strato di ogni crate: più alto = più vicino all'utente.
+/// The layer of each crate: higher = closer to the user.
 const LAYERS: [(&str, u8); 11] = [
     ("magi-text", 0),
     ("magi-router", 0),
@@ -21,7 +21,7 @@ const LAYERS: [(&str, u8); 11] = [
     ("magi", 7),
 ];
 
-/// Librerie esterne permesse solo in alcuni crate.
+/// External libraries allowed only in some crates.
 const RESTRICTED: [(&str, &[&str]); 3] =
     [("ratatui", &["magi-tui"]), ("crossterm", &["magi-tui"]), ("chrono", &["magi-tui"])];
 
@@ -29,7 +29,7 @@ fn crates_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
 
-/// Nome del crate → dipendenze normali (non di sviluppo).
+/// Crate name → normal dependencies (not development ones).
 fn manifests() -> BTreeMap<String, Vec<String>> {
     let mut out = BTreeMap::new();
     for entry in std::fs::read_dir(crates_dir()).unwrap() {
@@ -54,9 +54,9 @@ fn layer(name: &str) -> Option<u8> {
 #[test]
 fn every_crate_has_a_layer() {
     for name in manifests().keys() {
-        assert!(layer(name).is_some(), "{name} non ha uno strato in LAYERS");
+        assert!(layer(name).is_some(), "{name} has no layer in LAYERS");
     }
-    assert_eq!(manifests().len(), LAYERS.len(), "un crate in LAYERS non esiste più");
+    assert_eq!(manifests().len(), LAYERS.len(), "a crate in LAYERS no longer exists");
 }
 
 #[test]
@@ -64,8 +64,8 @@ fn dependencies_only_point_down() {
     for (name, deps) in manifests() {
         let own = layer(&name).unwrap();
         for dep in deps.iter().filter(|d| d.starts_with("magi")) {
-            let theirs = layer(dep).unwrap_or_else(|| panic!("{name} dipende da {dep}, che non ha uno strato"));
-            assert!(theirs < own, "{name} (strato {own}) non può dipendere da {dep} (strato {theirs})");
+            let theirs = layer(dep).unwrap_or_else(|| panic!("{name} depends on {dep}, which has no layer"));
+            assert!(theirs < own, "{name} (layer {own}) cannot depend on {dep} (layer {theirs})");
         }
     }
 }
@@ -75,7 +75,7 @@ fn the_graphics_library_stays_in_the_interface() {
     for (name, deps) in manifests() {
         for (lib, allowed) in RESTRICTED {
             if deps.iter().any(|d| d == lib) {
-                assert!(allowed.contains(&name.as_str()), "{name} non può usare {lib}");
+                assert!(allowed.contains(&name.as_str()), "{name} cannot use {lib}");
             }
         }
     }

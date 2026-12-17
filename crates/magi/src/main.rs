@@ -1,5 +1,5 @@
-//! MAGI — una shell con un consiglio di tre modelli sotto la scocca.
-//! Qui solo gli argomenti e l'assemblaggio; il resto è nei crate del workspace.
+//! MAGI — a shell with a council of three models under the hood.
+//! Only the arguments and the assembly are here; the rest is in the workspace's crates.
 
 mod cli;
 
@@ -54,10 +54,10 @@ fn main() -> Result<()> {
     if let Some(cmd) = value("--vote") {
         return cli::vote(&cmd, &nodes, &seele);
     }
-    // Da qui le CLI possono lavorare a lungo: un segnale di chiusura le ferma in
-    // ordine (sono in un loro gruppo di processi, il segnale non le raggiunge).
-    // Il primo segnale ferma in ordine; se `stop` è già vero (secondo segnale, o la domanda
-    // finale di una missione) si esce subito.
+    // From here on the CLIs may work for a long time: a closing signal stops them in
+    // order (they are in their own process group, the signal does not reach them).
+    // The first signal stops in order; if `stop` is already true (second signal, or the
+    // final question of a mission) magi leaves at once.
     let stop = Arc::new(AtomicBool::new(false));
     let on = |signals: &[i32]| -> Result<()> {
         for &signal in signals {

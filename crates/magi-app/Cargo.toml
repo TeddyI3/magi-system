@@ -1,6 +1,6 @@
 [package]
 name = "magi-app"
-description = "Lo stato della shell e la logica degli eventi, indipendenti dalla libreria grafica"
+description = "The state of the shell and the logic of its events, independent of the graphics library"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

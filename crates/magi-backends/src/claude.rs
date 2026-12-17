@@ -1,16 +1,15 @@
-//! Claude Code: `claude -p`, con l'account claude.ai. Il prompt dell'utente
-//! arriva su stdin; la risposta è JSON. Nessun server MCP, nessun comando
-//! slash, nessuna sessione salvata.
+//! Claude Code: `claude -p`, with the claude.ai account. The user's prompt arrives
+//! on stdin; the reply is JSON. No MCP servers, no slash commands, no saved session.
 //!
-//! - Senza strumenti (consiglio, SEELE, domande): `--tools ""`, solo le
-//!   impostazioni dell'utente (gli hook di un progetto non partono) e il nostro
-//!   prompt di sistema al posto di quello di Claude Code.
-//! - Con i file (missioni): modalità ristretta. Niente Bash né rete, strumenti
-//!   sui file confinati alla cartella di lavoro, file di git e di configurazione
-//!   protetti, nessun file di impostazioni letto; ciò che chiederebbe un
-//!   permesso viene negato. Il nostro prompt si aggiunge a quello di Claude
-//!   Code, che sa usare gli strumenti. Verificato con l'abbonamento: lettura e
-//!   scrittura fuori dalla cartella e modifica del file `.git` vengono negate.
+//! - Without tools (council, SEELE, questions): `--tools ""`, only the user's own
+//!   settings (a project's hooks do not start) and our system prompt in place of
+//!   Claude Code's.
+//! - With files (missions): restricted mode. No Bash and no network, file tools
+//!   confined to the working folder, git and configuration files protected, no
+//!   settings files read; whatever would ask for permission is denied. Our prompt
+//!   is added to Claude Code's, which knows how to use the tools. Verified with the
+//!   subscription: reading and writing outside the folder and changing the `.git`
+//!   file are denied.
 
 use super::process::{Job, run};
 use super::{Call, Reply, Tools, fail, strings, structured_or};
@@ -29,7 +28,7 @@ pub(super) fn argv(model: Option<&str>, call: &Call) -> Vec<String> {
         "--no-session-persistence",
     ]);
     match call.tools {
-        // Solo le impostazioni dell'utente: gli hook di un progetto non partono.
+        // Only the user's own settings: a project's hooks do not start.
         Tools::None => a.extend(strings(["--tools", "", "--setting-sources", "user", "--system-prompt", call.system])),
         Tools::Read | Tools::Edit => {
             let tools = if call.tools == Tools::Edit { "Read,Glob,Grep,Edit,Write" } else { "Read,Glob,Grep" };
@@ -50,15 +49,15 @@ pub(super) fn argv(model: Option<&str>, call: &Call) -> Vec<String> {
     a
 }
 
-/// Il messaggio dei filtri di sicurezza, se è per quello che il turno è finito.
-/// `stop_reason` è il segnale certo; i testi coprono le versioni che non lo riportano.
+/// The message of the safety filters, if that is why the turn ended.
+/// `stop_reason` is the sure sign; the texts cover the versions that do not report it.
 fn refusal(v: &Value) -> Option<String> {
     const MESSAGES: [&str; 3] = ["safeguards flagged", "can't help with this. Start a new session", "our Usage Policy"];
     let said = v["result"].as_str().unwrap_or("").trim();
     let is_error = v["is_error"].as_bool().unwrap_or(false);
     let flagged = v["stop_reason"] == "refusal" || (is_error && MESSAGES.iter().any(|m| said.contains(m)));
     flagged.then(|| {
-        // La prima frase basta: il resto sono collegamenti e inviti a /feedback.
+        // The first sentence is enough: the rest is links and invitations to /feedback.
         let first = said.trim_start_matches("API Error: ").split(". ").next().unwrap_or("");
         if first.is_empty() { super::REFUSED.to_string() } else { format!("{} ({first})", super::REFUSED) }
     })
@@ -116,14 +115,14 @@ mod tests {
         assert!(pair("--setting-sources", "user"));
         assert!(pair("--model", "haiku"));
         assert!(a.contains(&"--strict-mcp-config".to_string()));
-        assert!(!a.iter().any(|x| x == "U"), "il prompt va su stdin, non negli argomenti");
-        assert!(!a.iter().any(|x| x == "--bare"), "--bare richiederebbe una chiave API");
+        assert!(!a.iter().any(|x| x == "U"), "the prompt goes to stdin, not in the arguments");
+        assert!(!a.iter().any(|x| x == "--bare"), "--bare would require an API key");
         assert!(!a.iter().any(|x| x == "--restricted"));
     }
 
     #[test]
     fn missions_run_in_restricted_mode() {
-        let dir = Path::new("/copia");
+        let dir = Path::new("/copy");
         let call = |tools| Call {
             system: "S",
             user: "U",
@@ -137,14 +136,14 @@ mod tests {
         let writer = argv(None, &call(Tools::Edit));
         let pair = |a: &[String], k: &str, v: &str| a.windows(2).any(|w| w[0] == k && w[1] == v);
         assert!(writer.contains(&"--restricted".to_string()));
-        assert!(pair(&writer, "--permission-prompts", "none"), "nessuno può concedere permessi in più");
-        assert!(pair(&writer, "--tools", "Read,Glob,Grep,Edit,Write"), "niente Bash, niente rete");
+        assert!(pair(&writer, "--permission-prompts", "none"), "nobody can grant extra permissions");
+        assert!(pair(&writer, "--tools", "Read,Glob,Grep,Edit,Write"), "no Bash, no network");
         assert!(pair(&writer, "--permission-mode", "acceptEdits"));
-        assert!(pair(&writer, "--append-system-prompt", "S"), "il prompt di Claude Code resta");
+        assert!(pair(&writer, "--append-system-prompt", "S"), "Claude Code's prompt stays");
         assert!(!writer.iter().any(|x| x == "--setting-sources" || x == "--system-prompt"));
         let reviewer = argv(None, &call(Tools::Read));
         assert!(pair(&reviewer, "--tools", "Read,Glob,Grep") && reviewer.contains(&"--restricted".to_string()));
-        assert!(!reviewer.iter().any(|x| x == "acceptEdits"), "il revisore non scrive");
+        assert!(!reviewer.iter().any(|x| x == "acceptEdits"), "the reviewer does not write");
         assert!(!writer.iter().chain(&reviewer).any(|x| x == "--bare" || x == "--dangerously-skip-permissions"));
     }
 
@@ -154,20 +153,21 @@ mod tests {
         let e = parse(flagged, false).unwrap_err();
         assert!(crate::refused(&e) && e.contains("(Opus 5.5's safeguards flagged this session)"), "{e}");
         let silent = r#"{"is_error":false,"stop_reason":"refusal","result":""}"#;
-        assert!(crate::refused(&parse(silent, true).unwrap_err()), "anche senza errore né testo");
+        assert!(crate::refused(&parse(silent, true).unwrap_err()), "even without an error or text");
         let old = r#"{"is_error":true,"result":"API Error: Opus 5.5 can't help with this. Start a new session to continue."}"#;
         assert!(crate::refused(&parse(old, false).unwrap_err()));
         assert!(!crate::refused(&parse(r#"{"result":"quota","is_error":true}"#, true).unwrap_err()));
-        let about = r#"{"is_error":false,"stop_reason":"end_turn","result":"safeguards flagged: ecco cosa vuol dire"}"#;
-        assert!(parse(about, true).is_ok(), "una risposta che ne parla non è un rifiuto");
+        let about =
+            r#"{"is_error":false,"stop_reason":"end_turn","result":"safeguards flagged: this is what it means"}"#;
+        assert!(parse(about, true).is_ok(), "an answer that talks about it is not a refusal");
     }
 
     #[test]
     fn parses_reply_and_usage() {
-        let out = r#"{"result":"ciao","is_error":false,
+        let out = r#"{"result":"hello","is_error":false,
                       "usage":{"input_tokens":3,"cache_read_input_tokens":10,"output_tokens":5}}"#;
         let r = parse(out, true).unwrap();
-        assert_eq!((r.text.as_str(), r.input_tokens, r.output_tokens), ("ciao", 13, 5));
+        assert_eq!((r.text.as_str(), r.input_tokens, r.output_tokens), ("hello", 13, 5));
         assert_eq!(parse(r#"{"result":"quota","is_error":true}"#, true).unwrap_err(), "quota");
         let denied = r#"{"result":"ok","permission_denials":[{"tool_name":"Read"},{"tool_name":"Write"}]}"#;
         assert_eq!(parse(denied, true).unwrap().denied, 2);

@@ -1,7 +1,8 @@
-//! Il consiglio dei tre nodi: identità, voti e quorum.
+//! The council of the three nodes: identity, votes and quorum.
 //!
-//! - [`calls`]: le richieste ai modelli (voto su un comando, domanda libera)
-//! - [`mock`]: le risposte deterministiche quando un nodo non ha una CLI
+//! - `calls`: the requests to the models (vote on a command, free question)
+//! - [`casting`]: who does what in a mission
+//! - `mock`: the fixed replies when a node has no CLI
 
 mod calls;
 pub mod casting;
@@ -51,7 +52,7 @@ impl NodeId {
             NodeId::Casper => "operator",
         }
     }
-    /// Chi è il nodo, in una frase: l'inizio di ogni suo prompt di sistema.
+    /// Who the node is, in one sentence: the start of each of its system prompts.
     pub fn persona(self) -> &'static str {
         match self {
             NodeId::Melchior => {
@@ -76,7 +77,7 @@ pub struct Node {
     pub backend: Backend,
     pub effort: String,
     pub timeout: Duration,
-    /// Le CLI girano in una cartella vuota invece che nel progetto.
+    /// The CLIs run in an empty folder instead of the project.
     pub isolate: bool,
 }
 
@@ -119,7 +120,7 @@ pub struct Vote {
 }
 
 impl Vote {
-    /// Il voto di un nodo che non ha risposto: non approva mai.
+    /// The vote of a node that did not answer: it never approves.
     pub fn unreachable(error: &str) -> Vote {
         Vote {
             verdict: Verdict::Conditional,
@@ -150,7 +151,7 @@ pub fn decide(votes: &[Vote], class: RiskClass) -> Outcome {
     }
 }
 
-/// Il contesto che ogni nodo riceve quando delibera su un comando.
+/// The context every node receives when it votes on a command.
 pub struct Case<'a> {
     pub cmd: &'a str,
     pub risk: &'a Risk,

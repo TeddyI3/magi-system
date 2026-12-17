@@ -1,5 +1,5 @@
-//! Le stringhe di configurazione dei backend (`claude:opus`, `cmd:llama`, …):
-//! lettura, controllo e scelta del primo disponibile.
+//! The configuration strings of the backends (`claude:opus`, `cmd:llama`, …):
+//! reading, checking and choosing the first one available.
 
 use super::Backend;
 use super::probe::Probe;
@@ -7,15 +7,15 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-/// Una CLI arbitraria. Segnaposto in `argv`: `{prompt}`, `{system}`.
+/// An arbitrary CLI. Placeholders in `argv`: `{prompt}`, `{system}`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandSpec {
     pub argv: Vec<String>,
-    /// Se vero, il prompt (sistema + utente) va su stdin invece che in `{prompt}`.
+    /// If true, the prompt (system + user) goes to stdin instead of `{prompt}`.
     #[serde(default)]
     pub stdin: bool,
-    /// Se vero, il modello gira su questa macchina (nessun oscuramento necessario).
+    /// If true, the model runs on this machine (nothing needs to be redacted).
     #[serde(default)]
     pub local: bool,
 }
@@ -23,7 +23,7 @@ pub struct CommandSpec {
 const SHELLS: [&str; 9] = ["sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "ash", "busybox"];
 
 impl CommandSpec {
-    /// Perché questa CLI non va usata, se c'è un motivo.
+    /// Why this CLI must not be used, if there is a reason.
     pub fn problem(&self) -> Option<String> {
         let Some(prog) = self.argv.first() else {
             return Some("argv is empty".into());
@@ -75,7 +75,7 @@ impl FromStr for Spec {
     }
 }
 
-/// Sceglie il primo backend disponibile fra quelli elencati; `mock` se nessuno lo è.
+/// Picks the first available backend among those listed; `mock` if none is.
 pub fn resolve(specs: &[String], commands: &BTreeMap<String, CommandSpec>, probe: &Probe) -> Backend {
     specs
         .iter()
@@ -98,7 +98,7 @@ fn available(spec: Spec, commands: &BTreeMap<String, CommandSpec>, probe: &Probe
     }
 }
 
-/// Problemi di configurazione da mostrare all'utente (invece di ignorarli in silenzio).
+/// Configuration problems to show to the user (instead of ignoring them silently).
 pub fn problems(owner: &str, specs: &[String], commands: &BTreeMap<String, CommandSpec>) -> Vec<String> {
     let mut out = Vec::new();
     for s in specs {
@@ -159,7 +159,7 @@ mod tests {
         let mut commands = BTreeMap::new();
         commands.insert("x".to_string(), shell);
         let specs = vec!["cmd:x".to_string()];
-        assert!(resolve(&specs, &commands, &probe(&["sh"])).is_mock(), "mai usata, anche se installata");
+        assert!(resolve(&specs, &commands, &probe(&["sh"])).is_mock(), "never used, even if installed");
         assert_eq!(problems("SEELE", &["cmd:y".into(), "boh".into()], &commands).len(), 2);
     }
 }

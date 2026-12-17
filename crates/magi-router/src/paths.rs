@@ -1,8 +1,8 @@
-//! I file che eseguono codice senza che l'utente lo chieda: CI, hook di git,
-//! script di build, configurazioni dell'editor e dei gestori di pacchetti.
-//! Un diff che li tocca merita uno sguardo in più prima di entrare nel progetto.
+//! Files that run code without the user asking for it: CI, git hooks, build
+//! scripts, configuration of editors and package managers. A diff that touches them
+//! deserves one more look before it enters the project.
 
-/// Cartelle (in qualunque punto del percorso) i cui file partono da soli.
+/// Folders (anywhere in the path) whose files run by themselves.
 const DIRS: [(&str, &str); 10] = [
     (".github/workflows/", "CI workflow"),
     (".github/actions/", "CI action"),
@@ -16,7 +16,7 @@ const DIRS: [(&str, &str); 10] = [
     (".cargo/", "cargo configuration"),
 ];
 
-/// Nomi di file che partono da soli, ovunque si trovino.
+/// Names of files that run by themselves, wherever they are.
 const NAMES: [(&str, &str); 17] = [
     (".gitlab-ci.yml", "CI pipeline"),
     (".travis.yml", "CI pipeline"),
@@ -37,11 +37,11 @@ const NAMES: [(&str, &str); 17] = [
     ("Makefile.toml", "cargo-make tasks"),
 ];
 
-/// Script di `package.json` che npm esegue da solo (all'installazione o alla pubblicazione).
+/// `package.json` scripts that npm runs by itself (on install or on publish).
 const NPM_LIFECYCLE: [&str; 6] =
     ["\"preinstall\"", "\"install\"", "\"postinstall\"", "\"prepare\"", "\"prepublish\"", "\"prepack\""];
 
-/// Perché un percorso del progetto è delicato, se lo è.
+/// Why a path of the project is sensitive, if it is.
 pub fn autorun(path: &str) -> Option<&'static str> {
     let path = path.trim_start_matches("./");
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -49,7 +49,7 @@ pub fn autorun(path: &str) -> Option<&'static str> {
     DIRS.iter().find(|(dir, _)| in_dir(dir)).or_else(|| NAMES.iter().find(|(n, _)| *n == name)).map(|(_, why)| *why)
 }
 
-/// Le righe aggiunte a un `package.json` dichiarano uno script che npm esegue da solo?
+/// Do the lines added to a `package.json` declare a script that npm runs by itself?
 pub fn npm_lifecycle(path: &str, added: &str) -> bool {
     path.rsplit('/').next() == Some("package.json") && NPM_LIFECYCLE.iter().any(|s| added.contains(s))
 }
@@ -61,7 +61,7 @@ mod tests {
     #[test]
     fn files_that_run_by_themselves() {
         assert_eq!(autorun(".github/workflows/ci.yml"), Some("CI workflow"));
-        assert_eq!(autorun("web/.husky/pre-commit"), Some("git hook"), "anche in una sottocartella");
+        assert_eq!(autorun("web/.husky/pre-commit"), Some("git hook"), "in a subfolder too");
         assert_eq!(autorun("crates/x/build.rs"), Some("build script"));
         assert_eq!(autorun("./.envrc").map(|s| s.starts_with("direnv")), Some(true));
         for ordinary in ["src/main.rs", "README.md", "app/build.rs.bak", "docs/github/workflows.md", "index.html"] {

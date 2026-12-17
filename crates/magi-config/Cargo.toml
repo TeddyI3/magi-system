@@ -1,6 +1,6 @@
 [package]
 name = "magi-config"
-description = "Lo schema di magi.toml, il caricamento e gli avvisi"
+description = "The schema of magi.toml, its loading and its warnings"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

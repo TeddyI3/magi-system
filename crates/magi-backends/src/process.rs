@@ -1,9 +1,9 @@
-//! Avvio delle CLI dei modelli. Ogni chiamata:
-//! - non riceve chiavi API (le CLI restano sull'accesso con abbonamento);
-//! - gira in un proprio gruppo di processi, che viene ucciso tutto a fine tempo;
-//! - ha l'output limitato, così una CLI impazzita non esaurisce la memoria;
-//! - usa una cartella temporanea privata (0700) creata in modo esclusivo;
-//! - si può fermare in ogni momento (tasto dell'utente, uscita da magi).
+//! Starting the models' CLIs. Every call:
+//! - receives no API keys (the CLIs stay on their subscription login);
+//! - runs in its own process group, which is killed whole when time is up;
+//! - has bounded output, so a CLI gone wild does not exhaust the memory;
+//! - uses a private temporary folder (0700) created exclusively;
+//! - can be stopped at any time (a key pressed by the user, leaving magi).
 
 use anyhow::{Context, Result, anyhow, bail};
 use magi_text::ids;
@@ -15,10 +15,10 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// Oltre questa quantità l'output viene scartato (la CLI continua a girare).
+/// Beyond this amount the output is thrown away (the CLI keeps running).
 pub const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 
-/// Chiavi API che le CLI userebbero al posto dell'account: magi non le passa mai.
+/// API keys that the CLIs would use instead of the account: magi never passes them on.
 pub const API_KEY_VARS: [&str; 7] = [
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -36,16 +36,16 @@ pub struct Output {
     pub ok: bool,
 }
 
-/// Una CLI da avviare: programma e argomenti, testo per stdin, cartella, tempo
-/// massimo, variabili in più e un segnale per fermarla prima.
+/// A CLI to start: program and arguments, text for stdin, folder, time limit,
+/// extra variables and a signal to stop it early.
 pub struct Job<'a> {
     pub argv: &'a [String],
     pub stdin: Option<&'a str>,
     pub cwd: &'a Path,
     pub timeout: Duration,
-    /// Variabili d'ambiente in più (per esempio una cartella temporanea privata).
+    /// Extra environment variables (for example a private temporary folder).
     pub env: Vec<(&'static str, String)>,
-    /// Se diventa vero, la CLI viene fermata con tutto il suo gruppo di processi.
+    /// If it becomes true, the CLI is stopped with its whole process group.
     pub cancel: Option<&'a AtomicBool>,
 }
 
@@ -78,7 +78,7 @@ pub fn run(job: &Job) -> Result<Output> {
     }
     cmd.args(args)
         .current_dir(job.cwd)
-        // Le CLI non devono credersi annidate nella sessione che ha lanciato magi.
+        // The CLIs must not believe they are nested in the session that started magi.
         .env_remove("CLAUDECODE")
         .env_remove("CLAUDE_CODE_ENTRYPOINT")
         .env("NO_COLOR", "1")
@@ -116,7 +116,7 @@ pub fn run(job: &Job) -> Result<Output> {
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    // Eventuali figli rimasti con le pipe aperte bloccherebbero la lettura.
+    // Children left behind with the pipes open would block the reading.
     kill_group(group);
     let join = |h: Option<std::thread::JoinHandle<String>>| h.and_then(|h| h.join().ok()).unwrap_or_default();
     Ok(Output { stdout: join(out), stderr: join(err), ok: status.success() })
@@ -127,13 +127,13 @@ fn capped_reader<R: Read + Send + 'static>(pipe: R) -> std::thread::JoinHandle<S
         let mut buf = Vec::new();
         let mut limited = pipe.take(MAX_OUTPUT);
         let _ = limited.read_to_end(&mut buf);
-        // Il resto viene consumato e scartato, così la CLI non si blocca sulla pipe piena.
+        // The rest is consumed and thrown away, so the CLI does not block on a full pipe.
         let _ = std::io::copy(&mut limited.into_inner(), &mut std::io::sink());
         String::from_utf8_lossy(&buf).into_owned()
     })
 }
 
-/// Uccide l'intero gruppo di processi (la CLI e tutto ciò che ha avviato).
+/// Kills the whole process group (the CLI and everything it started).
 pub fn kill_group(group: u32) {
     let _ = Command::new("kill")
         .args(["-s", "KILL", "--", &format!("-{group}")])
@@ -142,8 +142,8 @@ pub fn kill_group(group: u32) {
         .status();
 }
 
-/// Cartella temporanea privata: creata in modo esclusivo (un link simbolico
-/// preparato da altri fa fallire la creazione), permessi 0700, cancellata alla fine.
+/// A private temporary folder: created exclusively (a symbolic link prepared by
+/// someone else makes the creation fail), mode 0700, deleted at the end.
 pub struct PrivateDir {
     path: PathBuf,
 }
@@ -186,13 +186,13 @@ mod tests {
     }
 
     #[test]
-    #[allow(unsafe_code)] // l'unica eccezione del workspace: serve a simulare chiavi nell'ambiente
+    #[allow(unsafe_code)] // the workspace's only exception: it simulates keys in the environment
     fn api_keys_never_reach_the_clis() {
-        // SAFETY: le variabili vengono solo aggiunte; nessun altro test le legge.
+        // SAFETY: the variables are only added; no other test reads them.
         unsafe {
-            std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-prova");
-            std::env::set_var("OPENAI_API_KEY", "sk-prova");
-            std::env::set_var("GEMINI_API_KEY", "prova");
+            std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test");
+            std::env::set_var("OPENAI_API_KEY", "sk-test");
+            std::env::set_var("GEMINI_API_KEY", "test");
         }
         let script = "echo ${ANTHROPIC_API_KEY:-none}${OPENAI_API_KEY}${GEMINI_API_KEY}";
         let out = run(&Job::new(&sh(script), Path::new("/"), Duration::from_secs(5))).unwrap();
@@ -202,20 +202,20 @@ mod tests {
     #[test]
     fn timeout_kills_the_whole_group() {
         let dir = PrivateDir::new().unwrap();
-        let marker = dir.file("vivo");
-        // Un nipote che sopravvivrebbe al solo kill del figlio.
+        let marker = dir.file("alive");
+        // A grandchild that would survive killing only the child.
         let script = format!("(sleep 2; touch {}) & sleep 30", marker.display());
         let start = Instant::now();
         assert!(run(&Job::new(&sh(&script), dir.path(), Duration::from_millis(300))).is_err());
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(2500));
-        assert!(!marker.exists(), "il processo nipote è sopravvissuto");
+        assert!(!marker.exists(), "the grandchild process survived");
     }
 
     #[test]
     fn cancel_stops_the_whole_group() {
         let dir = PrivateDir::new().unwrap();
-        let marker = dir.file("vivo");
+        let marker = dir.file("alive");
         let argv = sh(&format!("(sleep 2; touch {}) & sleep 30", marker.display()));
         let flag = AtomicBool::new(false);
         let start = Instant::now();
@@ -229,14 +229,14 @@ mod tests {
         });
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(2500));
-        assert!(!marker.exists(), "il processo nipote è sopravvissuto");
+        assert!(!marker.exists(), "the grandchild process survived");
     }
 
     #[test]
     fn extra_variables_reach_the_cli() {
         let argv = sh("echo $TMPDIR");
-        let out = run(&Job::new(&argv, Path::new("/"), Duration::from_secs(5)).env("TMPDIR", "/privata")).unwrap();
-        assert_eq!(out.stdout.trim(), "/privata");
+        let out = run(&Job::new(&argv, Path::new("/"), Duration::from_secs(5)).env("TMPDIR", "/private")).unwrap();
+        assert_eq!(out.stdout.trim(), "/private");
     }
 
     #[test]

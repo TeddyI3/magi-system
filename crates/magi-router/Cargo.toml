@@ -1,6 +1,6 @@
 [package]
 name = "magi-router"
-description = "Analisi delle righe di comando: lexer della shell, classificazione del rischio, privacy"
+description = "Analysis of command lines: shell lexer, risk classification, privacy"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

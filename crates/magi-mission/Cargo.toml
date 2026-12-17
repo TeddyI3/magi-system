@@ -1,6 +1,6 @@
 [package]
 name = "magi-mission"
-description = "Le missioni: un nodo scrive in una copia del progetto, un altro rivede, l'utente decide"
+description = "Missions: planned, written in a copy of the project, reviewed, decided by the user"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

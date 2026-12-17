@@ -1,6 +1,6 @@
-//! Le votazioni del consiglio: i tre nodi votano in parallelo, la conclusione
-//! (esito, proposta più sicura, allarmi) viene da [`engine::conclude`]. Un
-//! comando parte da solo solo se approvato e senza veto di SEELE.
+//! The council's votes: the three nodes vote in parallel, and the conclusion
+//! (outcome, safer proposal, alarms) comes from [`engine::conclude`]. A command
+//! runs by itself only if it is approved and SEELE does not veto it.
 
 use super::view::{Ink, Seg};
 use super::{App, Deliberation, Key, Msg, NodeState, Watch};
@@ -99,8 +99,8 @@ impl App {
                 self.screen.say("◆ council: command cancelled", Ink::Muted);
                 self.close_deliberation();
             }
-            // La versione sicura viene da un modello: va nella riga di comando,
-            // da rileggere e confermare con Invio (e passa di nuovo dal router).
+            // The safer version comes from a model: it goes on the command line, to be
+            // read and confirmed with Enter (and it passes through the router again).
             Key::Char('s' | '1') if decided && d.safer.is_some() => {
                 let safer = d.safer.clone().unwrap_or_default();
                 self.close_deliberation();

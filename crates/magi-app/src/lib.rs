@@ -1,17 +1,16 @@
-//! Lo stato della shell e la logica degli eventi. L'app decide, l'interfaccia
-//! disegna: qui non c'è nessuna libreria grafica né di terminale. I tasti
-//! arrivano come [`Key`], ciò che va mostrato esce come righe di [`view`].
-//! Le decisioni condivise con i comandi senza TUI stanno in
-//! [`magi_council::engine`].
+//! The state of the shell and the logic of its events. The app decides, the
+//! interface draws: there is no graphics or terminal library here. Keys arrive as
+//! [`Key`], what must be shown leaves as rows of [`view`]. The decisions shared
+//! with the commands without a TUI live in [`magi_council::engine`].
 //!
-//! - [`editor`]: la riga di comando (cursore, storia)
-//! - [`view`]: righe e inchiostri semantici
-//! - `input`: tasti e invio
-//! - `builtins`: cd, export, unset, :nodi, :aiuto
-//! - `deliberation`: le votazioni del consiglio
-//! - `questions`: le domande `??` e le risposte
-//! - `supervision`: SEELE (allarmi e giudizi)
-//! - [`mission`]: le missioni (`:missione`, F3)
+//! - [`editor`]: the command line (cursor, history)
+//! - [`view`]: rows and semantic inks
+//! - `input`: keys and submission
+//! - `builtins`: cd, export, unset, :nodes, :help
+//! - `deliberation`: the council's votes
+//! - `questions`: the `??` questions and their answers
+//! - `supervision`: SEELE (alarms and rulings)
+//! - [`mission`]: the missions (`:mission`, F3)
 
 mod builtins;
 mod deliberation;
@@ -44,7 +43,7 @@ use view::{Ink, LogEntry, Row, Seg};
 const MAX_LINES: usize = 5000;
 const MAX_LOG: usize = 200;
 
-/// Gli eventi che arrivano dai thread (comandi, CLI dei modelli).
+/// The events that arrive from the threads (commands, the models' CLIs).
 pub enum Msg {
     Shell(ShellEvent),
     Vote { case_id: u32, node: NodeId, result: Result<(Vote, Reply), String>, place: Place },
@@ -53,14 +52,14 @@ pub enum Msg {
     Mission { id: u32, msg: MissionMsg },
 }
 
-/// Su cosa SEELE sta dando il suo giudizio.
+/// What SEELE is ruling on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
     Case(u32),
     Answer(u32),
 }
 
-/// Lo stato di SEELE mostrato nel pannello.
+/// The state of SEELE shown in the panel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lamp {
     Asleep,
@@ -70,7 +69,7 @@ pub enum Lamp {
     Vetoed,
 }
 
-/// SEELE dentro una deliberazione.
+/// SEELE inside a vote.
 #[derive(Clone, Debug)]
 pub enum Watch {
     Quiet,
@@ -82,7 +81,7 @@ pub enum Watch {
 pub struct Suggestion {
     pub by: Responder,
     pub cmd: String,
-    /// Trattenuto finché SEELE non ha giudicato la risposta che lo contiene.
+    /// Held until SEELE has ruled on the answer that contains it.
     pub held: Option<u32>,
 }
 
@@ -95,9 +94,9 @@ pub enum NodeState {
     Error,
     /// Designs a mission.
     Planning,
-    /// Scrive il codice di una missione.
+    /// Writes the code of a mission.
     Writing,
-    /// Rivede il codice di una missione.
+    /// Reviews the code of a mission.
     Reviewing,
 }
 
@@ -112,7 +111,7 @@ pub struct Deliberation {
     pub seele: Watch,
 }
 
-/// SEELE e il suo stato visibile.
+/// SEELE and its visible state.
 pub struct Supervisor {
     pub seele: Seele,
     pub lamp: Lamp,
@@ -120,7 +119,7 @@ pub struct Supervisor {
     next_review: u32,
 }
 
-/// Uso dei modelli nella sessione.
+/// How the models were used during the session.
 #[derive(Default)]
 pub struct Usage {
     pub calls_local: u32,
@@ -142,7 +141,7 @@ impl Usage {
     }
 }
 
-/// Dove si trova la shell: cartella, variabili, git, ultimo codice d'uscita.
+/// Where the shell is: folder, variables, git, last exit code.
 pub struct Session {
     pub cwd: PathBuf,
     pub home: String,
@@ -170,7 +169,7 @@ impl Session {
     }
 }
 
-/// Ciò che si vede: la scrollback, il registro del router, il pannello.
+/// What is on screen: the transcript, the router's log, the panel.
 #[derive(Default)]
 pub struct Screen {
     pub rows: Vec<Row>,
@@ -235,10 +234,10 @@ pub struct App {
     next_case: u32,
     pub mission: Option<Mission>,
     next_mission: u32,
-    /// Il primo Ctrl+D con una missione aperta avvisa; il secondo esce.
+    /// The first Ctrl+D with a mission open warns; the second one quits.
     quit_armed: bool,
     pub suggestion: Option<Suggestion>,
-    /// Un programma interattivo che vuole il terminale reale: lo esegue l'interfaccia.
+    /// An interactive program that wants the real terminal: the interface runs it.
     pub pending_direct: Option<String>,
     pub quit: bool,
     tx: Sender<Msg>,
@@ -286,8 +285,8 @@ impl App {
         &self.nodes[id.index()]
     }
 
-    /// Lo stato da mostrare per un nodo: una domanda o un voto in corso vincono
-    /// sul lavoro di una missione, che continua sotto.
+    /// The state to show for a node: a question or a vote in progress wins over the
+    /// work of a mission, which goes on underneath.
     pub fn node_status(&self, id: NodeId) -> NodeState {
         let base = self.node_state[id.index()];
         let Some(m) = self.mission.as_ref().filter(|_| base == NodeState::Idle) else { return base };
@@ -311,7 +310,7 @@ impl App {
         }
     }
 
-    /// Ctrl+D o `exit`: con una missione aperta serve una conferma.
+    /// Ctrl+D or `exit`: with a mission open it takes a confirmation.
     pub(crate) fn request_quit(&mut self) {
         if let Some(m) = &self.mission
             && !self.quit_armed
@@ -328,7 +327,7 @@ impl App {
         self.quit = true;
     }
 
-    /// Il prompt: cartella, ramo git, freccia che segnala l'ultimo codice d'uscita.
+    /// The prompt: folder, git branch, an arrow that tells the last exit code.
     pub fn prompt(&self) -> Vec<Seg> {
         let mut s = vec![Seg::new(self.session.short_cwd(), Ink::Good)];
         if let Some(b) = &self.session.branch {
@@ -348,7 +347,7 @@ impl App {
         self.screen.push(Row::new(segs).hang(2));
     }
 
-    // ── esecuzione ────────────────────────────────────────────────────────
+    // ── running ────────────────────────────────────────────────────────
 
     fn emitter(&self) -> Emit {
         let tx = Mutex::new(self.tx.clone());
@@ -375,7 +374,7 @@ impl App {
         }
     }
 
-    /// Da chiamare quando un programma interattivo restituisce il terminale.
+    /// To be called when an interactive program gives the terminal back.
     pub fn after_direct(&mut self, cmd: &str, code: i32) {
         self.session.last_exit = code;
         self.session.branch = magi_git::branch(&self.session.cwd);
@@ -407,7 +406,7 @@ impl App {
         }
     }
 
-    /// Smista i messaggi arrivati dai thread. Da chiamare a ogni giro del ciclo eventi.
+    /// Dispatches the messages that came from the threads. To be called at every turn of the event loop.
     pub fn drain(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {

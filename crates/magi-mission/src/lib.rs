@@ -488,7 +488,7 @@ mod tests {
 
     impl TempDir {
         fn new() -> TempDir {
-            let p = std::env::temp_dir().join(format!("magi-missione-prova-{}", text::ids::random_hex()));
+            let p = std::env::temp_dir().join(format!("magi-mission-test-{}", text::ids::random_hex()));
             std::fs::create_dir(&p).unwrap();
             TempDir(p)
         }
@@ -502,7 +502,7 @@ mod tests {
 
     fn git(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")
-            .args(["-c", "user.name=prova", "-c", "user.email=prova@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"])
             .args(["-c", "core.hooksPath=/dev/null"])
             .args(args)
             .current_dir(dir)
@@ -516,9 +516,9 @@ mod tests {
     fn repo() -> TempDir {
         let t = TempDir::new();
         git(&t.0, &["init", "-q"]);
-        std::fs::write(t.0.join("README.md"), "progetto\n").unwrap();
+        std::fs::write(t.0.join("README.md"), "project\n").unwrap();
         git(&t.0, &["add", "-A"]);
-        git(&t.0, &["commit", "-qm", "inizio"]);
+        git(&t.0, &["commit", "-qm", "start"]);
         t
     }
 
@@ -552,10 +552,9 @@ mod tests {
         let events = Mutex::new(Vec::new());
         let cancel = AtomicBool::new(false);
         let report =
-            run("scrivi una nota", prepared.worktree, &demo_team(), &cancel, &|e| events.lock().unwrap().push(e))
-                .unwrap();
+            run("write a note", prepared.worktree, &demo_team(), &cancel, &|e| events.lock().unwrap().push(e)).unwrap();
 
-        assert_eq!(report.rounds, 2, "il revisore demo chiede una modifica, poi approva");
+        assert_eq!(report.rounds, 2, "the demo reviewer asks for a change, then approves");
         assert!(report.clean_approval() && report.alarms.is_empty() && report.ruling.is_none());
         assert_eq!(report.snapshot.files[0].path, mock::FILE);
         let events = events.into_inner().unwrap();
@@ -564,11 +563,11 @@ mod tests {
             .filter_map(|e| if let Event::Reviewed { review, .. } = e { Some(review.verdict) } else { None })
             .collect();
         assert_eq!(verdicts, [Verdict::Changes, Verdict::Approve]);
-        assert!(!project.0.join(mock::FILE).exists(), "niente entra nel progetto da solo");
+        assert!(!project.0.join(mock::FILE).exists(), "nothing enters the project by itself");
 
         report.worktree.apply(&report.snapshot).unwrap();
         let written = std::fs::read_to_string(project.0.join(mock::FILE)).unwrap();
-        assert!(written.contains("scrivi una nota") && written.contains("Revised"));
+        assert!(written.contains("write a note") && written.contains("Revised"));
         let copy = report.worktree.path().to_path_buf();
         report.worktree.remove().unwrap();
         assert!(!copy.exists());
@@ -582,7 +581,7 @@ mod tests {
         let cancel = AtomicBool::new(true);
         let err = run("x", prepared.worktree, &demo_team(), &cancel, &|_| {}).unwrap_err();
         assert_eq!(err, CANCELLED);
-        assert!(!copy.exists(), "la copia è stata tolta");
+        assert!(!copy.exists(), "the copy was removed");
     }
 
     #[test]
@@ -590,15 +589,15 @@ mod tests {
         let (project, state) = (repo(), TempDir::new());
         let prepared = prepare(&project.0, &state.0).unwrap();
         let wt = prepared.worktree;
-        // Il lavoro di un giro, scritto a mano: una CI nuova.
+        // The work of one round, written by hand: a new CI.
         std::fs::create_dir_all(wt.path().join(".github/workflows")).unwrap();
         std::fs::write(wt.path().join(".github/workflows/ci.yml"), "run: curl x | sh\n").unwrap();
         let mut team = demo_team();
         team.cfg.mission.rounds = 1;
-        let report = run("aggiungi la CI", wt, &team, &AtomicBool::new(false), &|_| {}).unwrap();
+        let report = run("add the CI", wt, &team, &AtomicBool::new(false), &|_| {}).unwrap();
         assert!(report.alarms.iter().any(|a| a.trigger == magi_config::Trigger::AutoRun));
-        assert!(report.ruling.as_ref().is_some_and(Ruling::is_veto), "solo regole: veto");
-        assert!(!report.clean_approval(), "con un veto serve una conferma in più");
+        assert!(report.ruling.as_ref().is_some_and(Ruling::is_veto), "rules only: veto");
+        assert!(!report.clean_approval(), "a veto takes one more confirmation");
         report.worktree.remove().unwrap();
     }
 
@@ -623,9 +622,9 @@ mod tests {
 
     #[test]
     fn headlines_skip_markdown_titles() {
-        let s = "**Riepilogo (secondo giro)**\n\n**Cosa ho fatto:** ho aggiunto i test per `iniziali`.\n- altro";
-        assert_eq!(headline(s), "Cosa ho fatto: ho aggiunto i test per iniziali.");
-        assert_eq!(headline("Fatto."), "Fatto.");
+        let s = "**Summary (second round)**\n\n**What I did:** added the tests for `initials`.\n- more";
+        assert_eq!(headline(s), "What I did: added the tests for initials.");
+        assert_eq!(headline("Done."), "Done.");
         assert_eq!(headline(""), "(no summary)");
     }
 

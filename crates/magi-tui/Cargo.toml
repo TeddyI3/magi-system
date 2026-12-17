@@ -1,6 +1,6 @@
 [package]
 name = "magi-tui"
-description = "L'interfaccia nel terminale (Ratatui): disegno, tema, ciclo eventi"
+description = "The interface in the terminal (Ratatui): drawing, theme, event loop"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

@@ -1,4 +1,4 @@
-//! Da un tasto di Crossterm a un [`Key`] dell'app.
+//! From a Crossterm key to a [`Key`] of the app.
 
 use magi_app::Key;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 pub fn translate(e: KeyEvent) -> Option<Key> {
     let ctrl = e.modifiers.contains(KeyModifiers::CONTROL);
     Some(match e.code {
-        // Ctrl+Spazio arriva come spazio o come carattere nullo, a seconda del terminale.
+        // Ctrl+Space arrives as a space or as a null character, depending on the terminal.
         KeyCode::Char(c) if ctrl => Key::Ctrl(if c == '\0' { ' ' } else { c.to_ascii_lowercase() }),
         KeyCode::Char(c) => Key::Char(c),
         KeyCode::Enter => Key::Enter,

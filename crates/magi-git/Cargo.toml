@@ -1,6 +1,6 @@
 [package]
 name = "magi-git"
-description = "git senza effetti collaterali: ramo e stato per il prompt, worktree per le missioni"
+description = "git without side effects: branch and status for the prompt, worktrees for the missions"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

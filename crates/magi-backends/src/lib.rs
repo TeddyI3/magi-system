@@ -1,20 +1,20 @@
-//! Backend dei nodi: ogni modello è una CLI installata sulla macchina, usata con
-//! l'accesso che ha già (nessuna API, nessuna chiave).
+//! The nodes' backends: every model is a CLI installed on this machine, used with
+//! the login it already has (no API, no key).
 //!
-//! - `claude[:modello]`  → Claude Code (`claude -p`, nessuno strumento attivo)
-//! - `codex[:modello]`   → OpenAI Codex (`codex exec`, sandbox in sola lettura)
-//! - `agy[:modello]`     → Google Antigravity (`agy -p`, modalità plan)
-//! - `ollama:<modello>`  → modello locale (`ollama run`)
-//! - `cmd:<nome>`        → qualsiasi altra CLI, definita in `[commands.<nome>]`
-//! - `mock`              → regole deterministiche, nessun modello
+//! - `claude[:model]`  → Claude Code (`claude -p`, no tools)
+//! - `codex[:model]`   → OpenAI Codex (`codex exec`, read-only sandbox)
+//! - `agy[:model]`     → Google Antigravity (`agy -p`, in a read-only cage)
+//! - `ollama:<model>`  → local model (`ollama run`)
+//! - `cmd:<name>`      → any other CLI, defined in `[commands.<name>]`
+//! - `mock`            → fixed rules, no model
 //!
-//! Di norma un modello risponde e basta ([`Tools::None`]). Nelle missioni il
-//! revisore legge i file della copia di lavoro ([`Tools::Read`]) e lo scrittore
-//! li modifica ([`Tools::Edit`]): solo claude e codex, le CLI che restano nella
-//! cartella (verificato; agy in modalità accept-edits scrive anche fuori).
+//! Normally a model only answers ([`Tools::None`]). In missions the planner and the
+//! reviewer read the files of the working copy ([`Tools::Read`]) and the writer
+//! changes them ([`Tools::Edit`]): only claude and codex, the CLIs that stay inside
+//! the folder (verified; agy writes outside too).
 //!
-//! Per aggiungere una CLI: un file con `argv()` e `parse()` (funzioni pure,
-//! testabili senza la CLI) e una voce in [`Backend`] e in [`spec::Spec`].
+//! To add a CLI: a file with `argv()` and `parse()` (pure functions, testable
+//! without the CLI) and an entry in [`Backend`] and in [`spec::Spec`].
 
 mod agy;
 pub mod cage;
@@ -39,7 +39,7 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
-    /// Il modello gira su server esterni (anche se la CLI è locale).
+    /// The model runs on somebody else's servers (even if the CLI is local).
     Cloud,
     Local,
     Demo,
@@ -50,38 +50,38 @@ pub struct Reply {
     pub text: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
-    /// Azioni che la CLI ha negato al modello (fuori dalla cartella, file di git…).
+    /// Actions the CLI denied to the model (outside the folder, git files…).
     pub denied: u32,
 }
 
-/// Dove gira la CLI.
+/// Where the CLI runs.
 #[derive(Debug, Clone, Copy)]
 pub enum Workdir<'a> {
-    /// Una cartella vuota e privata: niente hook, CLAUDE.md o AGENTS.md del progetto.
+    /// An empty private folder: no hooks, CLAUDE.md or AGENTS.md from the project.
     Isolated,
-    /// La cartella del progetto (`[security] isolate_cli = false`).
+    /// The project's folder (`[security] isolate_cli = false`).
     Project(&'a Path),
 }
 
-/// L'inizio dell'errore quando il fornitore ferma la richiesta per il suo contenuto.
+/// How the error starts when the provider stops a request because of its content.
 const REFUSED: &str = "request stopped by the model's safety filters";
 
-/// L'errore viene dai filtri di sicurezza del fornitore (spesso un falso
-/// positivo)? Non è un guasto: ripetere la stessa richiesta non serve. magi non
-/// la gira da sé a un altro modello: lo dice all'utente, che decide.
+/// Does the error come from the provider's safety filters (often a false
+/// positive)? It is not a failure: repeating the same request is useless. magi does
+/// not pass it to another model by itself: it tells the user, who decides.
 pub fn refused(error: &str) -> bool {
     error.contains(REFUSED)
 }
 
-/// Cosa il modello può fare oltre a rispondere.
+/// What the model may do besides answering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tools {
-    /// Nessuno strumento: risponde e basta (consiglio, SEELE, domande).
+    /// No tools: it just answers (council, SEELE, questions).
     #[default]
     None,
-    /// Legge i file della cartella di lavoro, senza scrivere (il revisore di una missione).
+    /// Reads the files of the working folder, without writing (planner and reviewer of a mission).
     Read,
-    /// Legge e modifica solo i file della cartella di lavoro, senza rete (lo scrittore).
+    /// Reads and changes only the files of the working folder, without network (the writer).
     Edit,
 }
 
@@ -93,7 +93,7 @@ pub struct Call<'a> {
     pub workdir: Workdir<'a>,
     pub timeout: Duration,
     pub tools: Tools,
-    /// Se diventa vero, la CLI viene fermata.
+    /// If it becomes true, the CLI is stopped.
     pub cancel: Option<&'a AtomicBool>,
 }
 
@@ -112,19 +112,19 @@ impl Backend {
         matches!(self, Backend::Mock)
     }
 
-    /// Sa modificare file restando nella cartella di lavoro? claude in modalità
-    /// ristretta e codex nella sua sandbox sì (verificato); agy scrive anche
-    /// fuori, ollama e le CLI personalizzate non hanno strumenti.
+    /// Can it change files while staying inside the working folder? claude in
+    /// restricted mode and codex in its sandbox can (verified); agy writes outside too,
+    /// ollama and custom CLIs have no tools.
     pub fn can_edit(&self) -> bool {
         matches!(self, Backend::Claude { .. } | Backend::Codex { .. })
     }
 
-    /// Legge da sé i file della cartella di lavoro (altrimenti vede solo il prompt)?
+    /// Does it read the files of the working folder by itself (otherwise it only sees the prompt)?
     pub fn reads_files(&self) -> bool {
         matches!(self, Backend::Claude { .. } | Backend::Codex { .. } | Backend::Agy { .. })
     }
 
-    /// La famiglia del modello: due nodi della stessa famiglia sbagliano in modo simile.
+    /// The model's family: two nodes of the same family make similar mistakes.
     pub fn family(&self) -> &str {
         match self {
             Backend::Claude { .. } => "claude",
@@ -182,8 +182,8 @@ impl Backend {
         }
     }
 
-    /// Una richiesta singola. Con `schema` la risposta è vincolata a JSON
-    /// (nativamente dove la CLI lo supporta, altrimenti per istruzione).
+    /// A single request. With `schema` the reply is bound to JSON (natively where the
+    /// CLI supports it, otherwise by instruction).
     pub fn complete(&self, call: &Call) -> Result<Reply> {
         if self.is_mock() {
             bail!("mock backend: no model");
@@ -213,10 +213,10 @@ impl Backend {
     }
 }
 
-// ── aiuti comuni agli adattatori ──────────────────────────────────────────
+// ── shared by the adapters ──────────────────────────────────────────
 
-/// Una risposta senza testo è un errore, non un silenzio. Lo scrittore di una
-/// missione fa eccezione: contano i file che ha cambiato, non il riepilogo.
+/// A reply without text is an error, not a silence. The writer of a mission is the
+/// exception: what counts is the files it changed, not the summary.
 fn check_not_empty(backend: &Backend, tools: Tools, reply: Reply) -> Result<Reply> {
     if reply.text.trim().is_empty() && tools != Tools::Edit {
         bail!("{}: empty reply", backend.label());
@@ -228,7 +228,7 @@ fn strings<const N: usize>(items: [&str; N]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
-/// L'errore più utile: l'ultima riga non vuota di stderr (o di stdout), ripulita.
+/// The most useful error: the last non-empty line of stderr (or stdout), cleaned.
 fn fail(prog: &str, o: &Output) -> anyhow::Error {
     let msg = if o.stderr.trim().is_empty() { &o.stdout } else { &o.stderr };
     let cleaned = text::clean(msg);
@@ -236,7 +236,7 @@ fn fail(prog: &str, o: &Output) -> anyhow::Error {
     anyhow!("{prog}: {}", text::one_line(last, 300))
 }
 
-/// Per le CLI senza prompt di sistema: tutto in un solo testo.
+/// For the CLIs without a system prompt: everything in a single text.
 fn merged(call: &Call) -> String {
     let mut s = format!("{}\n\n{}", call.system, call.user);
     if let Some(schema) = call.schema {
@@ -245,7 +245,7 @@ fn merged(call: &Call) -> String {
     s
 }
 
-/// L'output strutturato, se c'è, altrimenti il campo di testo indicato.
+/// The structured output, if there is one, otherwise the given text field.
 fn structured_or(v: &Value, field: &str) -> String {
     match &v["structured_output"] {
         Value::Null => v[field].as_str().unwrap_or_default().trim().to_string(),
@@ -253,7 +253,7 @@ fn structured_or(v: &Value, field: &str) -> String {
     }
 }
 
-/// Toglie i blocchi `<think>…</think>` che alcuni modelli locali emettono.
+/// Removes the `<think>…</think>` blocks that some local models emit.
 fn strip_think(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
@@ -271,7 +271,7 @@ fn strip_think(s: &str) -> String {
     out.trim().to_string()
 }
 
-/// Testo libero da una CLI locale: ripulito, senza ragionamenti, con una stima dei token.
+/// Free text from a local CLI: cleaned, without reasoning, with an estimate of the tokens.
 fn plain_reply(stdout: &str) -> Reply {
     let text = strip_think(&text::clean(stdout));
     Reply { output_tokens: (text.len() / 4) as u64, text, ..Default::default() }
@@ -284,22 +284,22 @@ mod tests {
 
     #[test]
     fn think_blocks_are_removed() {
-        assert_eq!(strip_think("<think>hmm</think>ciao"), "ciao");
+        assert_eq!(strip_think("<think>hmm</think>hello"), "hello");
         assert_eq!(strip_think("a<think>x</think>b<think>y</think>c"), "abc");
     }
 
     #[test]
     fn structured_output_wins() {
-        let v = json!({"result": "testo", "structured_output": {"verdict": "deny"}});
+        let v = json!({"result": "text", "structured_output": {"verdict": "deny"}});
         assert_eq!(structured_or(&v, "result"), r#"{"verdict":"deny"}"#);
-        let v = json!({"response": "ciao\n"});
-        assert_eq!(structured_or(&v, "response"), "ciao");
+        let v = json!({"response": "hello\n"});
+        assert_eq!(structured_or(&v, "response"), "hello");
     }
 
     #[test]
     fn errors_are_one_clean_line() {
-        let o = Output { stdout: String::new(), stderr: "riga 1\n\x1b[31merrore finale\x1b[0m\n\n".into(), ok: false };
-        assert_eq!(fail("x", &o).to_string(), "x: errore finale");
+        let o = Output { stdout: String::new(), stderr: "line 1\n\x1b[31mfinal error\x1b[0m\n\n".into(), ok: false };
+        assert_eq!(fail("x", &o).to_string(), "x: final error");
     }
 
     #[test]

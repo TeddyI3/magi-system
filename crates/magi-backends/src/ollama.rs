@@ -1,5 +1,5 @@
-//! Ollama: `ollama run <modello>`, tutto in locale. Il prompt (sistema + utente)
-//! arriva su stdin; con uno schema chiede JSON con `--format json`.
+//! Ollama: `ollama run <model>`, all local. The prompt (system + user) arrives on
+//! stdin; with a schema it asks for JSON with `--format json`.
 
 use super::process::{Job, run};
 use super::{Call, Reply, fail, merged, plain_reply, strings};

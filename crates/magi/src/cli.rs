@@ -1,7 +1,7 @@
-//! I comandi senza TUI: `--nodes`, `--ask`, `--vote`, `--missione`. Usano le
-//! stesse decisioni della TUI ([`magi_council::engine`], [`magi_mission`]) e
-//! ripuliscono tutto ciò che arriva dai modelli prima di stamparlo: niente
-//! sequenze di escape verso il terminale.
+//! The commands without a TUI: `--nodes`, `--ask`, `--vote`, `--mission`. They use
+//! the same decisions as the TUI ([`magi_council::engine`], [`magi_mission`]) and
+//! clean everything that comes from the models before printing it: no escape
+//! sequences reach the terminal.
 
 use anyhow::{Result, anyhow, bail};
 use magi_backends::Probe;
@@ -70,7 +70,7 @@ pub fn ask(question: &str, nodes: &[Node; 3], seele: &Seele, cfg: &Config) -> Re
     Ok(())
 }
 
-/// Fa votare il consiglio (e, se serve, SEELE) su un comando. Non lo esegue mai.
+/// Has the council (and SEELE, if needed) vote on a command. It never runs it.
 pub fn vote(cmd: &str, nodes: &[Node; 3], seele: &Seele) -> Result<()> {
     let Some(risk) = router::assess(cmd) else {
         println!("no risk detected: the command would run directly");

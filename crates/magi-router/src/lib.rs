@@ -1,10 +1,10 @@
-//! Il router: decide se una riga è un comando, una domanda per il consiglio o
-//! un comando rischioso che richiede una deliberazione.
+//! The router: decides whether a line is a command, a question for the council or a
+//! risky command that needs a vote.
 //!
-//! - [`lexer`]: legge la sintassi della shell (virgolette, separatori, `$(…)`)
-//! - [`risk`]: classifica i comandi pericolosi
-//! - [`privacy`]: oscura i segreti, riconosce esfiltrazioni e iniezioni
-//! - [`paths`]: i file che eseguono codice da soli (CI, hook, script di build)
+//! - [`lexer`]: reads shell syntax (quotes, separators, `$(…)`)
+//! - `risk`: classifies dangerous commands
+//! - `privacy`: redacts secrets, recognises exfiltration and injection
+//! - `paths`: the files that run code by themselves (CI, hooks, build scripts)
 
 pub mod lexer;
 mod paths;
@@ -18,12 +18,12 @@ pub use risk::{Risk, RiskClass, assess};
 #[derive(Debug, Clone)]
 pub enum Intent {
     Empty,
-    /// `?? domanda` oppure `? domanda`
+    /// `?? question` or `? question`
     Ask(String),
-    /// `!cmd`: esecuzione diretta, nessun controllo del consiglio.
+    /// `!cmd`: direct execution, no check by the council.
     Bypass(String),
-    /// `:missione richiesta`: un nodo scrive in una copia, un altro rivede, l'utente approva.
-    /// Il testo resta intero (niente lexer: «un'app» non è una virgoletta aperta).
+    /// `:mission request`: planned, written in a copy, reviewed, approved by the user.
+    /// The text stays whole (no lexer: the apostrophe in "don't" is not an open quote).
     Mission(String),
     Shell {
         cmd: String,
@@ -52,7 +52,7 @@ pub fn classify(input: &str) -> Intent {
     Intent::Shell { cmd: s.to_string(), risk: assess(s) }
 }
 
-/// Una domanda che in realtà chiede di scrivere codice: meglio una missione.
+/// A question that actually asks for code to be written: better a mission.
 pub fn looks_like_work(q: &str) -> bool {
     const VERBS: [&str; 17] = [
         "create",
@@ -77,7 +77,7 @@ pub fn looks_like_work(q: &str) -> bool {
     VERBS.iter().any(|v| first.starts_with(v))
 }
 
-/// Stima euristica di quanto ragionamento serve a una domanda (0–1).
+/// A heuristic estimate of how much reasoning a question needs (0–1).
 pub fn complexity(q: &str) -> f32 {
     const HARD: [&str; 22] = [
         "design",
@@ -135,19 +135,22 @@ mod tests {
 
     #[test]
     fn intents() {
-        assert!(matches!(classify("?? perché?"), Intent::Ask(q) if q == "perché?"));
-        assert!(matches!(classify("? ciao"), Intent::Ask(_)));
+        assert!(matches!(classify("?? why?"), Intent::Ask(q) if q == "why?"));
+        assert!(matches!(classify("? hello"), Intent::Ask(_)));
         assert!(matches!(classify("!rm -rf x"), Intent::Bypass(_)));
         assert!(matches!(classify("   "), Intent::Empty));
         assert!(matches!(classify("rm -rf ./x"), Intent::Shell { risk: Some(_), .. }));
-        assert!(matches!(classify(":missione crea un'app"), Intent::Mission(b) if b == "crea un'app"));
+        assert!(matches!(classify(":mission don't split this"), Intent::Mission(b) if b == "don't split this"));
         assert!(matches!(classify(":mission   x"), Intent::Mission(b) if b == "x"));
         assert!(matches!(classify(":missione"), Intent::Mission(b) if b.is_empty()));
-        assert!(matches!(classify(":missionex"), Intent::Shell { .. }));
+        assert!(matches!(classify(":missions"), Intent::Shell { .. }));
     }
 
     #[test]
     fn work_requests_are_recognised() {
+        assert!(looks_like_work("build a web app for notes"));
+        assert!(!looks_like_work("how do I create a branch?"));
+        // Requests in Italian are recognised too.
         assert!(looks_like_work("crea una webapp per le note"));
         assert!(looks_like_work("Aggiungi i test al parser"));
         assert!(!looks_like_work("come si crea un branch?"));
@@ -156,6 +159,8 @@ mod tests {
 
     #[test]
     fn complexity_routes() {
+        assert!(complexity("why does the router test fail?") >= 0.6);
+        assert!(complexity("command to list the hidden files") < 0.6);
         assert!(complexity("perché fallisce il test del router?") >= 0.6);
         assert!(complexity("comando per elencare i file nascosti") < 0.6);
     }
