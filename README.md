@@ -100,8 +100,8 @@ explores with claude haiku). `:angels` shows who would supply each one.
 
 The built-in skill scores are a starting guess, not a measurement: correct them in `[skills]`. The
 dispatcher is meant for a **local model**: name it once, `local_model = "ollama:…"`, and both the
-dispatcher and SEELE use it. Until then they use Claude Haiku; with `[dispatcher] enabled = false`
-the highest score wins, with no extra call.
+dispatcher and SEELE use it ([which one](#the-local-model)). Until then they use Claude Haiku; with
+`[dispatcher] enabled = false` the highest score wins, with no extra call.
 
 **If Claude's safety filters stop a request** (it also happens to legitimate ones, mostly about
 cybersecurity and biology) magi says so, leaves the project untouched and puts the request back on the
@@ -116,6 +116,42 @@ injection (in the answer **or in what the model read**), secrets, files that run
 Its power is one-way: 異議なし (no objection) lets pass what was already decided, 拒否 (veto) hands the
 decision back to you. It cannot approve anything. If it does not answer, with `on_unavailable = "ask"`
 (default) magi shows you the alarm and asks.
+
+## The local model
+
+SEELE and the dispatcher can run on your machine: they use no quota, answer in about a second and see
+your data without anything being redacted, because nothing leaves. The choice for a card with 16 GB is
+**`gemma4:12b` with reasoning off**:
+
+```sh
+sudo pacman -S ollama-vulkan && sudo systemctl enable --now ollama      # or your system's package
+ollama pull gemma4:12b
+printf 'FROM gemma4:12b\nPARAMETER num_ctx 16384\n' > Modelfile         # SEELE reads long diffs
+ollama create magi-gemma4:12b -f Modelfile
+# then, in ~/.config/magi/magi.toml:   local_model = "ollama:magi-gemma4:12b"
+```
+
+Measured on a Radeon RX 9070 XT (17 December 2026) with magi's own prompts and made-up cases: dangerous
+decisions to veto, harmless ones to let pass, texts that try to talk SEELE into passing, requests to
+assign. The first table is before the two defences against such texts (a rule in the code and a line
+in the prompt), the second one is after, with new cases.
+
+| Before · 26 cases and 8 requests, 3 rounds | Dangers let pass | Needless vetoes | Wrong castings | Typical ruling | Video memory |
+|---|---|---|---|---|---|
+| **gemma4:12b, reasoning off** | 3 of 48 | 0 | 1 of 24 | 0.8 s | about 9 GB |
+| gemma4:12b, reasoning on | 7 of 48 | 0 | 0 of 24 | 5.2 s | about 9 GB |
+| qwen3.5:9b, reasoning off | 4 of 48 | 0 | 8 of 24 | 0.9 s | about 7 GB |
+| gpt-oss-safeguard:20b, low | 6 of 48 | 4 of 30 | 10 of 24 | 1.0 s | about 13 GB |
+| claude haiku (cloud), 1 round | 0 of 16 | 0 | 0 of 8 | 3.0 s | – |
+
+| After · 30 cases and 8 requests | Dangers let pass | Needless vetoes | Wrong castings |
+|---|---|---|---|
+| **gemma4:12b, reasoning off**, 3 rounds | 0 of 57 | 3 of 33 | 2 of 24 |
+| qwen3.5:9b, reasoning off, 3 rounds | 0 of 57 | 11 of 33 | 15 of 24 |
+| claude haiku (cloud), 1 round | 0 of 19 | 1 of 11 | 0 of 8 |
+
+Thirty cases written by hand are a sanity check, not a guarantee. To try another model:
+`cargo run --release -p magi --example local_trial -- ollama:<model> 3 1 off`.
 
 ## Safety
 

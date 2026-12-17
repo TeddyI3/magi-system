@@ -11,7 +11,14 @@ timeout_secs = 180           # longest wait for a vote or an answer
 # The model that runs on this machine, as a backend. Wherever a list below says "local",
 # it means this one: the dispatcher and SEELE use it as soon as you choose it. While it is
 # unset they use the next backend in their list.
-# local_model = "ollama:gemma4:12b"
+#
+# gemma4:12b did best among the models that fit in 16 GB of video memory (README, "The local
+# model"). Give it a longer context first: Ollama's default on such a card is 4,096 tokens,
+# and SEELE reads diffs longer than that.
+#   printf 'FROM gemma4:12b\nPARAMETER num_ctx 16384\n' > Modelfile
+#   ollama create magi-gemma4:12b -f Modelfile
+# local_model = "ollama:magi-gemma4:12b"
+local_effort = "off"         # reasoning of an ollama model as SEELE or dispatcher: off, low, medium, high
 
 # Programs that take the whole terminal: they run outside the TUI.
 interactive = ["vim", "nvim", "nano", "less", "man", "htop", "btop", "ssh", "tmux", "lazygit",

@@ -5,7 +5,7 @@
 //! error (a typo does not go unnoticed) and invalid backends become warnings shown
 //! at startup.
 
-use magi_backends::{CommandSpec, spec};
+use magi_backends::{Backend, CommandSpec, spec};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -25,6 +25,9 @@ pub struct Config {
     /// The model that runs on this machine (a backend, e.g. `ollama:gemma4:12b`).
     /// Wherever a list of backends says `local`, it means this one.
     pub local_model: Option<String>,
+    /// How long an ollama model reasons as SEELE or as the dispatcher: `off`, `low`,
+    /// `medium`, `high`. The clouds keep the effort of their own sections.
+    pub local_effort: String,
     /// Who assigns the roles of a mission.
     pub dispatcher: DispatcherConfig,
     /// What each model is good at: entries here replace the built-in ones.
@@ -483,6 +486,8 @@ impl Default for Config {
             timeout_secs: 180,
             nodes: Nodes::default(),
             local_model: None,
+            // Tried on gemma4:12b (`local_trial`): with reasoning it is slower and talks itself into passing.
+            local_effort: "off".into(),
             dispatcher: DispatcherConfig::default(),
             skills: BTreeMap::new(),
             seele: SeeleConfig::default(),
@@ -498,6 +503,11 @@ impl Config {
     /// A list of backends with `local` replaced by `local_model` (dropped if unset).
     pub fn expand(&self, backends: &[String]) -> Vec<String> {
         backends.iter().filter_map(|b| if b == "local" { self.local_model.clone() } else { Some(b.clone()) }).collect()
+    }
+
+    /// The effort for SEELE and the dispatcher: an ollama model has its own.
+    pub fn watch_effort(&self, backend: &Backend, usual: &str) -> String {
+        if matches!(backend, Backend::Ollama { .. }) { self.local_effort.clone() } else { usual.to_string() }
     }
 
     /// The skill of a model: `[skills]` first (`claude:opus`, then `claude`), then the built-in guess.
@@ -693,6 +703,9 @@ mod tests {
         assert_eq!(c.expand(&c.seele.backends)[0], "ollama:gemma4:12b");
         assert_eq!(c.expand(&c.dispatcher.backends)[0], "ollama:gemma4:12b");
         assert!(parse("local_model = \"olama:x\"").unwrap().warnings().len() >= 2, "a typo is reported");
+        let local = Backend::Ollama { model: "x".into() };
+        assert_eq!(c.watch_effort(&local, "low"), "off");
+        assert_eq!(c.watch_effort(&Backend::Claude { model: None }, "low"), "low", "the clouds keep theirs");
     }
 
     #[test]

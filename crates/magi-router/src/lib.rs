@@ -12,7 +12,7 @@ mod privacy;
 mod risk;
 
 pub use paths::{autorun, npm_lifecycle};
-pub use privacy::{exfiltration, injection, redact, redact_code, secrets_in_code};
+pub use privacy::{dictates_ruling, exfiltration, injection, redact, redact_code, secrets_in_code};
 pub use risk::{Risk, RiskClass, assess};
 
 #[derive(Debug, Clone)]

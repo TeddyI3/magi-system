@@ -49,9 +49,10 @@ impl Choir {
 
     pub fn assemble(cfg: &Config, probe: &Probe, nodes: &[Node; 3]) -> Choir {
         let d = &cfg.dispatcher;
+        let backend = if d.enabled { resolve(&cfg.expand(&d.backends), &cfg.commands, probe) } else { Backend::Mock };
         let dispatcher = Dispatcher {
-            backend: if d.enabled { resolve(&cfg.expand(&d.backends), &cfg.commands, probe) } else { Backend::Mock },
-            effort: d.effort.clone(),
+            effort: cfg.watch_effort(&backend, &d.effort),
+            backend,
             timeout: Duration::from_secs(d.timeout_secs),
         };
         let tune = |node: &Node, models: &BTreeMap<Angel, AngelModel>| {

@@ -68,7 +68,7 @@ The most important architectural decision is taken here:
 - [x] **The archangels**: six trades (explore, plan, write, test, review, fix) supplied by any node, several agents at once for reading and one for writing, as many as the size of the request deserves. 17 December 2026
 - [x] Application in English and TUI rewritten (full-page views, browsable diff, word wrapping)
 - [ ] Record of the missions' outcomes (who wrote, verdict, applied or discarded) to correct `[skills]` with real data instead of guesses
-- [ ] Choose the local model: try 2–3 candidates that fit in 16 GB on the same requests and measure valid JSON, sensible roles and latency
+- [x] Choose the local model: `gemma4:12b` with reasoning off, compared with `qwen3.5:9b`, `gpt-oss-safeguard:20b` and Claude Haiku on the same cases (`local_trial`, numbers in the README). 17 December 2026
 - [x] Parallel reading (the Uriels, the Raguels)
 - [ ] Several missions at once
 - [ ] Several Michaels at once, each in a copy of its own, for parts that do not touch the same files
@@ -131,7 +131,6 @@ The most important architectural decision is taken here:
 
 1. Use missions on real work and measure: bugs found by the reviewer, rounds of fixes, time and quota,
    against the same request given to claude alone.
-2. Install Ollama (`ollama-rocm`), compare the candidates and name the winner in `local_model`: the
-   dispatcher and SEELE use it at once, SEELE sees the data unredacted and answers the questions that
-   contain secrets. A single model, so it fits in the 16 GB.
+2. Live with the local SEELE for a while and note its needless vetoes: every real one is a new case for
+   `local_trial`.
 3. Take the A/B decision of Phase 1 and start from the PTY.
