@@ -117,6 +117,7 @@ pub(super) fn fit(line: Line<'static>, max: usize) -> Line<'static> {
     if line.width() <= max {
         return line;
     }
+    let style = line.style;
     let mut left = max;
     let mut out = Vec::new();
     for s in line.spans {
@@ -130,7 +131,7 @@ pub(super) fn fit(line: Line<'static>, max: usize) -> Line<'static> {
             break;
         }
     }
-    Line::from(out)
+    Line::from(out).style(style)
 }
 
 /// `left` and `right` at the two ends of a line; `left` gives way if there is no room.
@@ -202,6 +203,7 @@ mod tests {
         let l = || Line::from(vec![Span::raw("SEELE "), Span::raw("wakes up now")]);
         assert_eq!(fit(l(), 30).to_string(), "SEELE wakes up now");
         assert_eq!(fit(l(), 12).to_string(), "SEELE wakes…");
+        assert_eq!(fit(Line::styled("a long dim note", fg(DIM)), 8).style, fg(DIM), "cutting keeps the colour");
         for w in 0..20 {
             assert!(fit(l(), w).width() <= w);
             assert!(ends(vec![Span::raw("left side")], vec![Span::raw("right")], w.max(6)).width() <= w.max(6));

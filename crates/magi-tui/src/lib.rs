@@ -3,10 +3,12 @@
 //! interactive programs. It is the only crate that knows the graphics library.
 //!
 //! - `keys`: Crossterm keys → [`magi_app::Key`]
+//! - `meters`: the video memory, for the LOAD box
 //! - `theme`: palette and inks → colours
 //! - `ui`: the drawing (transcript, command line, council, vote, mission, help)
 
 mod keys;
+mod meters;
 mod theme;
 mod ui;
 
@@ -88,10 +90,12 @@ pub fn run(mut app: App, stop: Arc<AtomicBool>) -> Result<()> {
 fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App, stop: &AtomicBool) -> Result<()> {
     // The animation counter belongs to the interface, not to the app.
     let start = Instant::now();
+    let mut meters = meters::Meters::default();
     loop {
+        meters.refresh();
         let tick = (start.elapsed().as_millis() / 50) as u64;
         let mut limits = ui::Limits::default();
-        term.draw(|f| limits = ui::draw(f, app, tick))?;
+        term.draw(|f| limits = ui::draw(f, app, tick, &meters))?;
         app.clamp_scroll(limits.transcript, limits.mission);
         // Everything already typed goes in before the next drawing.
         let mut wait = Duration::from_millis(50);

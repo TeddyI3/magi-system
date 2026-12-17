@@ -2,19 +2,20 @@
 //!
 //! ```text
 //! header                                    who we are, what is going on
-//! main area                  │ council      transcript, vote, mission or help
+//! main area                  │ council      transcript, mission or help
 //! command line               │ panel
 //! footer                                    the keys that work right now
 //! ```
 //!
 //! - `transcript`, `prompt`: the shell
-//! - `vote`: the council deciding on a command
+//! - `vote`: the council deciding on a command, on the whole screen
 //! - `mission`: a mission, page by page
 //! - `council`: the side panel (SEELE, the three nodes, the log)
 //! - `help`: the keys and the commands
-//! - `text`, `widgets`: wrapping, hexagons, key caps
+//! - `text`, `widgets`, `glyphs`: wrapping, hexagons, boxes, large writing
 
 mod council;
+mod glyphs;
 mod help;
 mod mission;
 mod prompt;
@@ -23,6 +24,7 @@ mod transcript;
 mod vote;
 mod widgets;
 
+use crate::meters::Meters;
 use crate::theme::*;
 use magi_app::{App, Lamp, Stage};
 use ratatui::Frame;
@@ -36,6 +38,8 @@ use widgets::{badge, spinner};
 /// Below this width the council panel does not fit.
 const PANEL_MIN_WIDTH: u16 = 104;
 const PANEL_WIDTH: u16 = 46;
+/// From this width on the panel gets a little more room.
+const PANEL_WIDE_FROM: u16 = 140;
 const MIN_WIDTH: u16 = 50;
 const MIN_HEIGHT: u16 = 14;
 
@@ -43,6 +47,7 @@ const MIN_HEIGHT: u16 = 14;
 pub(crate) struct View<'a> {
     pub app: &'a App,
     pub tick: u64,
+    pub meters: &'a Meters,
 }
 
 /// How far the contents can scroll: the app cannot know, it does not wrap lines.
@@ -52,8 +57,8 @@ pub(crate) struct Limits {
     pub mission: Option<usize>,
 }
 
-pub fn draw(f: &mut Frame, app: &App, tick: u64) -> Limits {
-    let v = View { app, tick };
+pub fn draw(f: &mut Frame, app: &App, tick: u64, meters: &Meters) -> Limits {
+    let v = View { app, tick, meters };
     let area = f.area();
     f.render_widget(Block::new().style(Style::new().bg(BG).fg(TEXT)), area);
     let mut limits = Limits::default();
@@ -61,6 +66,11 @@ pub fn draw(f: &mut Frame, app: &App, tick: u64) -> Limits {
         let text =
             format!("MAGI needs at least {MIN_WIDTH}×{MIN_HEIGHT}\nthis terminal is {}×{}", area.width, area.height);
         f.render_widget(Paragraph::new(text).style(fg(AMBER)).centered(), area);
+        return limits;
+    }
+    // A vote takes the whole screen: nothing else matters until it is settled.
+    if app.deliberation.is_some() && !app.help {
+        vote::draw(f, &v, area);
         return limits;
     }
     let [head, body, foot] =
@@ -72,7 +82,11 @@ pub fn draw(f: &mut Frame, app: &App, tick: u64) -> Limits {
     let air = (body.height > 22) as u16;
     let side = app.screen.show_council && body.width >= PANEL_MIN_WIDTH;
     let [main, panel] = if side {
-        Layout::horizontal([Constraint::Min(40), Constraint::Length(PANEL_WIDTH)]).areas(body)
+        Layout::horizontal([
+            Constraint::Min(40),
+            Constraint::Length(if body.width >= PANEL_WIDE_FROM { PANEL_WIDTH + 8 } else { PANEL_WIDTH }),
+        ])
+        .areas(body)
     } else {
         [body, Rect::default()]
     };
@@ -83,8 +97,6 @@ pub fn draw(f: &mut Frame, app: &App, tick: u64) -> Limits {
     let page = Rect { x: main.x + 2, width: main.width.saturating_sub(4), ..main };
     if app.help {
         help::draw(f, page);
-    } else if app.deliberation.is_some() {
-        vote::draw(f, &v, page);
     } else if app.mission.as_ref().is_some_and(|m| m.open) {
         limits.mission = Some(mission::draw(f, &v, page));
     } else {
@@ -100,9 +112,7 @@ pub fn draw(f: &mut Frame, app: &App, tick: u64) -> Limits {
 
 fn header(f: &mut Frame, v: &View, area: Rect) {
     let app = v.app;
-    let state = if app.deliberation.is_some() {
-        badge("審議中 VOTING", RED)
-    } else if matches!(app.supervisor.lamp, Lamp::Reviewing | Lamp::Answering) {
+    let state = if matches!(app.supervisor.lamp, Lamp::Reviewing | Lamp::Answering) {
         badge("SEELE 審査", CRIMSON)
     } else if let Some(m) = &app.mission {
         match m.stage {
@@ -131,8 +141,6 @@ fn footer(f: &mut Frame, v: &View, area: Rect) {
     let app = v.app;
     let keys: &[(&str, &str)] = if app.help {
         &[("any key", "back")]
-    } else if app.deliberation.is_some() {
-        &[("s", "safer version"), ("y", "run anyway"), ("Esc", "cancel")]
     } else if app.mission.as_ref().is_some_and(|m| m.open) {
         &[("1-5 Tab", "pages"), ("↑↓ PgUp PgDn", "scroll"), ("Esc", "back to the shell")]
     } else if app.running.is_some() {
@@ -175,13 +183,14 @@ fn page_title(kanji: &str, title: String, right: Vec<Span<'static>>, width: u16)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use magi_app::Key;
+    use crate::meters::Vram;
+    use magi_app::{Key, Watch};
     use magi_backends::Backend;
     use magi_backends::process::PrivateDir;
-    use magi_config::Config;
+    use magi_config::{Config, Trigger};
     use magi_council::casting::Dispatcher;
-    use magi_council::seele::Seele;
-    use magi_council::{Node, NodeId};
+    use magi_council::seele::{Alarm, Ruling, Seele};
+    use magi_council::{Node, NodeId, Outcome};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use std::process::Command;
@@ -204,12 +213,13 @@ mod tests {
 
     /// Draws at every size; returns the text at 150×46.
     fn everywhere(app: &App) -> String {
+        let meters = meters();
         let mut shown = String::new();
         for (w, h) in SIZES {
             let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
             for tick in 0..8 {
                 t.draw(|f| {
-                    draw(f, app, tick * 5);
+                    draw(f, app, tick * 5, &meters);
                 })
                 .unwrap();
             }
@@ -220,10 +230,17 @@ mod tests {
         shown
     }
 
+    fn meters() -> Meters {
+        let mut m = Meters::default();
+        m.vram = Some(Vram { used: 11 << 30, total: 16 << 30 });
+        m
+    }
+
     fn screen(app: &App, w: u16, h: u16) -> String {
+        let meters = meters();
         let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
         t.draw(|f| {
-            draw(f, app, 0);
+            draw(f, app, 0, &meters);
         })
         .unwrap();
         let b = t.backend().buffer();
@@ -266,10 +283,37 @@ mod tests {
         everywhere(&a);
         settle(&mut a, |a| a.deliberation.as_ref().is_some_and(|d| d.outcome.is_some()));
         let text = everywhere(&a);
-        assert!(text.contains("BLOCKED") && text.contains("--force-with-lease"), "{text}");
+        assert!(text.contains("B L O C K E D") && text.contains("--force-with-lease"), "{text}");
+        assert!(text.contains("[y] Run anyway") && text.contains('█'), "large kanji and buttons:\n{text}");
+        let text = screen(&a, 120, 30);
+        assert!(text.contains("D E N I E S") && text.contains("[s] Safer version"), "medium size:\n{text}");
         for (w, h) in [(80, 24), (60, 20), (50, 14)] {
             let text = screen(&a, w, h);
             assert!(text.contains("BLOCKED") && text.contains("run anyway"), "cut at {w}×{h}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn seele_takes_the_stage_when_it_wakes() {
+        let state = PrivateDir::new().unwrap();
+        let mut a = app(&state);
+        type_line(&mut a, "git push --force origin main");
+        settle(&mut a, |a| a.deliberation.as_ref().is_some_and(|d| d.outcome.is_some()));
+        let alarms = vec![Alarm { trigger: Trigger::SplitVote, detail: "one approves, one denies".into() }];
+        let d = a.deliberation.as_mut().unwrap();
+        d.outcome = Some(Outcome::Approved);
+        d.seele = Watch::Reviewing(alarms.clone());
+        let text = everywhere(&a);
+        assert!(text.contains("S O U N D   O N L Y") && text.contains("R E V I E W I N G"), "{text}");
+        a.deliberation.as_mut().unwrap().seele = Watch::Ruled(alarms, Ruling::Veto("a reason to stop".into()));
+        let text = everywhere(&a);
+        for part in
+            ["S T O P P E D   B Y   S E E L E", "ALARMS FIRED", "split vote", "a reason to stop", "execution suspended"]
+        {
+            assert!(text.contains(part), "{part} is missing:\n{text}");
+        }
+        for (w, h) in [(80, 24), (50, 14)] {
+            assert!(screen(&a, w, h).contains("STOPPED BY SEELE"), "cut at {w}×{h}");
         }
     }
 

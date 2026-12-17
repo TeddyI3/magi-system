@@ -5,12 +5,12 @@ use super::View;
 use super::text::{fit, truncate};
 use crate::theme::*;
 use magi_app::NodeState;
-use magi_council::{NodeId, Verdict};
+use magi_council::Verdict;
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
+use ratatui::widgets::{Block, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 
 const SPIN: [&str; 4] = ["◐", "◓", "◑", "◒"];
 
@@ -58,23 +58,6 @@ pub(super) fn busy(state: NodeState) -> bool {
     )
 }
 
-pub(super) fn status_line(v: &View, id: NodeId) -> Line<'static> {
-    let spin = spinner(v);
-    let at_work = |what: &str| Line::styled(format!("{spin} {what}"), bold(AMBER));
-    match v.app.node_status(id) {
-        NodeState::Idle => Line::styled("○ idle", fg(DIM)),
-        NodeState::Thinking => at_work("thinking"),
-        NodeState::Voting => at_work("voting"),
-        NodeState::Planning => at_work("planning"),
-        NodeState::Writing => at_work("writing"),
-        NodeState::Reviewing => at_work("reviewing"),
-        NodeState::Voted(verdict) => {
-            Line::styled(format!("{} {}", verdict.kanji(), verdict.label()), bold(verdict_color(verdict)))
-        }
-        NodeState::Error => Line::styled("✕ error", fg(RED)),
-    }
-}
-
 pub(super) fn verdict_color(v: Verdict) -> Color {
     match v {
         Verdict::Approve => TEAL,
@@ -83,45 +66,79 @@ pub(super) fn verdict_color(v: Verdict) -> Color {
     }
 }
 
-/// A hexagon of 6 rows with up to 4 centred lines; `fill` lights a screen inside it.
+/// A hexagon with its corners at the sides, filled, with the content centred in it.
+/// `height` is even; the sides slant by one column per row.
 pub(super) fn hexagon(
     width: usize,
+    height: usize,
     edge: Color,
     fill: Option<Color>,
     content: Vec<Line<'static>>,
 ) -> Vec<Line<'static>> {
-    let side = fg(edge);
+    let half = height / 2;
+    let side = bold(edge);
     let inside = fill.map_or(Style::default(), |c| Style::new().bg(c));
-    let mut rows = Vec::with_capacity(6);
-    for r in 0..6usize {
-        let (indent, left, right) = if r < 3 { (2 - r, "╱", "╲") } else { (r - 3, "╲", "╱") };
-        let inner = width.saturating_sub(2 * indent + 2);
-        let mut spans = vec![Span::raw(" ".repeat(indent)), Span::styled(left, side)];
-        match r {
-            0 => spans.push(Span::styled("▔".repeat(inner), side)),
-            5 => spans.push(Span::styled("▁".repeat(inner), side)),
-            _ => {
-                let line = content.get(r - 1).cloned().unwrap_or_default();
+    // With an odd number of free rows the content sits a little higher.
+    let above = (height.saturating_sub(2 + content.len())) / 2;
+    let mut content = content.into_iter();
+    (0..height)
+        .map(|r| {
+            let (indent, left, right) = if r < half { (half - 1 - r, "╱", "╲") } else { (r - half, "╲", "╱") };
+            let inner = width.saturating_sub(2 * indent + 2);
+            let mut spans = vec![Span::raw(" ".repeat(indent)), Span::styled(left, side)];
+            if r == 0 || r == height - 1 {
+                spans.push(Span::styled(if r == 0 { "▔" } else { "▁" }.repeat(inner), inside.patch(side)));
+            } else {
+                let line = if r > above { content.next().unwrap_or_default() } else { Line::default() };
                 let base = line.style;
-                // The lit screen is a rectangle as wide as the narrowest row: the
-                // slanted sides would turn a full fill into stairs.
-                let margin = if fill.is_some() { (inner + 4).saturating_sub(width) / 2 } else { 0 };
-                let inner = inner - 2 * margin.min(inner / 2);
                 let line = fit(line, inner);
                 let pad = inner - line.width();
-                spans.push(Span::raw(" ".repeat(margin)));
                 spans.push(Span::styled(" ".repeat(pad / 2), inside));
                 for s in line.spans {
                     spans.push(Span::styled(s.content, inside.patch(base).patch(s.style)));
                 }
                 spans.push(Span::styled(" ".repeat(pad - pad / 2), inside));
-                spans.push(Span::raw(" ".repeat(margin)));
             }
+            spans.push(Span::styled(right, side));
+            Line::from(spans)
+        })
+        .collect()
+}
+
+/// `COUNCIL` → `C O U N C I L`, the wide lettering of the titles.
+pub(super) fn spaced(s: &str) -> String {
+    let mut out = String::new();
+    for (i, word) in s.split(' ').enumerate() {
+        if i > 0 {
+            out.push_str("   ");
         }
-        spans.push(Span::styled(right, side));
-        rows.push(Line::from(spans));
+        out.push_str(&word.chars().map(String::from).collect::<Vec<_>>().join(" "));
     }
-    rows
+    out
+}
+
+/// A thin box with its title on the border. Returns the inside, one column in.
+pub(super) fn boxed(f: &mut Frame, area: Rect, title: &str, edge: Color, fill: Color) -> Rect {
+    let mut block = Block::bordered().border_style(fg(edge)).style(Style::new().bg(fill));
+    if !title.is_empty() {
+        block = block.title(Span::styled(format!(" {title} "), fg(DIM)));
+    }
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner }.intersection(area)
+}
+
+/// A button of three rows: `[s] Safer version`.
+pub(super) fn button(f: &mut Frame, area: Rect, k: &str, label: &str, color: Color, solid: bool) {
+    let text = format!("[{k}] {label}");
+    if solid {
+        let style = Style::new().bg(color).fg(INK).add_modifier(Modifier::BOLD);
+        let lines = vec![Line::raw(""), Line::raw(text).centered(), Line::raw("")];
+        f.render_widget(Paragraph::new(lines).style(style), area);
+    } else {
+        let block = Block::bordered().border_style(fg(color));
+        f.render_widget(Paragraph::new(Line::styled(text, bold(color)).centered()).block(block), area);
+    }
 }
 
 /// `▰▰▰▱▱`
@@ -173,14 +190,20 @@ mod tests {
 
     #[test]
     fn hexagons_have_a_fixed_shape() {
-        let rows = hexagon(20, TEAL, None, vec![Line::raw("CASPER · 3"), Line::raw("a text too long to fit inside")]);
-        let widths: Vec<usize> = rows.iter().map(|r| r.width()).collect();
-        assert_eq!(widths, [18, 19, 20, 20, 19, 18], "the slanted sides step in, the content never spills");
-        let lit = hexagon(20, TEAL, Some(RAISED), vec![Line::raw("CASPER · 3")]);
-        assert_eq!(lit.iter().map(|r| r.width()).collect::<Vec<_>>(), widths, "lighting it does not change its shape");
+        let text = || vec![Line::raw("CASPER · 3"), Line::raw("a text too long to fit inside")];
+        let widths = |h| hexagon(20, h, TEAL, Some(RAISED), text()).iter().map(|r| r.width()).collect::<Vec<_>>();
+        assert_eq!(widths(6), [18, 19, 20, 20, 19, 18], "the slanted sides step in, the content never spills");
+        assert_eq!(widths(8), [17, 18, 19, 20, 20, 19, 18, 17]);
+        let rows = hexagon(20, 6, TEAL, None, text());
+        assert!(rows[2].to_string().contains("CASPER"), "centred: {rows:?}");
         for w in 0..12 {
-            assert_eq!(hexagon(w, TEAL, Some(BG), vec![Line::raw("text")]).len(), 6);
+            assert_eq!(hexagon(w, 6, TEAL, Some(BG), text()).len(), 6);
         }
+    }
+
+    #[test]
+    fn titles_are_widely_spaced() {
+        assert_eq!(spaced("YES NO"), "Y E S   N O");
     }
 
     #[test]

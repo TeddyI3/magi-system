@@ -87,7 +87,7 @@ impl App {
             Seg::new(format!("{:<12}", "DISPATCHER"), Ink::Text).bold(),
             Seg::new(format!("{:<12}", "casting"), Ink::Muted),
             Seg::new(format!("{:<22}", d.label()), Ink::Text),
-            Seg::new("gives the roles of a mission to the most competent", Ink::Muted),
+            Seg::new("assigns the roles of a mission", Ink::Muted),
         ]));
     }
 }

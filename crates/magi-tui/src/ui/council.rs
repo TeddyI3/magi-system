@@ -1,9 +1,10 @@
-//! The council panel: the monolith of SEELE, the three nodes as hexagons that
-//! light up while they work, the mission in progress and the router's log.
+//! The council panel: the box of SEELE with its monolith, the three nodes as
+//! hexagons that light up while they work, the load, the mission in progress and
+//! the router's log.
 
 use super::View;
 use super::text::{ends, fit, spans, truncate};
-use super::widgets::{busy, hexagon, pulse, section, spinner, status_line, verdict_color};
+use super::widgets::{boxed, busy, hexagon, pulse, spaced, spinner, verdict_color};
 use crate::theme::*;
 use magi_app::{Lamp, Mission, NodeState, Stage};
 use magi_council::NodeId;
@@ -19,84 +20,126 @@ pub(super) fn draw(f: &mut Frame, v: &View, area: Rect, air: u16) {
     f.render_widget(block, area);
     let inner =
         Rect { x: inner.x + 1, y: inner.y + air, width: inner.width.saturating_sub(2), height: inner.height - air };
-    // The mission page already says it all: the card is for when it is hidden.
+    // The mission page already says it all: the box is for when it is hidden.
     let card = v.app.mission.as_ref().is_some_and(|m| !m.open);
-    let [title, watcher, _, top, bottom, _, task, log] = Layout::vertical([
+    let bars = 2 + v.meters.vram.is_some() as u16;
+    let mut room = inner.height.saturating_sub(17 + 4);
+    let mut take = |wanted: bool, rows: u16| {
+        let rows = if wanted && room >= rows { rows } else { 0 };
+        room -= rows;
+        rows
+    };
+    let task_rows = take(card, 5);
+    let load_rows = take(true, bars + 2);
+    let gap = take(true, 1);
+    let [title, watcher, top, bottom, _, load_area, task, log] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Length(2),
-        Constraint::Length(1),
+        Constraint::Length(4),
         Constraint::Length(6),
         Constraint::Length(6),
-        Constraint::Length(1),
-        Constraint::Length(if card { 5 } else { 0 }),
+        Constraint::Length(gap),
+        Constraint::Length(load_rows),
+        Constraint::Length(task_rows),
         Constraint::Min(2),
     ])
     .areas(inner);
 
-    f.render_widget(Paragraph::new(section("COUNCIL", "提訴 · 決議", title.width)), title);
+    let head = ends(
+        vec![Span::styled(spaced("COUNCIL"), bold(AMBER))],
+        vec![Span::styled("提訴 · 決議", bold(DIM))],
+        title.width as usize,
+    );
+    f.render_widget(Paragraph::new(head), title);
     seele(f, v, watcher);
-    let wide = 26.min(top.width);
+    let wide = (top.width * 3 / 5).clamp(24, 30).min(top.width);
     node(f, v, NodeId::Balthasar, Rect { x: top.x + (top.width - wide) / 2, width: wide, ..top });
-    let half = (bottom.width / 2).min(22);
+    let half = bottom.width / 2;
     node(f, v, NodeId::Casper, Rect { width: half, ..bottom });
     node(f, v, NodeId::Melchior, Rect { x: bottom.right() - half, width: half, ..bottom });
-    if card {
+    if load_rows > 0 {
+        load(f, v, load_area);
+    }
+    if task_rows > 0 {
         mission(f, v, task);
     }
     router_log(f, v, log);
 }
 
-/// SEELE: a monolith above the council, dark until an alarm fires.
+/// SEELE: a black monolith in a crimson box, dark until an alarm fires.
 fn seele(f: &mut Frame, v: &View, area: Rect) {
     let sup = &v.app.supervisor;
     let spin = spinner(v);
     let (state, color) = match sup.lamp {
-        _ if !sup.seele.enabled => ("○ disabled".to_string(), DIM),
-        Lamp::Asleep => ("◌ asleep".to_string(), DIM),
-        Lamp::Reviewing => (format!("{spin} reviewing"), CRIMSON),
-        Lamp::Answering => (format!("{spin} answering"), CRIMSON),
-        Lamp::Passed => ("異議なし no objection".to_string(), TEAL),
+        _ if !sup.seele.enabled => ("○ DISABLED".to_string(), DIM),
+        Lamp::Asleep => ("◌ ASLEEP".to_string(), DIM),
+        Lamp::Reviewing => (format!("{spin} REVIEWING"), CRIMSON),
+        Lamp::Answering => (format!("{spin} ANSWERING"), CRIMSON),
+        Lamp::Passed => ("異議なし PASS".to_string(), TEAL),
         Lamp::Vetoed => ("拒否 VETO".to_string(), CRIMSON),
     };
+    let working = sup.seele.enabled && matches!(sup.lamp, Lamp::Reviewing | Lamp::Answering);
     let awake = sup.seele.enabled && sup.lamp != Lamp::Asleep;
-    let mono = || Span::styled("▐█▌ ", fg(if awake { CRIMSON } else { RULE }));
-    let name = Span::styled("SEELE 01", bold(if awake { CRIMSON } else { SOFT }));
-    let width = area.width as usize;
+    let fill = mix(PANEL, CRIMSON, if working { 0.10 + pulse(v) * 0.12 } else { 0.04 });
+    let inner = boxed(f, area, "", if awake { CRIMSON } else { mix(PANEL, CRIMSON, 0.35) }, fill);
+    let width = inner.width as usize;
+    let slab = |s: &'static str| {
+        Span::styled(s, Style::new().fg(if awake { CRIMSON } else { mix(PANEL, CRIMSON, 0.5) }).bg(Color::Rgb(0, 0, 0)))
+    };
     let vetoes = match sup.vetoes {
-        0 => String::new(),
-        1 => "1 veto".into(),
+        1 => "1 veto".to_string(),
         n => format!("{n} vetoes"),
     };
-    let model = format!("{} · {}", sup.seele.label(), sup.seele.place_label());
+    let mut model = format!("  supervisor · {} · {} · {vetoes}", sup.seele.label(), sup.seele.place_label());
+    if model.chars().count() + 2 > width {
+        model = model.replacen("supervisor · ", "", 1);
+    }
+    let name = if width >= 38 { "  SEELE 01 · SOUND ONLY" } else { "  SEELE 01" };
     let lines = vec![
-        ends(vec![mono(), name], vec![Span::styled(state, bold(color))], width),
-        ends(vec![mono(), Span::styled(model, fg(DIM))], vec![Span::styled(vetoes, fg(DIM))], width),
+        ends(vec![slab("┌┐"), Span::styled(name, bold(CRIMSON))], vec![Span::styled(state, bold(color))], width),
+        fit(Line::from(vec![slab("└┘"), Span::styled(model, fg(DIM))]), width),
     ];
-    f.render_widget(Paragraph::new(lines), area);
+    f.render_widget(Paragraph::new(lines), inner);
 }
 
 fn node(f: &mut Frame, v: &View, id: NodeId, area: Rect) {
     let node = v.app.node(id);
     let state = v.app.node_status(id);
-    let role = v.app.mission.as_ref().and_then(|m| m.roles(id));
+    let mission_role = v.app.mission.as_ref().and_then(|m| m.roles(id));
     let own = node_color(id);
     let (edge, fill) = match state {
-        s if busy(s) => (mix(own, TEXT, pulse(v) * 0.4), Some(mix(PANEL, own, 0.10 + pulse(v) * 0.16))),
-        NodeState::Voted(verdict) => (verdict_color(verdict), Some(mix(PANEL, verdict_color(verdict), 0.22))),
-        NodeState::Error => (RED, Some(mix(PANEL, RED, 0.14))),
-        _ => (mix(PANEL, own, 0.65), None),
+        s if busy(s) => (mix(own, TEXT, pulse(v) * 0.5), mix(PANEL, own, 0.08 + pulse(v) * 0.10)),
+        NodeState::Voted(verdict) => (verdict_color(verdict), mix(PANEL, verdict_color(verdict), 0.11)),
+        NodeState::Error => (RED, mix(PANEL, RED, 0.14)),
+        _ => (own, mix(PANEL, own, 0.05)),
     };
-    let place = match role {
-        Some(r) => Line::styled(r, bold(TEXT)),
-        None => Line::styled(format!("{} · {}", id.role(), node.backend.place_label()), fg(DIM)),
+    let cli = node.backend.label();
+    let room = area.width.saturating_sub(2) as usize;
+    let who = format!("{} · {cli}", id.role());
+    let who = if who.chars().count() <= room { who } else { cli };
+    let spin = spinner(v);
+    let at_work = |what: &str| Line::styled(format!("{spin} {what}"), bold(TEXT));
+    let status = match state {
+        NodeState::Idle => match v.app.mission.as_ref().and_then(|m| done(m, id)) {
+            Some((text, color)) => Line::styled(text, bold(color)),
+            None => Line::styled("○ STANDBY".to_string(), fg(DIM)),
+        },
+        NodeState::Thinking => at_work("THINKING"),
+        NodeState::Voting => at_work("VOTING"),
+        NodeState::Planning => at_work("PLANNING"),
+        NodeState::Writing => at_work("WRITING"),
+        NodeState::Reviewing => at_work("REVIEWING"),
+        NodeState::Voted(x) => Line::styled(format!("{} {}", x.kanji(), x.label()), bold(verdict_color(x))),
+        NodeState::Error => Line::styled("✕ ERROR", bold(RED)),
     };
-    let status = match v.app.mission.as_ref().filter(|_| state == NodeState::Idle).and_then(|m| done(m, id)) {
-        Some((text, color)) => Line::styled(text, bold(color)),
-        None => status_line(v, id),
-    };
-    let content =
-        vec![Line::styled(id.title(), bold(own)), Line::styled(node.backend.label(), fg(SOFT)), place, status];
-    f.render_widget(Paragraph::new(hexagon(area.width as usize, edge, fill, content)), area);
+    let mut content = vec![Line::styled(id.title(), bold(own)), Line::styled(who, fg(SOFT))];
+    if let Some(r) = mission_role {
+        content.push(Line::styled(r.to_uppercase(), bold(TEXT)));
+    }
+    content.push(status);
+    if content.len() < 4 {
+        content.push(Line::styled(node.backend.place_label(), fg(DIM)));
+    }
+    f.render_widget(Paragraph::new(hexagon(area.width as usize, 6, edge, Some(fill), content)), area);
 }
 
 /// What a node has done for the mission, once its part is over.
@@ -105,44 +148,76 @@ fn done(m: &Mission, id: NodeId) -> Option<(String, Color)> {
     if crew.reviewer.id == id
         && let Some(v) = m.verdict()
     {
-        return Some((format!("{} {}", v.kanji(), v.label().to_lowercase()), super::mission::verdict_color(v)));
+        return Some((format!("{} {}", v.kanji(), v.label()), super::mission::verdict_color(v)));
     }
     if crew.writer.id == id && m.stage > Stage::Writing {
-        return Some(("✓ written".into(), TEAL));
+        return Some(("✓ WRITTEN".into(), TEAL));
     }
     if crew.planner.as_ref().is_some_and(|n| n.id == id) && m.plan.is_some() {
-        return Some(("✓ planned".into(), TEAL));
+        return Some(("✓ PLANNED".into(), TEAL));
     }
-    (crew.writer.id == id || crew.reviewer.id == id).then(|| ("○ waiting".into(), DIM))
+    (crew.writer.id == id || crew.reviewer.id == id).then(|| ("○ WAITING".into(), DIM))
+}
+
+/// The video memory (a local model lives there), the share of local calls, who is at work.
+fn load(f: &mut Frame, v: &View, area: Rect) {
+    let inner = boxed(f, area, "LOAD", RULE, PANEL);
+    let width = inner.width as usize;
+    let bar = |name: &str, ratio: f64, color: Color, note: String| {
+        let track = width.saturating_sub(10 + 14);
+        let full = ((ratio.clamp(0.0, 1.0) * track as f64).round() as usize).min(track);
+        Line::from(vec![
+            Span::styled(format!("{name:<10}"), fg(SOFT)),
+            Span::styled("━".repeat(full), fg(color)),
+            Span::styled("━".repeat(track - full), fg(mix(PANEL, TEXT, 0.12))),
+            Span::styled(format!("{note:>14}"), fg(SOFT)),
+        ])
+    };
+    let mut lines = Vec::new();
+    if let Some(m) = v.meters.vram {
+        let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
+        let note = format!("{:.1}/{:.0} GB", gb(m.used), gb(m.total));
+        lines.push(bar("VRAM", m.used as f64 / m.total as f64, AMBER, note));
+    }
+    let u = &v.app.usage;
+    let calls = u.calls_local + u.calls_cloud;
+    let share = u.local_share().unwrap_or(0);
+    let note = if calls == 0 { "no calls".into() } else { format!("{share}% of {calls}") };
+    lines.push(bar("Local", share as f64 / 100.0, VIOLET, note));
+    let at_work = NodeId::ALL.iter().filter(|id| busy(v.app.node_status(**id))).count();
+    lines.push(bar("Agents", at_work as f64 / 3.0, TEAL, format!("{at_work}/3 active")));
+    f.render_widget(Paragraph::new(lines), inner);
 }
 
 /// The mission in progress, when its page is hidden.
 fn mission(f: &mut Frame, v: &View, area: Rect) {
     let Some(m) = &v.app.mission else { return };
-    let width = area.width as usize;
-    let what = match m.stage {
-        Stage::Ready => Span::styled("ready: your decision", bold(AMBER)),
-        s => Span::styled(format!("{} {}", spinner(v), super::mission::doing(s)), bold(TEAL)),
+    let ready = m.stage == Stage::Ready;
+    let inner = boxed(f, area, &format!("MISSION #{:04} · F3", m.id), if ready { AMBER } else { RULE }, PANEL);
+    let width = inner.width as usize;
+    let what = if ready {
+        Span::styled("ready: your decision", bold(AMBER))
+    } else {
+        Span::styled(format!("{} {}", spinner(v), super::mission::doing(m.stage)), bold(TEAL))
     };
     let time = Span::styled(super::mission::clock(m.elapsed()), fg(DIM));
     let lines = vec![
-        section("MISSION", &format!("#{:04}", m.id), area.width),
         ends(vec![what], vec![time], width),
-        super::mission::steps(v, m, true),
+        fit(super::mission::steps(v, m, true), width),
         Line::styled(truncate(&m.brief, width), fg(DIM)),
     ];
-    f.render_widget(Paragraph::new(lines), area);
+    f.render_widget(Paragraph::new(lines), inner);
 }
 
 fn router_log(f: &mut Frame, v: &View, area: Rect) {
+    let inner = boxed(f, area, "ROUTER LOG", RULE, PANEL);
     let log = &v.app.screen.log;
-    let mut items = vec![section("LOG", "", area.width)];
-    let room = area.height.saturating_sub(1) as usize;
-    for entry in log.iter().skip(log.len().saturating_sub(room)) {
-        let time = chrono::DateTime::<chrono::Local>::from(entry.at).format("%H:%M ").to_string();
+    let mut items = Vec::new();
+    for entry in log.iter().skip(log.len().saturating_sub(inner.height as usize)) {
+        let time = chrono::DateTime::<chrono::Local>::from(entry.at).format("%H:%M:%S ").to_string();
         let mut line = vec![Span::styled(time, fg(DIM))];
         line.extend(spans(&entry.row.segs));
-        items.push(fit(Line::from(line), area.width as usize));
+        items.push(fit(Line::from(line), inner.width as usize));
     }
-    f.render_widget(Paragraph::new(items), area);
+    f.render_widget(Paragraph::new(items), inner);
 }

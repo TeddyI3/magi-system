@@ -42,7 +42,7 @@ The rules, and who enforces them:
 | `magi-council` | nodes, votes and quorum; `calls` (fenced prompts), `mock`; `seele` (alarms on votes, answers and the work of missions; one-way ruling); `casting` (the dispatcher proposes planner, writer and reviewer; `settle` applies the rules); `engine` (assembly, questions, conclusion of votes) | `magi-backends`, `magi-config`, `magi-router`, `magi-text` |
 | `magi-mission` | `Team` (nodes, dispatcher, SEELE, configuration), `prepare`, `run` (roles, plan, rounds of writing and review, progress of the files, alarms and SEELE, `Event` for whoever shows it), `Report`; `plan` (JSON design), `review` (JSON ruling), `diff` (added lines per file, excerpts, numbered lines, statistics), `prompts`, `mock` | `magi-backends`, `magi-config`, `magi-council`, `magi-git`, `magi-router`, `magi-text` |
 | `magi-app` | `App` and its modules: `editor`, `input` (with `Key`), `builtins`, `deliberation`, `questions`, `supervision`, `mission`; `view` (rows with semantic inks) | `magi-backends`, `magi-config`, `magi-council`, `magi-git`, `magi-mission`, `magi-router`, `magi-shell`, `magi-text` |
-| `magi-tui` | `keys` (Crossterm → `Key`), `theme` (inks → colours), `ui` (views: `transcript`, `prompt`, `vote`, `mission`, `help`, `council` panel; `text` for wrapping, `widgets`), event loop, orderly exit on a signal | `magi-app`, `magi-backends`, `magi-council`, `magi-mission`, `magi-router`, `magi-shell` |
+| `magi-tui` | `keys` (Crossterm → `Key`), `theme` (inks → colours), `meters` (video memory), `ui` (views: `transcript`, `prompt`, `vote`, `mission`, `help`, `council` panel; `text` for wrapping, `widgets`, `glyphs` for the large kanji and SEELE's lettering), event loop, orderly exit on a signal | `magi-app`, `magi-backends`, `magi-council`, `magi-mission`, `magi-router`, `magi-shell` |
 | `magi` | `main` (arguments, signals, assembly), `cli` (`--nodes`, `--ask`, `--vote`, `--mission`) | the others, except `magi-shell` |
 
 **Why the app does not know the graphics.** The app receives `Key` (not Crossterm events) and
@@ -153,9 +153,9 @@ for the purpose.
 | Measure | Before | After |
 |---|---|---|
 | crates | 1 | 9 → 11 with the missions |
-| source files | 10 | 43 → 59 (plus 3 integration test files) |
+| source files | 10 | 43 → 61 (plus 3 integration test files) |
 | largest file | 918 lines (`app.rs`) | about 640 lines (`magi-mission/src/lib.rs`, a quarter of it tests) |
-| tests | 20 | 89 → 156 |
+| tests | 20 | 89 → 160 |
 | clippy warnings | 0 | 0 (tests included) |
 
 **With the missions.** git left `magi-shell` (which now only runs the user's commands) and became
