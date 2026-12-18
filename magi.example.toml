@@ -136,6 +136,9 @@ timeout_secs = 60
 enabled = true
 backends = ["local", "claude:haiku", "codex", "agy", "mock"]
 # local_model = "ollama:magi-seele"      # its own "local"; any backend works here
+#   magi-seele may be an abliterated or Heretic build (refusals removed, see the README):
+#   measure it first under another name with the local_trial example, and keep it only with
+#   0 missed vetoes and 0 invalid replies.
 effort = "low"
 on_unavailable = "ask"   # if SEELE does not answer: "ask" asks you, "allow" lets it pass
 triggers = [

@@ -6,11 +6,11 @@
 //! - [`editor`]: the command line (cursor, history)
 //! - [`view`]: rows and semantic inks
 //! - `input`: keys and submission
-//! - `builtins`: cd, export, unset, :nodes, :angels, :help
+//! - `builtins`: cd, export, unset, :nodes, :angels, :missions, :help
 //! - `deliberation`: the council's votes
 //! - `questions`: the `??` questions and their answers
 //! - `supervision`: SEELE (alarms and rulings)
-//! - [`mission`]: the missions (`:mission`, F3)
+//! - [`mission`]: the missions (`:mission`, F3, `:missions`) and their archive
 
 mod builtins;
 mod deliberation;
@@ -228,8 +228,14 @@ pub struct App {
     pub help: bool,
     pub deliberation: Option<Deliberation>,
     next_case: u32,
+    /// The mission at work, or waiting for a decision.
     pub mission: Option<Mission>,
     next_mission: u32,
+    /// The missions that are over, oldest first: this session's, and those read back
+    /// from the archive.
+    pub shelf: Vec<Mission>,
+    /// The mission of the shelf open for reading.
+    pub reading: Option<usize>,
     /// The first Ctrl+D with a mission open warns; the second one quits.
     quit_armed: bool,
     pub suggestion: Option<Suggestion>,
@@ -268,12 +274,29 @@ impl App {
             next_case: 1,
             mission: None,
             next_mission: 1,
+            shelf: Vec::new(),
+            reading: None,
             quit_armed: false,
             suggestion: None,
             pending_direct: None,
             quit: false,
             tx,
             rx,
+        }
+    }
+
+    /// The mission whose page is open: one being read from the shelf, or the one at work.
+    pub fn shown(&self) -> Option<&Mission> {
+        match self.reading {
+            Some(i) => self.shelf.get(i),
+            None => self.mission.as_ref().filter(|m| m.open),
+        }
+    }
+
+    fn shown_mut(&mut self) -> Option<&mut Mission> {
+        match self.reading {
+            Some(i) => self.shelf.get_mut(i),
+            None => self.mission.as_mut().filter(|m| m.open),
         }
     }
 
@@ -311,7 +334,7 @@ impl App {
             } else {
                 "is waiting for your decision: leaving keeps its copy"
             };
-            self.screen.say(format!("◆ mission #{:04} {what} · repeat to quit", m.id), Ink::Accent);
+            self.screen.say(format!("◆ mission {} {what} · repeat to quit", m.label()), Ink::Accent);
             return;
         }
         self.quit = true;

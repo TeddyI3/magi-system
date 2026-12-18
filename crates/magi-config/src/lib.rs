@@ -302,17 +302,31 @@ impl Default for MissionConfig {
     }
 }
 
+/// `$XDG_STATE_HOME/magi`, or `~/.local/state/magi`.
+fn state_dir() -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    Some(state.join("magi"))
+}
+
 impl MissionConfig {
     /// The folder of the working copies.
     pub fn dir(&self) -> Option<PathBuf> {
         if let Some(d) = &self.dir {
             return d.is_absolute().then(|| d.clone());
         }
-        let state = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-        Some(state.join("magi").join("missions"))
+        Some(state_dir()?.join("missions"))
+    }
+
+    /// The folder of the archive: every mission, once it is over. Next to the copies
+    /// when `dir` is set, so a test or a second setup keeps its own.
+    pub fn archive_dir(&self) -> Option<PathBuf> {
+        match &self.dir {
+            Some(d) => d.is_absolute().then(|| d.join("archive")),
+            None => Some(state_dir()?.join("archive")),
+        }
     }
 
     pub fn rounds(&self) -> u8 {

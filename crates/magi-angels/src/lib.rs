@@ -11,10 +11,12 @@
 pub mod casting;
 pub mod choir;
 pub mod host;
+pub mod kind;
 
 pub use casting::{Casting, Size, cast};
 pub use choir::{Choir, Metatron};
 pub use host::{AgentEvent, Host, Order};
+pub use kind::Kind;
 pub use magi_config::Angel;
 
 use magi_backends::Tools;

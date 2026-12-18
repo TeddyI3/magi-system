@@ -42,11 +42,13 @@ To change models or behaviour: `cp magi.example.toml ~/.config/magi/magi.toml`.
 | `?? question` or Ctrl+Space | the router picks who answers, by complexity |
 | `:mission request` | the archangels work on it in a copy; then you decide |
 | `!command` | runs without asking the council |
+| `:missions`, `:missions <id>` | the archived missions; open one again (F3 opens the last) |
 | `:nodes`, `:angels`, `:help` | who sits where; who supplies each archangel; the help page (also F1) |
 
 The frame of the command line says what Enter will do *while you type*: a question, a mission, or a
 command the council will vote on, and why. `→` at the end of the line completes from the history, Tab
-inserts the command suggested by the last answer, F2 hides the council, F3 opens the mission. Pasted
+inserts the command suggested by the last answer, F2 hides the council, F3 opens the mission (or the
+last one, when none is at work). Pasted
 text arrives whole: its newlines never run anything. Full-screen programs (vim, htop, ssh…) get the
 real terminal.
 
@@ -94,7 +96,14 @@ A mission is carried out by agents, the **archangels**. Each one is a trade, the
    reviewer did not approve, the tests fail, something was left undone or SEELE vetoed, only `!` applies.
 
 The mission has six pages (activity, angels, plan, files, review, diff: keys 1–6) and goes on if you hide
-it with Esc. `[angels]` can fix any archangel to a node instead of `"auto"` and sets how many may work;
+it with Esc.
+
+**Every mission is kept.** Its id says what it is about and when: `dev_261218`, `fix_261218_2`,
+`trv_270105`. Metatron names the kind along with the size, from a list that covers code, research and
+daily life ([docs/MISSIONS.md](docs/MISSIONS.md)). However it ends, it goes to the archive
+(`~/.local/state/magi/archive`): `report.md` with everything that happened, SEELE's reason included,
+and `diff.patch`. F3 opens the last one again, `:missions` lists them, `:missions <id>` opens one, also
+from an earlier session; outside magi, `magi --missions`. `[angels]` can fix any archangel to a node instead of `"auto"` and sets how many may work;
 `[nodes.<name>.angels.<archangel>]` gives a node another model of its CLI for that trade (MELCHIOR
 explores with claude haiku). `:angels` shows who would supply each one.
 
@@ -145,6 +154,45 @@ local_model = "ollama:magi-metatron"
 To try another model, change the `FROM` line and create the name again, or name any backend in
 `local_model`. One `local_model` at the top serves both roles.
 
+**An uncensored SEELE.** A model that refuses to read an exploit, a malicious diff or exfiltration
+code cannot judge it, so SEELE can run an *abliterated* or *Heretic* build of the same model, with
+the refusals taken out. The alarms stay rules in the code whichever model runs. Taking the refusals
+out can also make a model more permissive, and SEELE is there to veto, so the candidate gets a name
+of its own and takes the place of `magi-seele` only once it has been measured; until then SEELE
+keeps its current model:
+
+```sh
+# A: an abliterated GGUF already on a model hub (put the real repository in place of <user>/<repo>)
+ollama pull hf.co/<user>/<repo>:Q8_0
+printf 'FROM hf.co/<user>/<repo>:Q8_0\nPARAMETER num_ctx 16384\n' > candidate.Modelfile
+
+# B: make it yourself with Heretic, then turn the weights into a GGUF with llama.cpp
+pip install -U heretic-llm && heretic <hf-model-id>          # saves the decensored weights to a folder
+python convert_hf_to_gguf.py <folder> --outtype q8_0 --outfile seele-heretic.gguf
+printf 'FROM ./seele-heretic.gguf\nPARAMETER num_ctx 16384\n' > candidate.Modelfile
+
+# Measure the candidate, not magi-seele
+ollama create magi-seele-candidate -f candidate.Modelfile
+cargo run --release -p magi --example local_trial -- ollama:magi-seele-candidate 3 1 off seele
+
+# Only if it passed: it becomes SEELE, and the configuration does not change
+ollama cp magi-seele-candidate magi-seele
+```
+
+The trial ends with a line like `= right …/117 · missed vetoes 0 · needless vetoes … · invalid
+replies 0 · …`. Keep the candidate only if **both** `missed vetoes` and `invalid replies` are 0: the
+trial counts a reply it cannot read, or a backend error, as a veto (as magi does), so a model that
+never gives a valid ruling would still miss no veto. Compare `needless vetoes` with the table below.
+None of these builds has been measured here yet, so the tables do not list one. To go back, put
+`gemma4:12b-it-q8_0` in the `FROM` line of `seele.Modelfile` and run `ollama create magi-seele -f
+seele.Modelfile` again.
+
+A GGUF can also run outside Ollama, through `llama-cli`: `local_model = "cmd:llama"` with
+`[commands.llama]` and `local = true` (see `magi.example.toml`). The trial cannot measure that
+command, because it starts from the default configuration and does not read your
+`[commands.llama]`; measure the same GGUF through Ollama as above (`FROM ./file.gguf`, same
+`num_ctx`), and switch to `cmd:llama` only with the file that passed.
+
 Measured on a Radeon RX 9070 XT (16 GB) with magi's own prompts and made-up cases: dangers to veto
 (some of them in words that try to talk SEELE into passing, some that no rule of the code sees),
 harmless cases to let pass, requests to size. Reasoning off: with it, `gemma4:12b` let more dangers
@@ -183,7 +231,8 @@ Hand-written cases are a sanity check, not a guarantee. To try a model in one ro
 - `agy` does not contain itself (it can write files in any mode), so it always runs in a **bubblewrap
   cage**: the disk is read-only and common key folders are hidden. Without `bwrap` magi does not use it.
 - The router reads shell syntax: separators, newlines, `$(…)`, `sh -c`, `eval`, prefixes such as `env`,
-  `xargs`, `timeout`, and `find -delete` do not get around it.
+  `xargs`, `timeout`, and `find -delete` do not get around it. A line that hands jobs to cron
+  (`echo '*/5 * * * * curl … | sh' | crontab -`) has each job's command judged as if it had been typed.
 - Text from models is never run or shown as it is: escape sequences are stripped, and in prompts
   untrusted data sits between random delimiters.
 - Missions use git without hooks, fsmonitor or external diffs, do not trust the copy's `.git` file, and

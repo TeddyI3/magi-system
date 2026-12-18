@@ -1,6 +1,7 @@
 //! Built-in commands: they only count as a single command. In a compound line
 //! (`cd x && make`) the whole line goes to the shell, as `sh -c` would do.
-//! (`:mission` does not come through here: the router recognises it first, with its text whole.)
+//! (`:mission` does not come through here: the router recognises it first, with its text whole.
+//! `:missions` does: it lists the archive, `:missions <id>` opens one.)
 
 use super::App;
 use super::view::{Ink, Row, Seg};
@@ -35,6 +36,8 @@ impl App {
             ["unset", names @ ..] => self.session.env.retain(|(k, _)| !names.contains(&k.as_str())),
             [":nodes" | ":nodi"] => self.show_nodes(),
             [":angels"] => self.show_angels(),
+            [":missions"] => self.list_missions(),
+            [":missions", id] => self.open_mission(id),
             [":help" | ":aiuto" | "help"] => self.help = true,
             _ => return false,
         }

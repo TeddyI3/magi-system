@@ -1,0 +1,285 @@
+//! What a mission is about. Its id begins with the kind's code (`dev_261218`), so the
+//! archive reads like a diary: development, a bug fixed, a trip planned.
+//!
+//! Metatron names the kind together with the size; without Metatron, or when it names
+//! none, [`Kind::guess`] looks for telling words in the request. The kinds cover the
+//! work on a project and the errands of daily life alike.
+
+/// The kinds, in the order Metatron reads them: software, knowledge, daily life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Dev,
+    Fix,
+    Ref,
+    Prf,
+    Tst,
+    Doc,
+    Sec,
+    Cfg,
+    Ops,
+    Dat,
+    Aut,
+    Dsn,
+    Res,
+    Rnd,
+    Lrn,
+    Rev,
+    Wri,
+    Pln,
+    Trv,
+    Buy,
+    Fin,
+    Hom,
+    Hlt,
+    Fod,
+    Adm,
+    Evt,
+    Job,
+    Car,
+    Crt,
+    Org,
+    Fun,
+}
+
+use Kind::*;
+
+impl Kind {
+    pub const ALL: [Kind; 31] = [
+        Dev, Fix, Ref, Prf, Tst, Doc, Sec, Cfg, Ops, Dat, Aut, Dsn, Res, Rnd, Lrn, Rev, Wri, Pln, Trv, Buy, Fin, Hom,
+        Hlt, Fod, Adm, Evt, Job, Car, Crt, Org, Fun,
+    ];
+
+    /// The three lowercase letters that begin the id.
+    pub fn code(self) -> &'static str {
+        match self {
+            Dev => "dev",
+            Fix => "fix",
+            Ref => "ref",
+            Prf => "prf",
+            Tst => "tst",
+            Doc => "doc",
+            Sec => "sec",
+            Cfg => "cfg",
+            Ops => "ops",
+            Dat => "dat",
+            Aut => "aut",
+            Dsn => "dsn",
+            Res => "res",
+            Rnd => "rnd",
+            Lrn => "lrn",
+            Rev => "rev",
+            Wri => "wri",
+            Pln => "pln",
+            Trv => "trv",
+            Buy => "buy",
+            Fin => "fin",
+            Hom => "hom",
+            Hlt => "hlt",
+            Fod => "fod",
+            Adm => "adm",
+            Evt => "evt",
+            Job => "job",
+            Car => "car",
+            Crt => "crt",
+            Org => "org",
+            Fun => "fun",
+        }
+    }
+
+    /// What the kind covers, as Metatron and the reference read it.
+    pub fn about(self) -> &'static str {
+        match self {
+            Dev => "development: new features, new code",
+            Fix => "bug fixing",
+            Ref => "refactoring: same behaviour, better code",
+            Prf => "performance: profiling, speed-ups",
+            Tst => "tests only",
+            Doc => "documentation only",
+            Sec => "security: audits, hardening",
+            Cfg => "configuration, build, packaging, CI",
+            Ops => "operations: servers, deploys, system upkeep",
+            Dat => "data: analysis, cleaning, conversion, spreadsheets",
+            Aut => "automation: scripts for repetitive chores",
+            Dsn => "design: UI, UX, mockups, visuals",
+            Res => "research only: study, compare, investigate",
+            Rnd => "research and development: investigate, then build",
+            Lrn => "learning: explanations, study plans, exercises",
+            Rev => "review of something that exists: code, text, a contract",
+            Wri => "writing: emails, letters, posts",
+            Pln => "planning: agendas, schedules, goals",
+            Trv => "travel: trips, itineraries, bookings",
+            Buy => "shopping: comparisons, purchases, prices",
+            Fin => "money: budget, bills, taxes",
+            Hom => "home: repairs, furniture, appliances",
+            Hlt => "health and fitness: training, diet, appointments",
+            Fod => "food: recipes, meal plans",
+            Adm => "paperwork: forms, bureaucracy",
+            Evt => "events: parties, gifts, celebrations",
+            Job => "work and career: CV, job search, meetings",
+            Car => "vehicles: car, bike, maintenance",
+            Crt => "creative: music, video, photography, art",
+            Org => "organizing: files, photos, backups, digital cleanup",
+            Fun => "leisure: games, books, films",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Kind> {
+        let code = code.trim().to_ascii_lowercase();
+        Kind::ALL.into_iter().find(|k| k.code() == code)
+    }
+
+    /// The kind that the words of a request suggest; development when nothing does.
+    /// Stems in English and Italian, matched at the start of a word. Research that also
+    /// builds is research and development.
+    pub fn guess(request: &str) -> Kind {
+        let words: Vec<String> = request
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect();
+        let has = |stems: &[&str]| words.iter().any(|w| stems.iter().any(|s| matches(w, s)));
+        let research = has(&[
+            "research",
+            "investigat",
+            "compar",
+            "study",
+            "analy",
+            "evaluat",
+            "explor",
+            "ricerc",
+            "indag",
+            "confront",
+            "studi",
+            "analizz",
+            "valut",
+            "esplor",
+            "approfond",
+        ]);
+        let builds = has(&[
+            "build",
+            "implement",
+            "creat",
+            "develop",
+            "prototyp",
+            "add=",
+            "added",
+            "write",
+            "costru",
+            "crea",
+            "svilupp",
+            "prototip",
+            "aggiung",
+            "scriv",
+        ]);
+        if research {
+            return if builds { Rnd } else { Res };
+        }
+        KEYWORDS.iter().find(|(_, stems)| has(stems)).map_or(Dev, |(kind, _)| *kind)
+    }
+}
+
+/// Telling stems for each kind, most specific first: the first kind with a match wins.
+/// A stem ending in `=` is a whole word (`post=` is not `postgres`), plurals included.
+const KEYWORDS: [(Kind, &[&str]); 30] = [
+    (Sec, &["secur", "vulnerab", "audit", "harden", "exploit", "sicurezz", "vulnerabil"]),
+    (
+        Fix,
+        &[
+            "fix=",
+            "fixed",
+            "bug=",
+            "crash",
+            "broken",
+            "error",
+            "regression",
+            "wrong",
+            "sbagliat",
+            "corregg",
+            "ripar",
+            "risolv",
+            "rotto",
+        ],
+    ),
+    (Ref, &["refactor", "restructur", "cleanup", "rifattor", "ristruttur", "riorganizza"]),
+    (Prf, &["perform", "faster", "speed", "optimi", "latenc", "slow=", "prestazion", "velocizz", "ottimizz", "lento"]),
+    (Tst, &["test=", "testing", "unittest", "coverage", "copertur"]),
+    (Doc, &["documentation", "readme", "docs=", "changelog", "documentaz"]),
+    (Cfg, &["config", "pipeline", "packag", "dependenc", "dipendenz", "pacchett", "workflow"]),
+    (Ops, &["server", "deploy", "docker", "systemd", "backup", "install", "upgrade"]),
+    (Dat, &["data=", "csv=", "spreadsheet", "excel", "dataset", "sql=", "dati=", "foglio"]),
+    (Aut, &["automat", "script", "cron=", "schedul", "automatizz"]),
+    (Dsn, &["design", "mockup", "ui=", "ux=", "layout", "interfacc", "grafica"]),
+    (Lrn, &["learn", "explain", "teach", "course", "tutorial", "impar", "spiega", "insegn", "corso", "lezion"]),
+    (Rev, &["review", "proofread", "contract", "rivedi", "revision", "contratt"]),
+    // An email or a letter is writing, whatever it is about.
+    (Wri, &["email", "mail=", "letter", "lettera"]),
+    (Trv, &["travel", "trip=", "flight", "hotel", "booking", "itinerar", "vacation", "viagg", "volo=", "vacanz"]),
+    (Buy, &["buy=", "purchas", "shopping", "price", "wishlist", "compra", "acquist", "prezz", "spesa=", "negozi"]),
+    (Fin, &["budget", "bill=", "tax=", "money", "invoice", "bank=", "bollett", "tasse", "soldi", "fattur", "banca"]),
+    (Hlt, &["health", "fitness", "workout", "gym=", "diet=", "doctor", "salute", "allenament", "palestra", "dieta"]),
+    (Fod, &["recipe", "cooking", "cook=", "meal=", "food=", "ricett", "cucin", "pasto", "pasti", "cibo"]),
+    (Hom, &["home=", "house", "repair", "furnitur", "applianc", "casa=", "riparaz", "mobili=", "elettrodomestic"]),
+    (Car, &["car=", "bike", "vehicle", "tyre", "tire=", "auto=", "macchina", "moto=", "bici", "veicol", "gomme"]),
+    (Adm, &["form=", "paperwork", "bureaucra", "permit=", "modulo", "moduli", "burocra", "pratica", "pratiche"]),
+    (Evt, &["party", "gift=", "birthday", "wedding", "celebrat", "festa", "regalo", "regali", "compleann", "matrimon"]),
+    (Job, &["career", "cv=", "resume", "interview", "meeting", "curriculum", "carriera", "colloqui", "riunion"]),
+    (Crt, &["music", "video", "photo", "art=", "drawing", "paint", "musica", "foto", "arte=", "disegn", "dipint"]),
+    (Org, &["organiz", "tidy", "declutter", "organizz", "riordin"]),
+    (Fun, &["game", "book=", "film", "movie", "series", "gioc", "libro", "libri", "serie="]),
+    (Dev, &["feature", "function", "command", "endpoint", "funzion", "comando"]),
+    (Wri, &["post=", "message", "messaggi", "scrivi"]),
+    (Pln, &["plan=", "planning", "agenda", "goal", "calendar", "pianifica", "obiettiv", "calendari"]),
+];
+
+/// Does a word of the request match a stem?
+fn matches(word: &str, stem: &str) -> bool {
+    match stem.strip_suffix('=') {
+        Some(whole) => [whole.to_string(), format!("{whole}s"), format!("{whole}es")].iter().any(|w| w == word),
+        None => word.starts_with(stem),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_three_lowercase_letters_and_unique() {
+        let mut seen = std::collections::HashSet::new();
+        for k in Kind::ALL {
+            assert!(k.code().len() == 3 && k.code().chars().all(|c| c.is_ascii_lowercase()), "{k:?}");
+            assert!(seen.insert(k.code()), "{} twice", k.code());
+            assert_eq!(Kind::from_code(k.code()), Some(k));
+            assert!(!k.about().is_empty());
+        }
+        assert_eq!(Kind::from_code(" DEV "), Some(Dev));
+        assert_eq!(Kind::from_code("r&d"), None);
+    }
+
+    #[test]
+    fn the_words_of_a_request_suggest_a_kind() {
+        for (request, kind) in [
+            ("add a slugify function to utils", Dev),
+            ("the parser crashes on empty input", Fix),
+            ("correggi il bug del login", Fix),
+            ("compare three local models for SEELE", Res),
+            ("studia le alternative e poi implementa la migliore", Rnd),
+            ("write the missing tests for the router", Tst),
+            ("aggiorna il README con la nuova sezione", Doc),
+            ("organizza un viaggio a Lisbona a maggio", Trv),
+            ("plan my meals for the week", Fod),
+            ("prepara il budget di gennaio", Fin),
+            ("check the security of the sandbox", Sec),
+            ("rifattorizza il modulo casting", Ref),
+            ("vorrei che seele sia un modello locale obliterato", Dev),
+            ("scrivi una funzione che legge il CSV", Dat),
+            ("scrivi una email al padrone di casa", Wri),
+            ("move the jobs table to postgres", Dev),
+            ("il testo della homepage è sbagliato", Fix),
+            ("format the code with rustfmt", Dev),
+        ] {
+            assert_eq!(Kind::guess(request), kind, "{request}");
+        }
+    }
+}

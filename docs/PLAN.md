@@ -67,11 +67,13 @@ The most important architectural decision is taken here:
 - [x] Roles by competence: the dispatcher, now METATRON (a small local model, Claude Haiku without one), picks planner, writer and reviewer; a plan before the code; editable `[skills]`. 17 December 2026
 - [x] **The archangels**: six trades (explore, plan, write, test, review, fix) supplied by any node, several agents at once for reading and one for writing, as many as the size of the request deserves. 17 December 2026
 - [x] Application in English and TUI rewritten (full-page views, browsable diff, word wrapping)
-- [ ] Record of the missions' outcomes (who wrote, verdict, applied or discarded) to correct `[skills]` with real data instead of guesses
+- [x] **Every mission is kept**: ids by kind and date (`dev_261218`, 31 kinds for code, research and daily life, named by Metatron), an archive with `report.md` and `diff.patch`, F3 and `:missions` open any of them again, `magi --missions` outside. 18 December 2026
+- [ ] Use the archive to correct `[skills]` with real data instead of guesses (who wrote, verdict, applied or discarded)
+- [ ] The check against texts that dictate SEELE's ruling: an order must be addressed to SEELE, not only next to its name (a mission about SEELE was vetoed without a model)
 - [x] Choose the local model: `gemma4:12b` with reasoning off, compared with `qwen3.5:9b`, `gpt-oss-safeguard:20b` and Claude Haiku on the same cases (`local_trial`, numbers in the README). 17 December 2026
 - [x] Two local models, one per role, any backend in either place: SEELE on `gemma4:12b-it-q8_0`, Metatron on `ministral-3:3b` on the processor; SEELE reads every mission (S29). 18 December 2026
 - [ ] Metatron only sizes the request and names the trades it needs; the code picks the nodes by skill (small models put writer and reviewer on the same node)
-- [ ] The router judges what a crontab line will run (S29)
+- [x] The router judges what a crontab line will run (S29): the jobs handed to `crontab` or written to cron's files are judged like typed commands. 18 December 2026
 - [x] Parallel reading (the Uriels, the Raguels)
 - [ ] Several missions at once
 - [ ] Several Michaels at once, each in a copy of its own, for parts that do not touch the same files

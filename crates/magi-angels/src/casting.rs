@@ -13,7 +13,7 @@
 //! - the size decides how many agents are worth their quota.
 
 use crate::choir::{Choir, Metatron, seat};
-use crate::{Angel, Crew};
+use crate::{Angel, Crew, Kind};
 use anyhow::Result;
 use magi_backends::{Call, Place, Tools, Workdir};
 use magi_config::{Config, Skill};
@@ -53,6 +53,8 @@ impl Size {
 pub struct Casting {
     pub crew: Crew,
     pub size: Size,
+    /// What the mission is about: it begins the mission's id.
+    pub kind: Kind,
     /// Who chose: Metatron's model, or the skill table.
     pub by: String,
     pub reason: String,
@@ -65,6 +67,7 @@ pub struct Casting {
 struct Proposal {
     seats: BTreeMap<Angel, NodeId>,
     size: Option<Size>,
+    kind: Option<Kind>,
     reason: String,
 }
 
@@ -111,12 +114,13 @@ pub fn cast(
         }
     };
     let size = proposal.size.unwrap_or(Size::Normal);
+    let kind = proposal.kind.unwrap_or_else(|| Kind::guess(request));
     let (crew, changes) = settle(&proposal, size, nodes, cfg, choir)?;
     let mut reason = proposal.reason;
     for c in changes {
         reason.push_str(&format!(" · {c}"));
     }
-    Ok(Casting { crew, size, by, reason, place })
+    Ok(Casting { crew, size, kind, by, reason, place })
 }
 
 /// The full crew when only the skills and the fixed seats decide.
@@ -270,6 +274,7 @@ fn schema() -> Value {
     let mut properties: Map<String, Value> =
         Angel::ALL.into_iter().map(|a| (a.key().to_string(), node.clone())).collect();
     properties.insert("size".into(), json!({"type": "string", "enum": Size::ALL.map(Size::label)}));
+    properties.insert("kind".into(), json!({"type": "string", "enum": Kind::ALL.map(Kind::code)}));
     properties.insert("reason".into(), json!({"type": "string"}));
     let required: Vec<String> = properties.keys().cloned().collect();
     json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
@@ -303,6 +308,11 @@ fn candidates(nodes: &[Node; 3], cfg: &Config) -> String {
         .join("\n")
 }
 
+/// `- dev: development: new features, new code`, one kind a line.
+fn kinds() -> String {
+    Kind::ALL.map(|k| format!("- {}: {}", k.code(), k.about())).join("\n")
+}
+
 fn short(id: NodeId) -> &'static str {
     id.name().split('-').next().unwrap_or_default()
 }
@@ -329,10 +339,12 @@ fn propose(
          same candidate may be several archangels.\n\
          Say also the size of the request: small (an obvious change in one or two places), normal, large (several \
          parts of the project, or a design with real choices). The size decides who is called: on a small request \
-         only michael and raguel (and raphael if something is wrong). Do not carry out the request. {}\n\
+         only michael and raguel (and raphael if something is wrong). Say the kind of the request too, the code \
+         that fits best:\n{}\nDo not carry out the request. {}\n\
          Reply only with JSON: uriel, gabriel, michael, raphael, remiel, raguel (each MELCHIOR | BALTHASAR | \
-         CASPER), size (small | normal | large), reason (one short sentence in English, at most 25 words: why this size, and why \
+         CASPER), size (small | normal | large), kind (one of the codes above), reason (one short sentence in English, at most 25 words: why this size, and why \
          michael and raguel).",
+        kinds(),
         fence::RULE
     );
     let shown = if d.backend.place() == Place::Cloud { router::redact(request).0 } else { request.to_string() };
@@ -366,6 +378,7 @@ fn parse(raw: &str) -> Result<Proposal> {
     Ok(Proposal {
         seats: Angel::ALL.into_iter().filter_map(node).collect(),
         size: v["size"].as_str().and_then(|s| Size::ALL.into_iter().find(|x| s.eq_ignore_ascii_case(x.label()))),
+        kind: v["kind"].as_str().and_then(Kind::from_code),
         reason: text::one_line(v["reason"].as_str().unwrap_or(""), 240),
     })
 }
@@ -508,17 +521,19 @@ mod tests {
 
     #[test]
     fn proposals_parse_and_unknown_names_are_dropped() {
-        let p = parse("sure: {\"gabriel\":\"casper-3\",\"michael\":\"GPT\",\"raguel\":\"BALTHASAR\",\"size\":\"Small\",\"reason\":\"x\"}")
+        let p = parse("sure: {\"gabriel\":\"casper-3\",\"michael\":\"GPT\",\"raguel\":\"BALTHASAR\",\"size\":\"Small\",\"kind\":\"FIX\",\"reason\":\"x\"}")
             .unwrap();
         assert_eq!(
             p,
             Proposal {
                 size: Some(Size::Small),
+                kind: Some(Kind::Fix),
                 reason: "x".into(),
                 ..proposal(&[(Angel::Gabriel, Casper), (Angel::Raguel, Balthasar)])
             }
         );
         assert!(parse("no idea").is_err());
-        assert_eq!(schema()["required"].as_array().unwrap().len(), 8);
+        assert_eq!(parse("{\"kind\":\"r&d\"}").unwrap().kind, None, "an unknown kind is left to the guess");
+        assert_eq!(schema()["required"].as_array().unwrap().len(), 9);
     }
 }

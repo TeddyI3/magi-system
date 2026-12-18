@@ -13,6 +13,7 @@ const TYPE: &[(&str, &str)] = &[
     ("any command", "runs as in a normal shell; risky ones go to the council first"),
     ("?? question", "asks the council: the router picks who answers (also Ctrl+Space)"),
     (":mission work", "the archangels explore, plan, write, test and review it in a copy; you decide"),
+    (":missions [id]", "the archived missions; with an id, opens one again (dev_261218)"),
     ("!command", "runs without asking the council"),
     (":nodes  :angels", "which model sits where, and who supplies each archangel"),
     ("cd, export, unset, clear, exit", "handled by the shell itself"),
@@ -28,7 +29,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Ctrl+L", "clear"),
     ("Ctrl+C", "interrupt the command"),
     ("F2", "show or hide the council"),
-    ("F3", "open the mission"),
+    ("F3", "open the mission, or the last one when none is at work"),
     ("Ctrl+D", "quit"),
 ];
 

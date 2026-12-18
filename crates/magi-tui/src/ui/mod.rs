@@ -97,7 +97,7 @@ pub fn draw(f: &mut Frame, app: &App, tick: u64, meters: &Meters) -> Limits {
     let page = Rect { x: main.x + 2, width: main.width.saturating_sub(4), ..main };
     if app.help {
         help::draw(f, page);
-    } else if app.mission.as_ref().is_some_and(|m| m.open) {
+    } else if app.shown().is_some() {
         limits.mission = Some(mission::draw(f, &v, page));
     } else {
         let hint = app.suggestion.is_some() as u16;
@@ -114,6 +114,8 @@ fn header(f: &mut Frame, v: &View, area: Rect) {
     let app = v.app;
     let state = if matches!(app.supervisor.lamp, Lamp::Reviewing | Lamp::Answering) {
         badge("SEELE 審査", CRIMSON)
+    } else if app.reading.is_some() {
+        badge("任務 ARCHIVE", AMBER)
     } else if let Some(m) = &app.mission {
         match m.stage {
             Stage::Ready => badge(if m.open { "任務 READY" } else { "任務 READY · F3" }, AMBER),
@@ -141,7 +143,7 @@ fn footer(f: &mut Frame, v: &View, area: Rect) {
     let app = v.app;
     let keys: &[(&str, &str)] = if app.help {
         &[("any key", "back")]
-    } else if app.mission.as_ref().is_some_and(|m| m.open) {
+    } else if app.shown().is_some() {
         &[("1-6 Tab", "pages"), ("↑↓ PgUp PgDn", "scroll"), ("Esc", "back to the shell")]
     } else if app.running.is_some() {
         &[("Ctrl+C", "interrupt"), ("PgUp PgDn", "scroll"), ("F2", "council"), ("F3", "mission")]
@@ -152,6 +154,7 @@ fn footer(f: &mut Frame, v: &View, area: Rect) {
             ("F1", "help"),
             ("??", "ask"),
             (":mission", "delegate"),
+            ("F3", "last mission"),
             ("!", "skip the council"),
             ("F2", "council"),
             ("Ctrl+D", "quit"),
@@ -383,5 +386,24 @@ mod tests {
         }
         a.on_key(Key::Esc);
         assert!(everywhere(&a).contains("ready: your decision"), "the card in the panel");
+
+        // Discarded, it is archived and opens again, read-only, with its pages.
+        a.on_key(Key::F(3));
+        a.on_key(Key::Char('x'));
+        a.on_key(Key::Char('x'));
+        a.on_key(Key::F(3));
+        let name = a.shown().and_then(|m| m.name.clone()).unwrap();
+        a.on_key(Key::Char('5'));
+        let text = everywhere(&a);
+        assert!(text.contains(&format!("MISSION {name}")) && text.contains("discarded"), "{text}");
+        assert!(text.contains("ARCHIVE") && !text.contains("apply to the project"), "{text}");
+
+        // A later session reads it back from the archive.
+        let mut later = app(&state);
+        type_line(&mut later, &format!(":missions {name}"));
+        let text = everywhere(&later);
+        assert!(text.contains("development: new features") && text.contains("read from the archive"), "{text}");
+        later.on_key(Key::Char('6'));
+        assert!(everywhere(&later).contains("# Mission (demo)"));
     }
 }

@@ -20,6 +20,8 @@ const HELP: &str = "magi — a shell with a council of models (through local CLI
   magi --vote \"cmd\"    have the council vote on a command and exit (it is never run)
   magi --mission \"…\"   explore, plan, write in a copy of the project, test, review; then it asks whether
                        to apply (a), keep the copy (k) or discard it (x)
+  magi --missions      list the archived missions, the newest first
+  magi --missions ID   print one mission's report (e.g. dev_261218)
 
 configuration: $MAGI_CONFIG or ~/.config/magi/magi.toml (never the current folder)";
 
@@ -39,6 +41,9 @@ fn main() -> Result<()> {
     let mut loaded = magi_config::load();
     if let Some(e) = &loaded.error {
         eprintln!("invalid magi.toml, using the defaults: {e}");
+    }
+    if has("--missions") {
+        return cli::missions(&loaded.config, value("--missions").as_deref());
     }
     let probe = Probe::detect(&loaded.config.commands);
     loaded.warnings.extend(probe.warnings());

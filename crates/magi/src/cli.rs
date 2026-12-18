@@ -1,4 +1,4 @@
-//! The commands without a TUI: `--nodes`, `--ask`, `--vote`, `--mission`. They use
+//! The commands without a TUI: `--nodes`, `--ask`, `--vote`, `--mission`, `--missions`. They use
 //! the same decisions as the TUI ([`magi_council::engine`], [`magi_mission`]) and
 //! clean everything that comes from the models before printing it: no escape
 //! sequences reach the terminal.
@@ -10,12 +10,14 @@ use magi_config::Config;
 use magi_council::engine::{self, Responder};
 use magi_council::seele::{self, Review, Seele, Subject};
 use magi_council::{self as council, Case, Node, NodeId, Vote};
-use magi_mission::{Event, Phase, Report, Team};
+use magi_mission::archive::{Archive, Record};
+use magi_mission::{Casting, Event, Finding, Kind, Phase, Plan, Report, Team, Trial, Worktree};
 use magi_router as router;
 use magi_text as text;
 use std::io::BufRead;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 pub fn nodes(nodes: &[Node; 3], seele: &Seele, choir: &Choir, cfg: &Config, probe: &Probe) {
     let metatron = &choir.metatron;
@@ -175,15 +177,127 @@ pub fn mission(
         eprintln!("warning: the project has uncommitted changes; the copy starts from the last commit");
     }
     eprintln!("working copy: {}", prepared.worktree.path().display());
+    let archive = cfg.mission.archive_dir().map(Archive::new);
+    let project = magi_git::toplevel(&std::env::current_dir()?).unwrap_or_default();
     let team = Team { nodes, choir, seele, cfg };
-    let started = Instant::now();
+    let (started, started_at) = (Instant::now(), SystemTime::now());
     let files_seen = AtomicUsize::new(0);
-    let emit = |e: Event| progress(e, started, &files_seen);
-    let report = magi_mission::run(brief, prepared.worktree, &team, cancel, &emit).map_err(|e| anyhow!(e))?;
+    let log = Mutex::new(Story::default());
+    let emit = |e: Event| {
+        let mut lines = Vec::new();
+        progress(&e, started, &files_seen, &mut lines);
+        lines.iter().for_each(|l| eprintln!("{l}"));
+        if let Ok(mut story) = log.lock() {
+            story.take(e, lines);
+        }
+    };
+    let result = magi_mission::run(brief, prepared.worktree, &team, cancel, &emit);
+    let story = log.into_inner().unwrap_or_default();
+    let keep = |report: Option<&Report>, outcome: &str| {
+        if let Some(a) = &archive {
+            let kind = story.casting.as_ref().map_or_else(|| Kind::guess(brief), |c| c.kind);
+            let r = Record {
+                id: "",
+                kind,
+                brief,
+                project: &project,
+                started: started_at,
+                took: started.elapsed(),
+                outcome,
+                casting: story.casting.as_ref(),
+                agents: &story.agents,
+                findings: &story.findings,
+                plan: story.plan.as_ref(),
+                report,
+                reviews: &story.reviews,
+                trial: story.trial.as_ref(),
+                alarms: &story.alarms,
+                ruling: story.ruling.as_ref(),
+                timeline: &story.timeline,
+            };
+            match a.reserve(kind, started_at).and_then(|id| a.write(&Record { id: &id, ..r }).map(|_| id)) {
+                Ok(id) => eprintln!("archived as {id} · magi --missions {id}"),
+                Err(e) => eprintln!("warning: the mission was not archived: {e}"),
+            }
+        }
+    };
+    let (report, worktree) = match result {
+        Ok(done) => done,
+        Err(e) => {
+            let what = if e == magi_mission::CANCELLED { "cancelled".to_string() } else { format!("failed: {e}") };
+            keep(None, &what);
+            bail!(e);
+        }
+    };
     print_report(&report);
     // From here Ctrl+C leaves at once, touching nothing: the copy stays where it is.
     cancel.store(true, Ordering::Relaxed);
-    decide(report)
+    let outcome = decide(&report, worktree);
+    keep(Some(&report), outcome.as_ref().map_or_else(|e| e.to_string(), String::clone).as_str());
+    outcome.map(|_| ())
+}
+
+/// What a mission without the TUI went through, for the archive.
+#[derive(Default)]
+struct Story {
+    casting: Option<Casting>,
+    agents: Vec<String>,
+    findings: Vec<Finding>,
+    plan: Option<Plan>,
+    reviews: Vec<(u8, NodeId, magi_mission::Review)>,
+    trial: Option<Trial>,
+    alarms: Vec<seele::Alarm>,
+    ruling: Option<seele::Ruling>,
+    timeline: Vec<(SystemTime, String)>,
+}
+
+impl Story {
+    fn take(&mut self, e: Event, lines: Vec<String>) {
+        let now = SystemTime::now();
+        // Without the "[mm:ss]" of the terminal: the archive has its own times.
+        self.timeline.extend(lines.into_iter().map(|l| (now, l.split_once("] ").map_or(l.clone(), |(_, t)| t.into()))));
+        match e {
+            Event::Cast(c) => self.casting = Some(*c),
+            Event::Agent(AgentEvent::Started { angel, node, model, task, .. }) => {
+                self.agents.push(format!("{} of {} ({model}) · {task}", angel.name(), node.name()));
+            }
+            Event::Explored(f) => self.findings.push(f),
+            Event::Planned { plan, .. } => self.plan = Some(plan),
+            Event::Reviewed { by, round, review } => self.reviews.push((round, by, review)),
+            Event::Tested { trial, .. } => self.trial = Some(trial),
+            Event::Alarms(a) => self.alarms = a,
+            Event::Ruled { ruling, .. } => self.ruling = Some(ruling),
+            _ => {}
+        }
+    }
+}
+
+/// `magi --missions`: the archive, the newest first; `magi --missions <id>`: one mission's report.
+pub fn missions(cfg: &Config, id: Option<&str>) -> Result<()> {
+    let archive = cfg.mission.archive_dir().map(Archive::new).ok_or_else(|| anyhow!("no archive: HOME is not set"))?;
+    if let Some(id) = id {
+        let stored = archive.load(id).ok_or_else(|| anyhow!("no mission {id} in {}", archive.dir().display()))?;
+        print!("{}", text::clean(&stored.report));
+        if !stored.patch.is_empty() {
+            println!(
+                "
+diff: {}",
+                archive.dir().join(id).join("diff.patch").display()
+            );
+        }
+        return Ok(());
+    }
+    let all = archive.list();
+    if all.is_empty() {
+        println!("no mission yet");
+    }
+    for e in &all {
+        let stat = if e.stat.is_empty() { String::new() } else { format!(" · {}", e.stat) };
+        println!("{:<14} {}{stat}", e.id, text::one_line(&e.outcome, 80));
+        println!("{:<14} {}", "", text::one_line(&e.brief, 100));
+    }
+    eprintln!("archive: {}", archive.dir().display());
+    Ok(())
 }
 
 fn issues(n: usize) -> String {
@@ -198,7 +312,11 @@ fn who(id: NodeId, model: &str) -> String {
     format!("{} · {model}", id.name())
 }
 
-fn progress(e: Event, started: Instant, files_seen: &AtomicUsize) {
+/// The lines that tell an event, for the terminal and the archive.
+fn progress(e: &Event, started: Instant, files_seen: &AtomicUsize, lines: &mut Vec<String>) {
+    macro_rules! eprintln {
+        ($($t:tt)*) => { lines.push(format!($($t)*)) };
+    }
     let t = started.elapsed().as_secs();
     let at = format!("[{:02}:{:02}]", t / 60, t % 60);
     match e {
@@ -222,7 +340,7 @@ fn progress(e: Event, started: Instant, files_seen: &AtomicUsize) {
             }
         }
         Event::Agent(AgentEvent::Started { angel, node, model, task, .. }) => {
-            eprintln!("{at} {} ({}) {}: {task}…", angel.name(), who(node, &model), angel.doing());
+            eprintln!("{at} {} ({}) {}: {task}…", angel.name(), who(*node, model), angel.doing());
         }
         // Success is told by what the agent brings back.
         Event::Agent(AgentEvent::Ended { .. }) => {}
@@ -232,7 +350,7 @@ fn progress(e: Event, started: Instant, files_seen: &AtomicUsize) {
                 eprintln!("{at}   {l}");
             }
         }
-        Event::PlanFailed { error } => eprintln!("{at} no plan: {}", text::one_line(&error, 300)),
+        Event::PlanFailed { error } => eprintln!("{at} no plan: {}", text::one_line(error, 300)),
         Event::Files(files) => {
             if files.len() != files_seen.swap(files.len(), Ordering::Relaxed)
                 && let Some(last) = files.last()
@@ -241,19 +359,20 @@ fn progress(e: Event, started: Instant, files_seen: &AtomicUsize) {
             }
         }
         Event::Wrote { angel, summary, denied, .. } => {
-            let denied = if denied > 0 { format!(" · {denied} actions denied by the sandbox") } else { String::new() };
-            eprintln!("{at} {}: {}{denied}", angel.name(), magi_mission::headline(&summary));
+            let denied =
+                if *denied > 0 { format!(" · {denied} actions denied by the sandbox") } else { String::new() };
+            eprintln!("{at} {}: {}{denied}", angel.name(), magi_mission::headline(summary));
         }
         Event::Tested { trial, .. } => eprintln!("{at} REMIEL: {} · {}", trial.label(), trial.summary),
-        Event::TestFailed { error, .. } => eprintln!("{at} no report on the tests: {}", text::one_line(&error, 300)),
+        Event::TestFailed { error, .. } => eprintln!("{at} no report on the tests: {}", text::one_line(error, 300)),
         Event::Reviewed { by, review, .. } => {
             let (kanji, label) = (review.verdict.kanji(), review.verdict.label());
             eprintln!("{at} RAGUEL of {} {kanji} {label} · {}", by.name(), issues(review.issues.len()));
         }
         Event::ReviewFailed { by, error, .. } => {
-            eprintln!("{at} RAGUEL of {} gave no ruling: {}", by.name(), text::one_line(&error, 300));
+            eprintln!("{at} RAGUEL of {} gave no ruling: {}", by.name(), text::one_line(error, 300));
         }
-        Event::Alarms(alarms) => eprintln!("{at} SEELE wakes: {}", seele::describe(&alarms)),
+        Event::Alarms(alarms) => eprintln!("{at} SEELE wakes: {}", seele::describe(alarms)),
         Event::Ruled { ruling, .. } => {
             eprintln!("{at} SEELE {} {}: {}", ruling.kanji(), ruling.label(), ruling.reason());
         }
@@ -298,8 +417,9 @@ fn print_report(r: &Report) {
     }
 }
 
-fn decide(report: Report) -> Result<()> {
-    let copy = report.worktree.path().display().to_string();
+/// Asks what to do with the work; returns how it ended, for the archive.
+fn decide(report: &Report, worktree: Worktree) -> Result<String> {
+    let copy = worktree.path().display().to_string();
     let apply_key = match report.objection() {
         None => "a apply".to_string(),
         Some(why) => format!("! apply anyway ({why})"),
@@ -308,34 +428,35 @@ fn decide(report: Report) -> Result<()> {
     let mut answer = String::new();
     std::io::stdin().lock().read_line(&mut answer)?;
     match answer.trim() {
-        "a" if report.clean_approval() => apply(report, false),
-        "!" => apply(report, true),
+        "a" if report.clean_approval() => apply(report, worktree, false),
+        "!" => apply(report, worktree, true),
         "a" => {
             let why = report.objection().unwrap_or("not approved");
             println!("not applied: {why}, so it takes !. The copy stays in {copy}");
-            Ok(())
+            Ok(format!("kept ({why}): the copy stays in {copy}"))
         }
         "x" => {
-            report.worktree.remove().map_err(|e| anyhow!(e))?;
+            worktree.remove().map_err(|e| anyhow!(e))?;
             println!("discarded: copy removed, project untouched");
-            Ok(())
+            Ok("discarded".into())
         }
         _ => {
-            report.worktree.keep();
+            worktree.keep();
             println!("the copy stays in {copy}");
             println!("  to apply it:  git -C {copy} diff HEAD | git apply");
             println!("  to remove it: git worktree remove --force {copy}");
-            Ok(())
+            Ok(format!("kept: the copy stays in {copy}"))
         }
     }
 }
 
-fn apply(report: Report, forced: bool) -> Result<()> {
-    if let Err(e) = report.worktree.apply(&report.snapshot) {
-        let path = report.worktree.keep();
+fn apply(report: &Report, worktree: Worktree, forced: bool) -> Result<String> {
+    if let Err(e) = worktree.apply(&report.snapshot) {
+        let path = worktree.keep();
         bail!("the diff does not apply to the project as it is now: {e}. The copy stays in {}", path.display());
     }
     let how = report.objection().filter(|_| forced).map(|why| format!(" although {why}")).unwrap_or_default();
     println!("applied{how}: {} · no commit: check with git diff, commit when you like", report.stat());
-    report.worktree.remove().map_err(|e| anyhow!(e))
+    worktree.remove().map_err(|e| anyhow!(e))?;
+    Ok(format!("applied{how}"))
 }

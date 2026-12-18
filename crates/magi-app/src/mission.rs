@@ -2,6 +2,11 @@
 //! project and [`magi_mission::run`]; the events feed the mission view (F3).
 //! At the end the user decides: apply, keep the copy, discard. Nothing enters
 //! the project by itself, and never as a commit.
+//!
+//! However it ends, a mission goes to the shelf and to the archive
+//! ([`magi_mission::archive`]) under its id (`dev_261218`): F3 opens the last one again,
+//! `:missions` lists them all, `:missions <id>` opens one, from this session or an
+//! earlier one.
 
 use super::view::{Ink, LogEntry, Row, Seg};
 use super::{App, Key, Lamp, Msg};
@@ -9,10 +14,12 @@ use magi_angels::{AgentEvent, Angel};
 use magi_council::NodeId;
 use magi_council::engine::Responder;
 use magi_council::seele::{self, Alarm, Ruling};
+use magi_mission::archive::{self, Archive, Record};
 use magi_mission::diff::DiffLine;
 use magi_mission::review::strictest;
 use magi_mission::{
-    self as mission, CANCELLED, Casting, Event, Finding, Phase, Plan, Report, Review, Severity, Team, Trial, Verdict,
+    self as mission, CANCELLED, Casting, Event, Finding, Kind, Phase, Plan, Report, Review, Severity, Team, Trial,
+    Verdict, Worktree,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,6 +28,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// How much of the diff the view holds, at most.
 const DIFF_BYTES: usize = 2_000_000;
+
+/// How many missions that are over stay in memory with their whole view.
+const SHELF: usize = 40;
 
 /// Where the mission stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,7 +83,7 @@ impl Tab {
 pub enum MissionMsg {
     Prepared { copy: PathBuf, dirty: bool },
     Event(Event),
-    Done(Result<Box<Report>, String>),
+    Done(Result<Box<(Report, Worktree)>, String>),
 }
 
 /// An agent of the mission, at work or done.
@@ -101,7 +111,18 @@ impl AgentRun {
 }
 
 pub struct Mission {
+    /// For the messages of the mission's thread.
     pub id: u32,
+    /// The id in the archive (`dev_261218`), once the kind is known.
+    pub name: Option<String>,
+    pub kind: Option<Kind>,
+    /// How it ended. While it is `None` the mission waits for work or for a decision.
+    pub closed: Option<String>,
+    /// A mission of an earlier session: its report, as the archive keeps it.
+    pub record: Vec<String>,
+    /// The project it works on.
+    pub project: PathBuf,
+    pub started_at: SystemTime,
     pub brief: String,
     pub stage: Stage,
     pub round: u8,
@@ -128,6 +149,8 @@ pub struct Mission {
     /// What happened, and when.
     pub timeline: Vec<LogEntry>,
     pub report: Option<Report>,
+    /// The copy that holds the work, while the user decides.
+    worktree: Option<Worktree>,
     pub diff: Vec<DiffLine>,
     /// The mission view is open.
     pub open: bool,
@@ -145,7 +168,78 @@ pub struct Mission {
 
 impl Mission {
     pub fn running(&self) -> bool {
-        self.stage != Stage::Ready
+        self.stage != Stage::Ready && self.closed.is_none()
+    }
+
+    /// `dev_261218`, or a placeholder until Metatron has said what the mission is.
+    pub fn label(&self) -> String {
+        self.name.clone().unwrap_or_else(|| "(being named)".into())
+    }
+
+    /// A mission read back from the archive: its report and its diff.
+    fn from_archive(stored: archive::Stored) -> Mission {
+        let e = stored.entry;
+        let patch = String::from_utf8_lossy(&stored.patch).into_owned();
+        Mission {
+            id: 0,
+            name: Some(e.id),
+            kind: None,
+            closed: Some(e.outcome),
+            record: stored.report.lines().map(String::from).collect(),
+            project: PathBuf::from(e.project),
+            started_at: e.started.unwrap_or(SystemTime::UNIX_EPOCH),
+            brief: e.brief,
+            stage: Stage::Ready,
+            round: 1,
+            rounds: 1,
+            started: Instant::now(),
+            ended: Some(e.took.unwrap_or_default()),
+            casting: None,
+            agents: Vec::new(),
+            findings: Vec::new(),
+            plan: None,
+            copy: None,
+            dirty: false,
+            files: Vec::new(),
+            trial: None,
+            reviews: Vec::new(),
+            alarms: Vec::new(),
+            ruling: None,
+            timeline: Vec::new(),
+            report: None,
+            worktree: None,
+            diff: if patch.is_empty() { Vec::new() } else { mission::diff::lines(&patch, DIFF_BYTES) },
+            open: false,
+            tab: Tab::Activity,
+            tab_chosen: true,
+            scroll: 0,
+            confirm: false,
+            refused: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// What the archive keeps of it.
+    fn record<'a>(&'a self, id: &'a str, agents: &'a [String], timeline: &'a [(SystemTime, String)]) -> Record<'a> {
+        Record {
+            id,
+            kind: self.kind.unwrap_or_else(|| Kind::guess(&self.brief)),
+            brief: &self.brief,
+            project: &self.project,
+            started: self.started_at,
+            took: self.elapsed(),
+            outcome: self.closed.as_deref().unwrap_or("open"),
+            casting: self.casting.as_ref(),
+            agents,
+            findings: &self.findings,
+            plan: self.plan.as_ref(),
+            report: self.report.as_ref(),
+            reviews: &self.reviews,
+            trial: self.trial.as_ref(),
+            alarms: &self.alarms,
+            ruling: self.ruling.as_ref(),
+            timeline,
+        }
     }
 
     pub fn cancelling(&self) -> bool {
@@ -268,15 +362,16 @@ impl App {
         };
         let id = self.next_mission;
         self.next_mission += 1;
+        self.reading = None;
         self.screen.push(
             Row::new(vec![
                 Seg::new("任務 ", Ink::Accent).bold(),
-                Seg::new(format!("mission #{id:04} started"), Ink::Text),
+                Seg::new("mission started", Ink::Text),
                 Seg::new(" · F3 opens it", Ink::Muted),
             ])
             .gutter(Ink::Accent),
         );
-        self.screen.log(vec![Seg::new("任務 ", Ink::Accent), Seg::new(format!("#{id:04} started"), Ink::Soft)]);
+        self.screen.log(vec![Seg::new("任務 ", Ink::Accent), Seg::new("mission started", Ink::Soft)]);
 
         let cancel = Arc::new(AtomicBool::new(false));
         let team = Team {
@@ -306,6 +401,12 @@ impl App {
         });
         let mut m = Mission {
             id,
+            name: None,
+            kind: None,
+            closed: None,
+            record: Vec::new(),
+            project: magi_git::toplevel(&self.session.cwd).unwrap_or_else(|| self.session.cwd.clone()),
+            started_at: SystemTime::now(),
             brief,
             stage: Stage::Preparing,
             round: 1,
@@ -325,6 +426,7 @@ impl App {
             ruling: None,
             timeline: Vec::new(),
             report: None,
+            worktree: None,
             diff: Vec::new(),
             open: true,
             tab: Tab::Activity,
@@ -341,8 +443,8 @@ impl App {
     pub(super) fn on_mission(&mut self, id: u32, msg: MissionMsg) {
         if self.mission.as_ref().is_none_or(|m| m.id != id) {
             // A mission already closed: only its result matters, so no copy is left behind.
-            if let MissionMsg::Done(Ok(report)) = msg {
-                let _ = report.worktree.remove();
+            if let MissionMsg::Done(Ok(done)) = msg {
+                let _ = done.1.remove();
             }
             return;
         }
@@ -366,6 +468,7 @@ impl App {
     }
 
     fn mission_event(&mut self, e: Event) {
+        let archive = self.archive();
         let Some(m) = self.mission.as_mut() else { return };
         match e {
             Event::Phase(phase, round) => {
@@ -405,6 +508,23 @@ impl App {
                 }
                 if let Some(place) = c.place {
                     self.usage.count(place);
+                }
+                // The kind is known: the mission takes its id in the archive.
+                m.kind = Some(c.kind);
+                if m.name.is_none()
+                    && let Some(a) = &archive
+                {
+                    match a.reserve(c.kind, m.started_at) {
+                        Ok(id) => {
+                            m.note(vec![
+                                Seg::new(format!("named {id}"), Ink::Accent).bold(),
+                                Seg::new(format!(" · {}", c.kind.about()), Ink::Soft),
+                            ]);
+                            self.screen.log(vec![Seg::new(format!("任務 {id} · {}", c.kind.about()), Ink::Soft)]);
+                            m.name = Some(id);
+                        }
+                        Err(e) => m.note(vec![Seg::new(format!("no id in the archive: {e}"), Ink::Accent)]),
+                    }
                 }
                 m.casting = Some(*c);
             }
@@ -510,27 +630,29 @@ impl App {
         }
     }
 
-    fn mission_done(&mut self, result: Result<Box<Report>, String>) {
+    fn mission_done(&mut self, result: Result<Box<(Report, Worktree)>, String>) {
         let Some(m) = self.mission.as_mut() else { return };
-        let id = m.id;
+        let label = m.label();
         match result {
-            Ok(report) => {
+            Ok(done) => {
+                let (report, worktree) = *done;
+                m.worktree = Some(worktree);
                 m.stage = Stage::Ready;
                 m.ended = Some(m.started.elapsed());
                 m.diff = mission::diff::lines(&report.snapshot.text(), DIFF_BYTES);
                 let ink = if report.clean_approval() { Ink::Good } else { Ink::Accent };
                 let stat = report.stat();
                 m.note(vec![Seg::new(format!("ready · {stat}"), ink).bold()]);
-                m.report = Some(*report);
+                m.report = Some(report);
                 self.screen.push(
                     Row::new(vec![
                         Seg::new("任務 ", Ink::Accent).bold(),
-                        Seg::new(format!("mission #{id:04} ready"), ink).bold(),
+                        Seg::new(format!("mission {label} ready"), ink).bold(),
                         Seg::new(format!(" · {stat} · F3 to decide"), Ink::Soft),
                     ])
                     .gutter(ink),
                 );
-                self.screen.log(vec![Seg::new(format!("任務 #{id:04} ready"), ink)]);
+                self.screen.log(vec![Seg::new(format!("任務 {label} ready"), ink)]);
                 // It opens by itself only if the user is not doing something else.
                 let idle = self.editor.is_empty() && self.running.is_none() && self.deliberation.is_none();
                 if idle && let Some(m) = self.mission.as_mut() {
@@ -540,30 +662,32 @@ impl App {
             Err(e) => {
                 let (cancelled, brief) = (m.cancelling(), m.brief.clone());
                 let writer = m.casting.as_ref().map(|c| c.crew.michael.id().name()).unwrap_or("the writer");
-                self.mission = None;
-                self.mission_failed(id, &e, cancelled, &brief, writer);
+                let Some(m) = self.mission.take() else { return };
+                let outcome = self.mission_failed(&label, &e, cancelled, &brief, writer);
+                self.shelve(m, outcome);
             }
         }
     }
 
-    /// Says why a mission did not get to the end. The project is untouched and the copy is gone.
-    fn mission_failed(&mut self, id: u32, e: &str, cancelled: bool, brief: &str, writer: &str) {
+    /// Says why a mission did not get to the end, and returns it in a few words. The
+    /// project is untouched and the copy is gone.
+    fn mission_failed(&mut self, label: &str, e: &str, cancelled: bool, brief: &str, writer: &str) -> String {
         let say =
             |app: &mut App, text: String, ink: Ink, gutter: Ink| app.screen.push(Row::one(text, ink).gutter(gutter));
         if cancelled {
             let detail = if e == CANCELLED { String::new() } else { format!(" ({})", magi_text::one_line(e, 200)) };
             say(
                 self,
-                format!("mission #{id:04} cancelled: copy removed, project untouched{detail}"),
+                format!("mission {label} cancelled: copy removed, project untouched{detail}"),
                 Ink::Muted,
                 Ink::Muted,
             );
-            self.screen.log(vec![Seg::new(format!("任務 #{id:04} cancelled"), Ink::Soft)]);
-            return;
+            self.screen.log(vec![Seg::new(format!("任務 {label} cancelled"), Ink::Soft)]);
+            return format!("cancelled{detail}");
         }
         let refused = magi_backends::refused(e);
         let what = if refused { "stopped" } else { "failed" };
-        say(self, format!("mission #{id:04} {what}: {}", magi_text::one_line(e, 400)), Ink::Alert, Ink::Alert);
+        say(self, format!("mission {label} {what}: {}", magi_text::one_line(e, 400)), Ink::Alert, Ink::Alert);
         if refused {
             say(
                 self,
@@ -578,30 +702,28 @@ impl App {
                 Ink::Alert,
             );
         }
-        self.screen.log(vec![Seg::new(format!("任務 #{id:04} {what}"), Ink::Alert)]);
+        self.screen.log(vec![Seg::new(format!("任務 {label} {what}"), Ink::Alert)]);
         // The request goes back to the command line, unless the user is typing something else.
         if self.editor.is_empty() {
             self.editor.set(format!(":mission {brief}"));
         }
+        format!("{what}: {}", magi_text::one_line(e, 400))
     }
 
     /// The keys while the mission view is open.
     pub(super) fn on_mission_key(&mut self, key: Key) {
+        if let Some(i) = self.reading {
+            match (key, self.shelf.get_mut(i)) {
+                (Key::Esc | Key::F(3), _) | (_, None) => self.reading = None,
+                (key, Some(m)) => browse(m, key),
+            }
+            return;
+        }
         let Some(m) = self.mission.as_mut() else { return };
         let confirmed = std::mem::take(&mut m.confirm);
         m.refused = false;
         match key {
             Key::Esc | Key::F(3) => m.open = false,
-            Key::Tab | Key::Right => m.choose(m.tab.step(1)),
-            Key::Left => m.choose(m.tab.step(-1)),
-            Key::Char(c @ '1'..='6') => m.choose(Tab::ALL[c as usize - '1' as usize]),
-            Key::Char('d') => m.choose(Tab::Diff),
-            Key::Down => m.scroll = m.scroll.saturating_add(1),
-            Key::Up => m.scroll = m.scroll.saturating_sub(1),
-            Key::PageDown | Key::Char(' ') => m.scroll = m.scroll.saturating_add(15),
-            Key::PageUp => m.scroll = m.scroll.saturating_sub(15),
-            Key::Home => m.scroll = 0,
-            Key::End => m.scroll = usize::MAX,
             Key::Char('x') if !confirmed => m.confirm = true,
             Key::Char('x') if m.running() => {
                 m.cancel.store(true, Ordering::Relaxed);
@@ -617,25 +739,27 @@ impl App {
             }
             Key::Char('!') if m.stage == Stage::Ready => self.apply_mission(true),
             Key::Char('k') if m.stage == Stage::Ready => self.keep_mission(),
-            _ => {}
+            key => browse(m, key),
         }
     }
 
     fn apply_mission(&mut self, forced: bool) {
-        let Some(report) = self.mission.as_ref().and_then(|m| m.report.as_ref()) else { return };
+        let Some(m) = self.mission.as_mut() else { return };
+        let (Some(report), Some(worktree)) = (m.report.as_ref(), m.worktree.as_ref()) else { return };
         let forced = forced && !report.clean_approval();
-        match report.worktree.apply(&report.snapshot) {
+        match worktree.apply(&report.snapshot) {
             Ok(()) => {
-                let Some(m) = self.mission.take() else { return };
-                let Some(report) = m.report else { return };
+                let Some(mut m) = self.mission.take() else { return };
+                let Some(report) = m.report.as_ref() else { return };
                 let ink = if forced { Ink::Accent } else { Ink::Good };
                 let how = match report.objection() {
                     Some(why) if forced => format!(" although {why}"),
                     _ => String::new(),
                 };
+                let label = m.label();
                 self.screen.push(
                     Row::new(vec![
-                        Seg::new(format!("mission #{:04} applied{how}", m.id), ink).bold(),
+                        Seg::new(format!("mission {label} applied{how}"), ink).bold(),
                         Seg::new(format!(" · {}", report.stat()), Ink::Soft),
                     ])
                     .gutter(ink),
@@ -643,60 +767,161 @@ impl App {
                 self.screen.push(
                     Row::one("No commit was made: check with git diff, commit when you like.", Ink::Muted).gutter(ink),
                 );
-                self.screen.log(vec![Seg::new(
-                    format!("任務 #{:04} applied{}", m.id, if forced { " (forced)" } else { "" }),
-                    ink,
-                )]);
-                std::thread::spawn(move || {
-                    let _ = report.worktree.remove();
-                });
+                self.screen
+                    .log(vec![Seg::new(format!("任務 {label} applied{}", if forced { " (forced)" } else { "" }), ink)]);
+                if let Some(worktree) = m.worktree.take() {
+                    std::thread::spawn(move || {
+                        let _ = worktree.remove();
+                    });
+                }
                 self.session.branch = magi_git::branch(&self.session.cwd);
+                self.shelve(m, format!("applied{how}"));
             }
             Err(e) => {
-                if let Some(m) = self.mission.as_mut() {
-                    m.note(vec![Seg::new(format!("it does not apply to the project as it is now: {e}"), Ink::Alert)]);
-                    m.note(vec![Seg::new(
-                        "nothing was changed: k keeps the copy to merge it by hand, x discards it",
-                        Ink::Soft,
-                    )]);
-                    m.choose(Tab::Activity);
-                    m.scroll = usize::MAX;
-                }
+                m.note(vec![Seg::new(format!("it does not apply to the project as it is now: {e}"), Ink::Alert)]);
+                m.note(vec![Seg::new(
+                    "nothing was changed: k keeps the copy to merge it by hand, x discards it",
+                    Ink::Soft,
+                )]);
+                m.choose(Tab::Activity);
+                m.scroll = usize::MAX;
             }
         }
     }
 
     fn keep_mission(&mut self) {
-        let Some(m) = self.mission.take() else { return };
-        let Some(report) = m.report else { return };
-        let path = report.worktree.keep().display().to_string();
+        let Some(mut m) = self.mission.take() else { return };
+        let Some(worktree) = m.worktree.take() else { return };
+        let path = worktree.keep().display().to_string();
         for line in [
-            format!("mission #{:04}: the copy stays in {path}", m.id),
+            format!("mission {}: the copy stays in {path}", m.label()),
             format!("to apply it:  git -C {path} diff HEAD | git apply"),
             format!("to remove it: git worktree remove --force {path}"),
         ] {
             self.screen.push(Row::one(line, Ink::Soft).gutter(Ink::Muted));
         }
+        self.shelve(m, format!("kept: the copy stays in {path}"));
     }
 
     fn discard_mission(&mut self) {
-        let Some(m) = self.mission.take() else { return };
-        let text = format!("mission #{:04} discarded: copy removed, project untouched", m.id);
+        let Some(mut m) = self.mission.take() else { return };
+        let text = format!("mission {} discarded: copy removed, project untouched", m.label());
         self.screen.push(Row::one(text, Ink::Muted).gutter(Ink::Muted));
-        if let Some(report) = m.report {
+        if let Some(worktree) = m.worktree.take() {
             std::thread::spawn(move || {
-                let _ = report.worktree.remove();
+                let _ = worktree.remove();
             });
+        }
+        self.shelve(m, "discarded".into());
+    }
+
+    /// The archive, where the settings put it.
+    fn archive(&self) -> Option<Archive> {
+        self.cfg.mission.archive_dir().map(Archive::new)
+    }
+
+    /// A mission is over: it goes to the archive, and to the shelf for F3.
+    fn shelve(&mut self, mut m: Mission, outcome: String) {
+        m.closed = Some(outcome);
+        m.ended.get_or_insert_with(|| m.started.elapsed());
+        (m.open, m.confirm, m.refused) = (false, false, false);
+        if let Some(a) = self.archive() {
+            if m.name.is_none() {
+                let kind = m.kind.unwrap_or_else(|| Kind::guess(&m.brief));
+                m.name = a.reserve(kind, m.started_at).ok();
+            }
+            let agents: Vec<String> = m.agents.iter().map(agent_line).collect();
+            let timeline: Vec<(SystemTime, String)> = m
+                .timeline
+                .iter()
+                .map(|e| (e.at, e.row.segs.iter().map(|s| s.text.as_str()).collect::<String>()))
+                .collect();
+            let written = match &m.name {
+                Some(id) => a.write(&m.record(id, &agents, &timeline)),
+                None => Err("no free id".into()),
+            };
+            match written {
+                Ok(_) => self.screen.log(vec![Seg::new(format!("任務 {} archived · F3", m.label()), Ink::Soft)]),
+                Err(e) => self.screen.say(format!("◆ mission not archived: {e}"), Ink::Alert),
+            }
+        }
+        self.shelf.push(m);
+        if self.shelf.len() > SHELF {
+            self.shelf.remove(0);
+            self.reading = self.reading.and_then(|i| i.checked_sub(1));
         }
     }
 
+    /// F3 without a mission at work: the last one that is over, also from an earlier session.
+    pub(super) fn open_last_mission(&mut self) {
+        if !self.shelf.is_empty() {
+            self.reading = Some(self.shelf.len() - 1);
+            return;
+        }
+        match self.archive().and_then(|a| a.list().into_iter().next()) {
+            Some(e) => self.open_mission(&e.id),
+            None => self.screen.log(vec![Seg::new("no mission yet · :mission <request>", Ink::Soft)]),
+        }
+    }
+
+    /// `:missions <id>`: from the shelf, or read back from the archive.
+    pub(super) fn open_mission(&mut self, id: &str) {
+        let id = id.trim().to_ascii_lowercase();
+        if let Some(i) = self.shelf.iter().rposition(|m| m.name.as_deref() == Some(id.as_str())) {
+            self.reading = Some(i);
+            return;
+        }
+        match self.archive().and_then(|a| a.load(&id)) {
+            Some(stored) => {
+                self.shelf.push(Mission::from_archive(stored));
+                if self.shelf.len() > SHELF {
+                    self.shelf.remove(0);
+                }
+                self.reading = Some(self.shelf.len() - 1);
+            }
+            None => self.screen.say(format!("no mission {id} in the archive · :missions lists them"), Ink::Muted),
+        }
+    }
+
+    /// `:missions`: the latest ones, the newest first.
+    pub(super) fn list_missions(&mut self) {
+        let Some(a) = self.archive() else {
+            self.screen.say("◆ no archive: HOME is not set", Ink::Alert);
+            return;
+        };
+        let all = a.list();
+        if all.is_empty() {
+            self.screen.say("no mission yet · :mission <request>", Ink::Muted);
+            return;
+        }
+        for e in all.iter().take(20) {
+            let stat = if e.stat.is_empty() { String::new() } else { format!(" · {}", e.stat) };
+            self.screen.push(
+                Row::new(vec![
+                    Seg::new(format!("{:<14}", e.id), Ink::Accent).bold(),
+                    Seg::new(magi_text::one_line(&e.outcome, 60), Ink::Soft),
+                    Seg::new(stat, Ink::Muted),
+                    Seg::new(format!("  {}", magi_text::one_line(&e.brief, 70)), Ink::Text),
+                ])
+                .hang(16),
+            );
+        }
+        let more = if all.len() > 20 { format!("{} more · ", all.len() - 20) } else { String::new() };
+        self.screen.say(
+            format!("{more}:missions <id> opens one · F3 the last · everything is in {}", a.dir().display()),
+            Ink::Muted,
+        );
+    }
+
     /// Before leaving: a running mission is cancelled (and its copy removed), a
-    /// ready one leaves its copy. Returns what to tell the user.
+    /// ready one leaves its copy. Either way it is archived. Returns what to tell the user.
     pub fn shutdown(&mut self) -> Vec<String> {
-        let Some(m) = self.mission.take() else { return Vec::new() };
-        if let Some(report) = m.report {
-            let path = report.worktree.keep();
-            return vec![format!("magi: the copy of mission #{:04} stays in {}", m.id, path.display())];
+        let Some(mut m) = self.mission.take() else { return Vec::new() };
+        let label = m.label();
+        if let Some(worktree) = m.worktree.take() {
+            let path = worktree.keep();
+            self.shelve(m, format!("left when magi closed: the copy stays in {}", path.display()));
+            return vec![format!("magi: the copy of mission {label} stays in {}", path.display())];
         }
         m.cancel.store(true, Ordering::Relaxed);
         // Wait for the thread to stop the CLI and remove the copy (a few seconds at most).
@@ -705,16 +930,50 @@ impl App {
             match self.rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(Msg::Mission { msg: MissionMsg::Done(result), .. }) => {
                     // Finished just as you were leaving: it was running, so the copy goes as promised.
-                    if let Ok(report) = result {
-                        let _ = report.worktree.remove();
+                    if let Ok(done) = result {
+                        let _ = done.1.remove();
                     }
-                    return vec![format!("magi: mission #{:04} cancelled", m.id)];
+                    self.shelve(m, "cancelled when magi closed".into());
+                    return vec![format!("magi: mission {label} cancelled")];
                 }
                 Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(_) => break,
             }
         }
         let dir = self.cfg.mission.dir().map(|d| d.display().to_string()).unwrap_or_default();
-        vec![format!("magi: mission #{:04} interrupted; if a copy is left, it is in {dir}", m.id)]
+        self.shelve(m, format!("interrupted when magi closed; if a copy is left, it is in {dir}"));
+        vec![format!("magi: mission {label} interrupted; if a copy is left, it is in {dir}")]
     }
+}
+
+/// The keys that only move around the pages, for a mission at work or over.
+fn browse(m: &mut Mission, key: Key) {
+    match key {
+        Key::Tab | Key::Right => m.choose(m.tab.step(1)),
+        Key::Left => m.choose(m.tab.step(-1)),
+        Key::Char(c @ '1'..='6') => m.choose(Tab::ALL[c as usize - '1' as usize]),
+        Key::Char('d') => m.choose(Tab::Diff),
+        Key::Down => m.scroll = m.scroll.saturating_add(1),
+        Key::Up => m.scroll = m.scroll.saturating_sub(1),
+        Key::PageDown | Key::Char(' ') => m.scroll = m.scroll.saturating_add(15),
+        Key::PageUp => m.scroll = m.scroll.saturating_sub(15),
+        Key::Home => m.scroll = 0,
+        Key::End => m.scroll = usize::MAX,
+        _ => {}
+    }
+}
+
+/// `MICHAEL of MELCHIOR-1 (claude opus) · the code · 02:14`, with the error if any.
+fn agent_line(a: &AgentRun) -> String {
+    let d = a.elapsed();
+    let error = a.error.as_ref().map(|e| format!(" · error: {e}")).unwrap_or_default();
+    format!(
+        "{} of {} ({}) · {} · {:02}:{:02}{error}",
+        a.angel.name(),
+        a.node.name(),
+        a.model,
+        a.task,
+        d.as_secs() / 60,
+        d.as_secs() % 60
+    )
 }

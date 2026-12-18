@@ -9,7 +9,7 @@ crates of lower layers:
 8  magi            binary: arguments, signals, assembly, --nodes / --ask / --vote / --mission
 7  magi-tui        Ratatui and Crossterm: keys, theme, drawing, event loop
 6  magi-app        shell state and events, with no graphics library
-5  magi-mission    missions: working copy, exploration, plan, writing, tests, review, fixes, SEELE, decision
+5  magi-mission    missions: working copy, exploration, plan, writing, tests, review, fixes, SEELE, decision, archive
 4  magi-angels     the archangels: casting (who supplies each one), the agents at work
 3  magi-council    council, SEELE, engine (the shared decisions)
 2  magi-config     magi.toml: schema, loading, warnings
@@ -18,6 +18,9 @@ crates of lower layers:
 ```
 
 `magi-angels` sits above the council because its nodes supply the models of the archangels.
+Ratatui and Crossterm are only in `magi-tui`; `chrono` is in `magi-tui` and in `magi-mission`,
+which names the archived missions by local date.
+
 `magi-mission` uses the archangels and SEELE, and sits below the app because the TUI and
 `magi --mission` must run the same mission in the same way. The split between the two: `magi-angels`
 knows *who* an archangel is and how agents share the copy; `magi-mission` knows *what* they are asked
@@ -38,14 +41,14 @@ The rules, and who enforces them:
 | Crate | Contents | Depends on |
 |---|---|---|
 | `magi-text` | `clean` (escapes and control characters removed), `fence` (fences for untrusted data), `ids` | — |
-| `magi-router` | `lexer` (shell syntax), `risk` (destructive / irreversible), `privacy` (redaction, exfiltration, injection), `paths` (files that run by themselves), `classify`, `complexity` | — |
+| `magi-router` | `lexer` (shell syntax), `risk` (destructive / irreversible), `privacy` (redaction, exfiltration, injection), `paths` (files that run by themselves), `cron` (the jobs a line schedules), `classify`, `complexity` | — |
 | `magi-backends` | `process` (`Job`: environment without keys, extra variables, process group, time limit, interruption, bounded output, private folder), one file per CLI (`claude`, `codex`, `agy`, `ollama`, `custom`) with pure `argv()` and `parse()`, `Tools` (none, read, write in the folder), `cage` (bubblewrap cage for the CLIs that do not contain themselves), `spec` and `probe` | `magi-text` |
 | `magi-git` | git without hooks, fsmonitor or external diffs: `branch`, `status`, `toplevel`, `is_dirty`; `worktree` (copy at the last commit, changed files, snapshot with an exact patch, all-or-nothing apply, removal) | `magi-text` |
 | `magi-shell` | the user's commands (captured or with the real terminal), interruption | `magi-router`, `magi-text` |
 | `magi-config` | `Config` and its sections, `load()` (never from the current folder), `parse()`, default skills, warnings | `magi-backends`, `magi-text` |
 | `magi-council` | nodes, votes and quorum; `calls` (fenced prompts), `mock`; `seele` (alarms on votes, answers and the work of missions; one-way ruling); `engine` (assembly, questions, conclusion of votes) | `magi-backends`, `magi-config`, `magi-router`, `magi-text` |
-| `magi-angels` | `Angel` (from the configuration), `Agent`, `Crew`; `casting` (Metatron, the dispatcher, proposes size and nodes; `settle` applies the rules), `choir` (what is known at startup: Metatron, models per node and archangel), `host` (the agents at work: cap, one writer at a time, `AgentEvent`) | `magi-backends`, `magi-config`, `magi-council`, `magi-router`, `magi-text` |
-| `magi-mission` | `Team` (nodes, choir, SEELE, configuration), `prepare`, `run`, `Event` for whoever shows it, `Report`; `flow` (the course: exploration, plan, rounds of writing, tests and review, progress of the files, SEELE); `scout`, `plan`, `trial`, `review` (the JSON replies of Uriel, Gabriel, Remiel, Raguel), `diff` (added lines per file, excerpts, numbered lines, statistics), `prompts`, `mock` | `magi-angels`, `magi-backends`, `magi-config`, `magi-council`, `magi-git`, `magi-router`, `magi-text` |
+| `magi-angels` | `Angel` (from the configuration), `Agent`, `Crew`; `casting` (Metatron, the dispatcher, proposes size, kind and nodes; `settle` applies the rules), `kind` (the 31 kinds of mission and the guess from the request's words), `choir` (what is known at startup: Metatron, models per node and archangel), `host` (the agents at work: cap, one writer at a time, `AgentEvent`) | `magi-backends`, `magi-config`, `magi-council`, `magi-router`, `magi-text` |
+| `magi-mission` | `Team` (nodes, choir, SEELE, configuration), `prepare`, `run`, `Event` for whoever shows it, `Report`; `flow` (the course: exploration, plan, rounds of writing, tests and review, progress of the files, SEELE); `scout`, `plan`, `trial`, `review` (the JSON replies of Uriel, Gabriel, Remiel, Raguel), `diff` (added lines per file, excerpts, numbered lines, statistics), `archive` (ids by kind and date, `report.md`, `diff.patch`, list and read back), `prompts`, `mock` | `magi-angels`, `magi-backends`, `magi-config`, `magi-council`, `magi-git`, `magi-router`, `magi-text` |
 | `magi-app` | `App` and its modules: `editor`, `input` (with `Key`), `builtins`, `deliberation`, `questions`, `supervision`, `mission`; `view` (rows with semantic inks) | `magi-angels`, `magi-backends`, `magi-config`, `magi-council`, `magi-git`, `magi-mission`, `magi-router`, `magi-shell`, `magi-text` |
 | `magi-tui` | `input` (the keyboard in its own thread), `keys` (Crossterm → `Key`), `theme` (inks → colours), `meters` (video memory), `ui` (views: `transcript`, `prompt`, `vote`, `mission`, `help`, `council` panel; `text` for wrapping, `widgets`, `glyphs` for the large kanji and SEELE's lettering), event loop, orderly exit on a signal | `magi-angels`, `magi-app`, `magi-backends`, `magi-council`, `magi-mission`, `magi-router`, `magi-shell` |
 | `magi` | `main` (arguments, signals, assembly), `cli` (`--nodes`, `--ask`, `--vote`, `--mission`) | the others, except `magi-shell` |
@@ -169,7 +172,7 @@ for the purpose.
 | crates | 1 | 9 → 11 with the missions → 12 with the archangels |
 | source files | 10 | 43 → 68 (plus 3 integration test files) |
 | largest file | 918 lines (`app.rs`) | about 720 lines (`magi-app/src/mission.rs`) |
-| tests | 20 | 89 → 179 |
+| tests | 20 | 89 → 192 |
 | clippy warnings | 0 | 0 (tests included) |
 
 **With the missions.** git left `magi-shell` (which now only runs the user's commands) and became

@@ -141,8 +141,18 @@ fn ready(app: &App) -> bool {
     app.mission.as_ref().is_some_and(|m| m.stage == Stage::Ready)
 }
 
+/// The working copies left in the state folder (the archive sits next to them).
 fn copies(state: &Path) -> usize {
-    std::fs::read_dir(state).map(|d| d.count()).unwrap_or(0)
+    std::fs::read_dir(state).map(|d| d.flatten().filter(|e| e.file_name() != "archive").count()).unwrap_or(0)
+}
+
+/// The ids in the archive.
+fn archived(state: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = std::fs::read_dir(state.join("archive"))
+        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    ids.sort();
+    ids
 }
 
 #[test]
@@ -222,6 +232,56 @@ fn missions_need_a_repository_and_give_the_request_back() {
     assert!(screen_text(&app).contains("failed"), "{}", screen_text(&app));
     assert_eq!(app.editor.text(), ":mission write something");
     assert_eq!(copies(state.path()), 0);
+}
+
+#[test]
+fn every_mission_is_archived_and_opens_again() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    type_line(&mut app, ":mission write a note");
+    settle(&mut app, ready);
+    let name = app.mission.as_ref().and_then(|m| m.name.clone()).expect("named when the kind is known");
+    assert!(name.starts_with("wri_") || name.starts_with("dev_"), "{name}");
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
+    assert!(app.mission.is_none());
+    assert_eq!(archived(state.path()), std::slice::from_ref(&name));
+    let report = std::fs::read_to_string(state.path().join("archive").join(&name).join("report.md")).unwrap();
+    assert!(report.contains("> write a note") && report.contains("discarded") && report.contains("## Reviews"));
+
+    // F3 opens it again, whole, only to read.
+    app.on_key(Key::F(3));
+    let m = app.shown().expect("the last mission opens");
+    assert_eq!((m.name.as_deref(), m.closed.as_deref()), (Some(name.as_str()), Some("discarded")));
+    assert!(m.plan.is_some() && !m.diff.is_empty());
+    app.on_key(Key::Char('a'));
+    app.on_key(Key::Char('6'));
+    assert_eq!(app.shown().unwrap().tab, Tab::Diff, "the pages move, nothing else");
+    app.on_key(Key::Esc);
+    assert!(app.shown().is_none() && !project.file("MISSION-DEMO.md").exists());
+
+    // A new session reads it back from the archive.
+    let mut later = mission_app(state.path(), project.path());
+    type_line(&mut later, ":missions");
+    assert!(screen_text(&later).contains(&name), "{}", screen_text(&later));
+    type_line(&mut later, &format!(":missions {name}"));
+    let m = later.shown().expect("opened from the archive");
+    assert!(m.record.iter().any(|l| l.contains("write a note")) && !m.diff.is_empty());
+    later.on_key(Key::Esc);
+    type_line(&mut later, ":missions dev_000000");
+    assert!(later.shown().is_none() && screen_text(&later).contains("no mission dev_000000"));
+}
+
+#[test]
+fn a_failed_mission_is_archived_too() {
+    let (outside, state) = (PrivateDir::new().unwrap(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), outside.path());
+    type_line(&mut app, ":mission fix the login bug");
+    settle(&mut app, |a| a.mission.is_none());
+    let ids = archived(state.path());
+    assert!(ids.len() == 1 && ids[0].starts_with("fix_"), "{ids:?}");
+    app.on_key(Key::F(3));
+    assert!(app.shown().and_then(|m| m.closed.as_deref()).is_some_and(|c| c.starts_with("failed")));
 }
 
 #[test]

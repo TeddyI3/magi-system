@@ -101,7 +101,7 @@ pub(super) fn steps(v: &View, m: &Mission, width: usize) -> Line<'static> {
 
 /// Returns how far the page can scroll.
 pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) -> usize {
-    let Some(m) = &v.app.mission else { return 0 };
+    let Some(m) = v.app.shown() else { return 0 };
     let width = area.width as usize;
     let mut brief = wrap(vec![Span::styled(m.brief.clone(), fg(TEXT))], width, 0);
     if brief.len() > 3 {
@@ -124,7 +124,7 @@ pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) -> usize {
     ])
     .areas(area);
     let time = vec![Span::styled(clock(m.elapsed()), fg(if m.running() { SOFT } else { DIM }))];
-    f.render_widget(Paragraph::new(page_title("任務", format!("MISSION #{:04}", m.id), time, title.width)), title);
+    f.render_widget(Paragraph::new(page_title("任務", format!("MISSION {}", m.label()), time, title.width)), title);
     f.render_widget(Paragraph::new(brief), request);
     f.render_widget(Paragraph::new(fit(steps(v, m, width), width)), stepper);
     tab_bar(f, m, tabs, line);
@@ -188,6 +188,9 @@ fn tab_bar(f: &mut Frame, m: &Mission, area: Rect, under: Rect) {
 }
 
 fn activity(m: &Mission, width: usize) -> Vec<Line<'static>> {
+    if !m.record.is_empty() {
+        return record(m, width);
+    }
     let mut out = Vec::new();
     for entry in &m.timeline {
         let time = chrono::DateTime::<chrono::Local>::from(entry.at).format("%H:%M:%S").to_string();
@@ -195,9 +198,25 @@ fn activity(m: &Mission, width: usize) -> Vec<Line<'static>> {
         line.extend(spans(&entry.row.segs));
         out.extend(wrap(line, width, 10));
     }
-    if let Some(copy) = &m.copy {
+    if let Some(copy) = m.copy.as_ref().filter(|_| m.closed.is_none()) {
         out.push(Line::raw(""));
         out.extend(wrap(vec![Span::styled(format!("copy      {}", copy.display()), fg(DIM))], width, 10));
+    }
+    out
+}
+
+/// A mission of an earlier session: its report as the archive keeps it, in Markdown.
+fn record(m: &Mission, width: usize) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    for line in &m.record {
+        let span = if let Some(title) = line.strip_prefix("## ").or_else(|| line.strip_prefix("### ")) {
+            Span::styled(title.to_string(), bold(AMBER))
+        } else if let Some(title) = line.strip_prefix("# ") {
+            Span::styled(title.to_string(), bold(TEXT))
+        } else {
+            Span::styled(line.clone(), fg(SOFT))
+        };
+        out.extend(wrap(vec![span], width, 2));
     }
     out
 }
@@ -500,6 +519,16 @@ fn diff_line(d: &DiffLine, width: usize) -> Line<'static> {
 /// Two lines: how it went (or what is going on), and the keys.
 fn decision(v: &View, m: &Mission, width: usize) -> Vec<Line<'static>> {
     let mut keys = Vec::new();
+    if let Some(outcome) = &m.closed {
+        let mut state = vec![Span::styled(format!("{outcome} · "), bold(AMBER))];
+        match &m.report {
+            Some(r) => state.extend(verdicts(r)),
+            None => state.push(Span::styled("read from the archive", fg(DIM))),
+        }
+        keys.extend(key("Esc", "back", DIM));
+        keys.push(Span::styled("   :missions lists them all", fg(DIM)));
+        return vec![fit(Line::from(state), width), fit(Line::from(keys), width)];
+    }
     let state = match &m.report {
         None => {
             if m.cancelling() {

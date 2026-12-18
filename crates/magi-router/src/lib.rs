@@ -3,9 +3,11 @@
 //!
 //! - [`lexer`]: reads shell syntax (quotes, separators, `$(…)`)
 //! - `risk`: classifies dangerous commands
+//! - `cron`: the jobs a line schedules, judged like typed commands
 //! - `privacy`: redacts secrets, recognises exfiltration and injection
 //! - `paths`: the files that run code by themselves (CI, hooks, build scripts)
 
+mod cron;
 pub mod lexer;
 mod paths;
 mod privacy;

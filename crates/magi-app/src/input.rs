@@ -39,7 +39,7 @@ impl App {
             self.on_deliberation_key(key);
             return;
         }
-        if self.mission.as_ref().is_some_and(|m| m.open) {
+        if self.shown().is_some() {
             self.on_mission_key(key);
             return;
         }
@@ -73,7 +73,7 @@ impl App {
             Key::F(2) => self.screen.show_council = !self.screen.show_council,
             Key::F(3) => match self.mission.as_mut() {
                 Some(m) => m.open = true,
-                None => self.screen.log(vec![Seg::new("no mission · :mission <request>", Ink::Soft)]),
+                None => self.open_last_mission(),
             },
             Key::Enter => self.submit(),
             _ => {}
@@ -82,7 +82,7 @@ impl App {
 
     /// Pasted text goes on the command line, whole: newlines never run anything.
     pub fn on_paste(&mut self, text: &str) {
-        if self.help || self.deliberation.is_some() || self.mission.as_ref().is_some_and(|m| m.open) {
+        if self.help || self.deliberation.is_some() || self.shown().is_some() {
             return;
         }
         magi_text::clean(text).trim_end_matches('\n').chars().for_each(|c| self.editor.insert(c));
@@ -93,7 +93,7 @@ impl App {
         if let Some(max) = transcript {
             self.screen.scroll = self.screen.scroll.min(max);
         }
-        if let (Some(m), Some(max)) = (self.mission.as_mut(), mission) {
+        if let (Some(m), Some(max)) = (self.shown_mut(), mission) {
             m.scroll = m.scroll.min(max);
         }
     }

@@ -760,6 +760,7 @@ dependencies = [
 name = "magi-mission"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "magi-angels",
  "magi-backends",
  "magi-config",
