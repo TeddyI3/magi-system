@@ -9,16 +9,22 @@ complexity_threshold = 0.6   # questions above this go to MELCHIOR
 timeout_secs = 180           # longest wait for a vote or an answer
 
 # The model that runs on this machine, as a backend. Wherever a list below says "local",
-# it means this one: the dispatcher and SEELE use it as soon as you choose it. While it is
-# unset they use the next backend in their list.
+# it means this one: Metatron and SEELE use it as soon as you choose it, unless their own
+# section names another ([seele] local_model, [metatron] local_model). While none is set
+# they use the next backend in their list.
 #
-# gemma4:12b did best among the models that fit in 16 GB of video memory (README, "The local
-# model"). Give it a longer context first: Ollama's default on such a card is 4,096 tokens,
-# and SEELE reads diffs longer than that.
-#   printf 'FROM gemma4:12b\nPARAMETER num_ctx 16384\n' > Modelfile
-#   ollama create magi-gemma4:12b -f Modelfile
-# local_model = "ollama:magi-gemma4:12b"
-local_effort = "off"         # reasoning of an ollama model as SEELE or dispatcher: off, low, medium, high
+# The two jobs differ: SEELE judges risky decisions, Metatron only sizes a request and
+# proposes who does what. Measured on 16 GB of video memory (README, "The local models"):
+#   SEELE     gemma4:12b-it-q8_0, with a longer context (Ollama gives 4,096 tokens on such a
+#             card, and SEELE reads long diffs)
+#   Metatron  ministral-3:3b, on the processor, so that SEELE keeps the card
+# Give each one a name of its role, and change model by changing only the FROM line:
+#   printf 'FROM gemma4:12b-it-q8_0\nPARAMETER num_ctx 16384\n' > seele.Modelfile
+#   ollama create magi-seele -f seele.Modelfile
+#   printf 'FROM ministral-3:3b\nPARAMETER num_gpu 0\nPARAMETER num_ctx 8192\n' > metatron.Modelfile
+#   ollama create magi-metatron -f metatron.Modelfile
+# One model for both:  local_model = "ollama:gemma4:12b"
+local_effort = "off"         # reasoning of an ollama model as SEELE or Metatron: off, low, medium, high
 
 # Programs that take the whole terminal: they run outside the TUI.
 interactive = ["vim", "nvim", "nano", "less", "man", "htop", "btop", "ssh", "tmux", "lazygit",
@@ -83,17 +89,18 @@ reviewers = 2      # raguels on a large request (1–2)
 parts = 3          # parts into which a large request may be split (1–6)
 tests = true       # false: no remiel
 
-# The dispatcher reads the request, says how large it is and proposes who does what. The rules
-# in the code have the last word: no writer outside claude and codex, no reviewer of the
-# writer's own family when there is another one. If it is disabled or does not answer, the
-# highest skill wins.
-[dispatcher]
+# METATRON, the dispatcher: it reads the request, says how large it is and proposes who does
+# what. The rules in the code have the last word: no writer outside claude and codex, no
+# reviewer of the writer's own family when there is another one. If it is disabled or does
+# not answer, the highest skill wins. ([dispatcher], its old name, is still read.)
+[metatron]
 enabled = true
 backends = ["local", "claude:haiku", "mock"]
+# local_model = "ollama:magi-metatron"   # its own "local"; any backend works here
 effort = "low"
 timeout_secs = 60
 
-# What each model is good at, from 0 to 10. The dispatcher reads these lines, so good_at
+# What each model is good at, from 0 to 10. Metatron reads these lines, so good_at
 # counts as much as the numbers. The built-in values are only a starting guess, not a
 # measurement: correct them with what you see. A key is a family (claude, codex, agy) or a
 # model (claude:opus). explore and test may be left out: they follow plan and code.
@@ -128,6 +135,7 @@ timeout_secs = 60
 [seele]
 enabled = true
 backends = ["local", "claude:haiku", "codex", "agy", "mock"]
+# local_model = "ollama:magi-seele"      # its own "local"; any backend works here
 effort = "low"
 on_unavailable = "ask"   # if SEELE does not answer: "ask" asks you, "allow" lets it pass
 triggers = [
@@ -139,6 +147,7 @@ triggers = [
   "injection",         # instructions aimed at models, in the answer or in the text it read
   "secrets",           # secrets in a question (a local SEELE answers it) or in a mission's code
   "auto_run",          # a mission touches files that run by themselves: CI, hooks, build scripts
+  "every_mission",     # every mission, even when no rule fires (not with rules alone)
 ]
 
 [security]

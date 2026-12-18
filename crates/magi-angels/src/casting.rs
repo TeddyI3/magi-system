@@ -1,9 +1,9 @@
 //! Which node supplies which archangel: the best at each trade, for this request.
 //!
-//! The dispatcher (meant to be the local model) reads the request, says how large it is
+//! Metatron (meant to be the local model) reads the request, says how large it is
 //! and proposes a node for each archangel, knowing what every model is good at
-//! (`[skills]`). Its pick is a proposal: the rules here have the last word, and without a
-//! dispatcher the highest skill wins.
+//! (`[skills]`). Its pick is a proposal: the rules here have the last word, and without
+//! Metatron the highest skill wins.
 //!
 //! - only a CLI that stays inside the working copy may write (Michael, Raphael, Remiel);
 //! - Remiel goes to a CLI that can run the tests, when there is one;
@@ -12,7 +12,7 @@
 //! - a seat fixed by the user in `[angels]` is never reassigned;
 //! - the size decides how many agents are worth their quota.
 
-use crate::choir::{Choir, Dispatcher, seat};
+use crate::choir::{Choir, Metatron, seat};
 use crate::{Angel, Crew};
 use anyhow::Result;
 use magi_backends::{Call, Place, Tools, Workdir};
@@ -53,14 +53,14 @@ impl Size {
 pub struct Casting {
     pub crew: Crew,
     pub size: Size,
-    /// Who chose: the dispatcher's model, or the skill table.
+    /// Who chose: Metatron's model, or the skill table.
     pub by: String,
     pub reason: String,
-    /// Where the dispatcher was called, to count the call.
+    /// Where Metatron was called, to count the call.
     pub place: Option<Place>,
 }
 
-/// What the dispatcher proposed, not yet checked.
+/// What Metatron proposed, not yet checked.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Proposal {
     seats: BTreeMap<Angel, NodeId>,
@@ -97,16 +97,16 @@ pub fn cast(
             "no node can write: at least one needs claude or codex, the CLIs that stay in the working copy".into()
         );
     }
-    let dispatcher = &choir.dispatcher;
+    let metatron = &choir.metatron;
     let skills = |reason: String| (Proposal { reason, ..Default::default() }, "skill table".to_string(), None);
-    let (proposal, by, place) = if dispatcher.backend.is_mock() {
+    let (proposal, by, place) = if metatron.backend.is_mock() {
         skills("the highest skill for each archangel".into())
     } else {
-        match propose(request, project, nodes, cfg, dispatcher, cancel) {
-            Ok(p) => (p, dispatcher.label(), Some(dispatcher.backend.place())),
+        match propose(request, project, nodes, cfg, metatron, cancel) {
+            Ok(p) => (p, metatron.label(), Some(metatron.backend.place())),
             Err(e) => {
                 let why = text::one_line(&format!("{e:#}"), 160);
-                skills(format!("the dispatcher did not answer ({why}): the highest skill for each archangel"))
+                skills(format!("Metatron did not answer ({why}): the highest skill for each archangel"))
             }
         }
     };
@@ -275,7 +275,7 @@ fn schema() -> Value {
     json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
 }
 
-/// The candidates as the dispatcher sees them.
+/// The candidates as Metatron sees them.
 fn candidates(nodes: &[Node; 3], cfg: &Config) -> String {
     nodes
         .iter()
@@ -312,11 +312,11 @@ fn propose(
     project: &str,
     nodes: &[Node; 3],
     cfg: &Config,
-    d: &Dispatcher,
+    d: &Metatron,
     cancel: &AtomicBool,
 ) -> Result<Proposal> {
     let system = format!(
-        "You are the dispatcher of MAGI, a shell that gives coding work to several models. The work is done by \
+        "You are METATRON, the dispatcher of MAGI, a shell that gives coding work to several models. The work is done by \
          six agents, the archangels. Read the request and give each one to the most competent candidate FOR THIS \
          REQUEST:\n\
          - uriel explores the project before anything else;\n\
@@ -410,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dispatcher_is_followed_when_the_rules_allow_it() {
+    fn metatron_is_followed_when_the_rules_allow_it() {
         let p = proposal(&[
             (Angel::Uriel, Balthasar),
             (Angel::Gabriel, Casper),
@@ -427,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn rules_beat_the_dispatcher() {
+    fn rules_beat_metatron() {
         // agy cannot write; a claude reviewer for claude code is not a cross-check; claude cannot run tests.
         let p = proposal(&[(Angel::Michael, Casper), (Angel::Raguel, Melchior), (Angel::Remiel, Melchior)]);
         let (crew, changes) = settled(&p, Size::Normal, &usual(), &Config::default());
@@ -466,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn without_a_dispatcher_the_highest_skill_wins() {
+    fn without_metatron_the_highest_skill_wins() {
         let mut cfg = Config::default();
         let none = Proposal::default();
         let (crew, _) = settled(&none, Size::Normal, &usual(), &cfg);

@@ -28,7 +28,7 @@ pub fn assemble(cfg: &Config, probe: &Probe) -> ([Node; 3], Seele) {
         make(NodeId::Balthasar, &cfg.nodes.balthasar),
         make(NodeId::Casper, &cfg.nodes.casper),
     ];
-    let seele_backend = resolve(&cfg.expand(&cfg.seele.backends), &cfg.commands, probe);
+    let seele_backend = resolve(&cfg.seele_backends(), &cfg.commands, probe);
     let effort = cfg.watch_effort(&seele_backend, &cfg.seele.effort);
     (nodes, Seele { effort, ..Seele::new(&cfg.seele, seele_backend, timeout, isolate) })
 }

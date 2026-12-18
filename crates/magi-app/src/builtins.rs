@@ -83,9 +83,9 @@ impl App {
             Seg::new(format!("{place} · wakes on alarms"), Ink::Muted),
         ]);
         self.screen.push(row);
-        let d = &self.choir.dispatcher;
+        let d = &self.choir.metatron;
         self.screen.push(Row::new(vec![
-            Seg::new(format!("{:<12}", "DISPATCHER"), Ink::Text).bold(),
+            Seg::new(format!("{:<12}", "METATRON"), Ink::Text).bold(),
             Seg::new(format!("{:<12}", "casting"), Ink::Muted),
             Seg::new(format!("{:<22}", d.label()), Ink::Text),
             Seg::new("gives the archangels to the nodes", Ink::Muted),
@@ -107,6 +107,6 @@ impl App {
                 Seg::new(if fixed { "fixed in [angels]" } else { "by skill" }, Ink::Muted),
             ]));
         }
-        self.screen.say("in a mission the dispatcher may choose others, and fewer for small requests", Ink::Muted);
+        self.screen.say("in a mission Metatron may choose others, and fewer for small requests", Ink::Muted);
     }
 }

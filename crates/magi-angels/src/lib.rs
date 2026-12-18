@@ -2,7 +2,7 @@
 //! for every model; a node of the council supplies the model behind it.
 //!
 //! - [`casting`]: which node supplies which archangel, and how many are needed;
-//! - [`choir`]: what is decided at startup: the dispatcher, and the models that a node
+//! - [`choir`]: what is decided at startup: Metatron, and the models that a node
 //!   uses for some of its archangels;
 //! - [`host`]: the agents at work: several at once up to a cap, one writer at a time.
 //!
@@ -13,7 +13,7 @@ pub mod choir;
 pub mod host;
 
 pub use casting::{Casting, Size, cast};
-pub use choir::{Choir, Dispatcher};
+pub use choir::{Choir, Metatron};
 pub use host::{AgentEvent, Host, Order};
 pub use magi_config::Angel;
 

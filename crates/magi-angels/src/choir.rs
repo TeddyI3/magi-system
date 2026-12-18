@@ -15,13 +15,13 @@ const SCOUT_SECS: u64 = 240;
 
 /// The model that assigns the archangels. `mock` means: no model, highest skill wins.
 #[derive(Debug, Clone)]
-pub struct Dispatcher {
+pub struct Metatron {
     pub backend: Backend,
     pub effort: String,
     pub timeout: Duration,
 }
 
-impl Dispatcher {
+impl Metatron {
     pub fn label(&self) -> String {
         if self.backend.is_mock() { "skill table".into() } else { self.backend.label() }
     }
@@ -36,21 +36,21 @@ struct Tuning {
 
 #[derive(Debug, Clone)]
 pub struct Choir {
-    pub dispatcher: Dispatcher,
+    pub metatron: Metatron,
     tunings: [BTreeMap<Angel, Tuning>; 3],
 }
 
 impl Choir {
     /// Without models: the highest skill wins. For the demo and the tests.
     pub fn demo() -> Choir {
-        let dispatcher = Dispatcher { backend: Backend::Mock, effort: "low".into(), timeout: Duration::from_secs(5) };
-        Choir { dispatcher, tunings: Default::default() }
+        let metatron = Metatron { backend: Backend::Mock, effort: "low".into(), timeout: Duration::from_secs(5) };
+        Choir { metatron, tunings: Default::default() }
     }
 
     pub fn assemble(cfg: &Config, probe: &Probe, nodes: &[Node; 3]) -> Choir {
-        let d = &cfg.dispatcher;
-        let backend = if d.enabled { resolve(&cfg.expand(&d.backends), &cfg.commands, probe) } else { Backend::Mock };
-        let dispatcher = Dispatcher {
+        let d = &cfg.metatron;
+        let backend = if d.enabled { resolve(&cfg.metatron_backends(), &cfg.commands, probe) } else { Backend::Mock };
+        let metatron = Metatron {
             effort: cfg.watch_effort(&backend, &d.effort),
             backend,
             timeout: Duration::from_secs(d.timeout_secs),
@@ -73,7 +73,7 @@ impl Choir {
             tune(balthasar, &cfg.nodes.balthasar.angels),
             tune(casper, &cfg.nodes.casper.angels),
         ];
-        Choir { dispatcher, tunings }
+        Choir { metatron, tunings }
     }
 
     /// An archangel played by `node`, with the model, effort and time of a mission.

@@ -3,7 +3,7 @@
 //! (`:mission`) and by `magi --mission`.
 //!
 //! 1. [`prepare`]: a copy of the project (git worktree) at the last commit, outside the project;
-//! 2. casting: the dispatcher says how large the request is and which node supplies each
+//! 2. casting: Metatron says how large the request is and which node supplies each
 //!    archangel ([`magi_angels::casting`]);
 //! 3. Uriel explores: one or more scouts read the copy side by side;
 //! 4. Gabriel designs the solution, and splits a large one into parts;
@@ -460,7 +460,7 @@ mod tests {
         let wt = prepare(&project.0, &state.0).unwrap().worktree;
         let mut t = demo_team();
         let mut casting = Choir::demo();
-        casting.dispatcher = magi_angels::Dispatcher {
+        casting.metatron = magi_angels::Metatron {
             backend: acting(&state, "cat >/dev/null; echo '{\"size\":\"large\",\"reason\":\"x\"}'"),
             effort: "low".into(),
             timeout: Duration::from_secs(5),

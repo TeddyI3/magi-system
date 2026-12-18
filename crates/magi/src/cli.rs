@@ -18,12 +18,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 pub fn nodes(nodes: &[Node; 3], seele: &Seele, choir: &Choir, cfg: &Config, probe: &Probe) {
-    let dispatcher = &choir.dispatcher;
+    let metatron = &choir.metatron;
     for n in nodes {
         println!("{:<12} {:<10} {:<24} {}", n.id.name(), n.id.role(), n.backend.label(), n.backend.place_label());
     }
     println!("{:<12} {:<10} {:<24} {}", "SEELE", "watcher", seele.label(), seele.place_label());
-    println!("{:<12} {:<10} {:<24} {}", "DISPATCHER", "casting", dispatcher.label(), dispatcher.backend.place_label());
+    println!("{:<12} {:<10} {:<24} {}", "METATRON", "casting", metatron.label(), metatron.backend.place_label());
     match choir.roster(nodes, cfg) {
         Ok(roster) => {
             for (a, fixed) in roster {

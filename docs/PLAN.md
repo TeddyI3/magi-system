@@ -64,11 +64,14 @@ The most important architectural decision is taken here:
 - [ ] Streaming of the answers in the transcript (`claude --output-format stream-json`, `agy --output-format stream-json`, `codex exec --json`)
 - [ ] Persistent sessions instead of one process per request: `agy acp` speaks the Agent Client Protocol; consider the same for the other CLIs (less start-up, context kept between questions)
 - [x] **Missions** (`:mission`, F3, `magi --mission`): written in a git copy of the project, reviewed read-only, up to two rounds of fixes, SEELE on the diff, the user decides (apply without a commit, keep, discard). 17 December 2026, tried with the real CLIs
-- [x] Roles by competence: the dispatcher (a local model once there is one, today Claude Haiku) picks planner, writer and reviewer; a plan before the code; editable `[skills]`. 17 December 2026
+- [x] Roles by competence: the dispatcher, now METATRON (a small local model, Claude Haiku without one), picks planner, writer and reviewer; a plan before the code; editable `[skills]`. 17 December 2026
 - [x] **The archangels**: six trades (explore, plan, write, test, review, fix) supplied by any node, several agents at once for reading and one for writing, as many as the size of the request deserves. 17 December 2026
 - [x] Application in English and TUI rewritten (full-page views, browsable diff, word wrapping)
 - [ ] Record of the missions' outcomes (who wrote, verdict, applied or discarded) to correct `[skills]` with real data instead of guesses
 - [x] Choose the local model: `gemma4:12b` with reasoning off, compared with `qwen3.5:9b`, `gpt-oss-safeguard:20b` and Claude Haiku on the same cases (`local_trial`, numbers in the README). 17 December 2026
+- [x] Two local models, one per role, any backend in either place: SEELE on `gemma4:12b-it-q8_0`, Metatron on `ministral-3:3b` on the processor; SEELE reads every mission (S29). 18 December 2026
+- [ ] Metatron only sizes the request and names the trades it needs; the code picks the nodes by skill (small models put writer and reviewer on the same node)
+- [ ] The router judges what a crontab line will run (S29)
 - [x] Parallel reading (the Uriels, the Raguels)
 - [ ] Several missions at once
 - [ ] Several Michaels at once, each in a copy of its own, for parts that do not touch the same files

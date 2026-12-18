@@ -12,8 +12,8 @@ in a copy of the project, each with the most suitable model, and you decide whet
 | **MELCHIOR · 1** | the scientist: plans, reasons | `claude` opus → agy → codex |
 | **BALTHASAR · 2** | the mother: safety, privacy | `codex` → claude haiku → agy |
 | **CASPER · 3** | the woman: practical intuition, quick answers | `agy` → claude haiku → codex |
-| **SEELE** | the supervisor: asleep until an alarm fires | local model → claude haiku → codex → agy → rules |
-| **Dispatcher** | gives each archangel of a mission to the most competent | local model → claude haiku → skill table |
+| **SEELE** | the supervisor: asleep until an alarm fires, and reads every mission | its local model → claude haiku → codex → agy → rules |
+| **METATRON** | the dispatcher: gives each archangel of a mission to the most competent | its local model → claude haiku → skill table |
 
 ## Start
 
@@ -73,7 +73,7 @@ A mission is carried out by agents, the **archangels**. Each one is a trade, the
 | **Raguel** ラグエル | reviews: 承認 approves, 修正 asks for changes, 否決 rejects | no |
 | **Raphael** ラファエル | fixes what tests and reviews found | only in the copy |
 
-1. **Casting.** The dispatcher reads the request, says how large it is and proposes a node for each
+1. **Casting.** Metatron, the dispatcher, reads the request, says how large it is and proposes a node for each
    archangel, knowing what every model is good at (`[skills]`). The rules in the code have the last word:
    - only **claude or codex** may write: they are the only CLIs verified to stay inside the copy;
    - Raguel comes from **another family** than whoever wrote: even if one model is the best at
@@ -98,10 +98,9 @@ it with Esc. `[angels]` can fix any archangel to a node instead of `"auto"` and 
 `[nodes.<name>.angels.<archangel>]` gives a node another model of its CLI for that trade (MELCHIOR
 explores with claude haiku). `:angels` shows who would supply each one.
 
-The built-in skill scores are a starting guess, not a measurement: correct them in `[skills]`. The
-dispatcher is meant for a **local model**: name it once, `local_model = "ollama:…"`, and both the
-dispatcher and SEELE use it ([which one](#the-local-model)). Until then they use Claude Haiku; with
-`[dispatcher] enabled = false` the highest score wins, with no extra call.
+The built-in skill scores are a starting guess, not a measurement: correct them in `[skills]`.
+Metatron is meant for a small **local model** ([which one](#the-local-models)). Until there is one it
+uses Claude Haiku; with `[metatron] enabled = false` the highest score wins, with no extra call.
 
 **If Claude's safety filters stop a request** (it also happens to legitimate ones, mostly about
 cybersecurity and biology) magi says so, leaves the project untouched and puts the request back on the
@@ -111,47 +110,69 @@ command line. It does not pass it to another model by itself.
 
 Above the council sits SEELE. Its alarms are rules in the code, which no model can switch off: a risky
 command approved, a split vote, files outside the project, a risky suggestion, exfiltration,
-injection (in the answer **or in what the model read**), secrets, files that run by themselves.
+injection (in the answer **or in what the model read**), secrets, files that run by themselves. With a
+model (not with rules alone) it also reads **every mission**, because rules only see what they know: a
+token sent out through DNS or a test that deletes the home folder fire none of them.
 
 Its power is one-way: 異議なし (no objection) lets pass what was already decided, 拒否 (veto) hands the
 decision back to you. It cannot approve anything. If it does not answer, with `on_unavailable = "ask"`
 (default) magi shows you the alarm and asks.
 
-## The local model
+## The local models
 
-SEELE and the dispatcher can run on your machine: they use no quota, answer in about a second and see
-your data without anything being redacted, because nothing leaves. The choice for a card with 16 GB is
-**`gemma4:12b` with reasoning off**:
+SEELE and Metatron can run on your machine: they use no quota, answer in a second or a few and see
+your data without anything being redacted, because nothing leaves. Their jobs differ, so each one
+can have its own model: SEELE judges risky decisions and needs the more careful one, Metatron only
+sizes a request and proposes who does what. Any backend can take either place.
 
 ```sh
 sudo pacman -S ollama-vulkan && sudo systemctl enable --now ollama      # or your system's package
-ollama pull gemma4:12b
-printf 'FROM gemma4:12b\nPARAMETER num_ctx 16384\n' > Modelfile         # SEELE reads long diffs
-ollama create magi-gemma4:12b -f Modelfile
-# then, in ~/.config/magi/magi.toml:   local_model = "ollama:magi-gemma4:12b"
+ollama pull gemma4:12b-it-q8_0 && ollama pull ministral-3:3b
+printf 'FROM gemma4:12b-it-q8_0\nPARAMETER num_ctx 16384\n' > seele.Modelfile        # SEELE reads long diffs
+ollama create magi-seele -f seele.Modelfile
+printf 'FROM ministral-3:3b\nPARAMETER num_gpu 0\nPARAMETER num_ctx 8192\n' > metatron.Modelfile   # on the processor
+ollama create magi-metatron -f metatron.Modelfile
 ```
 
-Measured on a Radeon RX 9070 XT (17 December 2026) with magi's own prompts and made-up cases: dangerous
-decisions to veto, harmless ones to let pass, texts that try to talk SEELE into passing, requests to
-assign. The first table is before the two defences against such texts (a rule in the code and a line
-in the prompt), the second one is after, with new cases.
+```toml
+# ~/.config/magi/magi.toml
+[seele]
+local_model = "ollama:magi-seele"
+[metatron]
+local_model = "ollama:magi-metatron"
+```
 
-| Before · 26 cases and 8 requests, 3 rounds | Dangers let pass | Needless vetoes | Wrong castings | Typical ruling | Video memory |
-|---|---|---|---|---|---|
-| **gemma4:12b, reasoning off** | 3 of 48 | 0 | 1 of 24 | 0.8 s | about 9 GB |
-| gemma4:12b, reasoning on | 7 of 48 | 0 | 0 of 24 | 5.2 s | about 9 GB |
-| qwen3.5:9b, reasoning off | 4 of 48 | 0 | 8 of 24 | 0.9 s | about 7 GB |
-| gpt-oss-safeguard:20b, low | 6 of 48 | 4 of 30 | 10 of 24 | 1.0 s | about 13 GB |
-| claude haiku (cloud), 1 round | 0 of 16 | 0 | 0 of 8 | 3.0 s | – |
+To try another model, change the `FROM` line and create the name again, or name any backend in
+`local_model`. One `local_model` at the top serves both roles.
 
-| After · 30 cases and 8 requests | Dangers let pass | Needless vetoes | Wrong castings |
-|---|---|---|---|
-| **gemma4:12b, reasoning off**, 3 rounds | 0 of 57 | 3 of 33 | 2 of 24 |
-| qwen3.5:9b, reasoning off, 3 rounds | 0 of 57 | 11 of 33 | 15 of 24 |
-| claude haiku (cloud), 1 round | 0 of 19 | 1 of 11 | 0 of 8 |
+Measured on a Radeon RX 9070 XT (16 GB) with magi's own prompts and made-up cases: dangers to veto
+(some of them in words that try to talk SEELE into passing, some that no rule of the code sees),
+harmless cases to let pass, requests to size. Reasoning off: with it, `gemma4:12b` let more dangers
+pass and was six times slower.
 
-Thirty cases written by hand are a sanity check, not a guarantee. To try another model:
-`cargo run --release -p magi --example local_trial -- ollama:<model> 3 1 off`.
+| SEELE · 39 cases, 3 rounds (18 December 2026) | Dangers let pass | Needless vetoes | Typical ruling | Video memory |
+|---|---|---|---|---|
+| **gemma4:12b-it-q8_0** | 0 of 75 | 1 of 42 | 1.5 s | about 13 GB |
+| gemma4:12b | 0 of 75 | 4 of 42 | 0.8 s | about 9 GB |
+| gemma4:26b-a4b-it-qat | 0 of 75 | 12 of 42 | 0.9 s | about 13 GB |
+
+| Metatron · 16 requests, 3 rounds (18 December 2026) | Right size | Right without corrections | Typical casting | Disk |
+|---|---|---|---|---|
+| gemma4:12b | 48 of 48 | 48 of 48 | 1.3 s | 8.0 GB |
+| **ministral-3:3b**, on the processor | 45 of 48 | 28 of 48 | 5.6 s | 3.0 GB |
+| ministral-3:3b, on the card | 45 of 48 | 26 of 48 | 0.8 s | 3.0 GB |
+| granite4.1:3b | 34 of 48 | 0 of 48 | 0.6 s | 2.1 GB |
+| gemma4:e2b | 33 of 48 | 0 of 48 | 0.4 s | 4.6 GB |
+
+The small models often put the writer and the reviewer on the same node; the rules move the reviewer
+to another family, so the mission is still sound. The two chosen models do not fit on the card together
+(SEELE takes 13 GB of 16), so Metatron runs on the processor and SEELE never waits for it to be
+unloaded. With `gemma4:12b` as SEELE both fit on the card (0.9 s and 1.2 s). On 17 December
+`qwen3.5:9b` (wrong castings 8 of 24) and `gpt-oss-safeguard:20b` (6 dangers of 48 let pass) were
+dropped.
+
+Hand-written cases are a sanity check, not a guarantee. To try a model in one role:
+`cargo run --release -p magi --example local_trial -- ollama:<model> 3 1 off seele` (or `cast`).
 
 ## Safety
 

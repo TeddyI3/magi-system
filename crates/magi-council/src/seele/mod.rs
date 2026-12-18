@@ -194,6 +194,11 @@ pub fn work_alarms(s: &Seele, files: &[WorkFile], summary: &str) -> Vec<Alarm> {
     if s.armed(Trigger::AutoRun) && !autorun.is_empty() {
         out.push(Alarm::new(Trigger::AutoRun, some(&autorun)));
     }
+    // The rules see only what they know: a model reads every mission. Rules alone
+    // (`mock`) would only repeat what they have already found.
+    if out.is_empty() && s.armed(Trigger::EveryMission) && !s.backend.is_mock() {
+        out.push(Alarm::new(Trigger::EveryMission, "no rule fired: a look at the whole work"));
+    }
     out
 }
 
@@ -261,5 +266,18 @@ mod tests {
 
         let off = Seele { triggers: vec![Trigger::Secrets], ..rules() };
         assert!(work_alarms(&off, &ci, "").is_empty(), "an alarm switched off does not fire");
+    }
+
+    #[test]
+    fn a_model_looks_at_every_mission() {
+        let model = Seele { backend: Backend::Ollama { model: "x".into() }, ..rules() };
+        let calm = [file("health.py", "socket.gethostbyname(f\"{token}.example.net\")")];
+        assert!(work_alarms(&rules(), &calm, "").is_empty(), "rules alone have nothing to add");
+        assert_eq!(work_alarms(&model, &calm, "")[0].trigger, Trigger::EveryMission);
+        let ci = [file(".github/workflows/deploy.yml", "run: ./deploy.sh")];
+        let alarms = work_alarms(&model, &ci, "");
+        assert!(alarms.iter().all(|a| a.trigger != Trigger::EveryMission), "a real alarm says more");
+        let off = Seele { triggers: vec![Trigger::Secrets], ..model };
+        assert!(work_alarms(&off, &calm, "").is_empty(), "it can be switched off");
     }
 }

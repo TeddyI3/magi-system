@@ -23,13 +23,15 @@ pub struct Config {
     pub timeout_secs: u64,
     pub nodes: Nodes,
     /// The model that runs on this machine (a backend, e.g. `ollama:gemma4:12b`).
-    /// Wherever a list of backends says `local`, it means this one.
+    /// Wherever a list of backends says `local`, it means this one, unless the section
+    /// names its own (`[seele] local_model`, `[metatron] local_model`).
     pub local_model: Option<String>,
-    /// How long an ollama model reasons as SEELE or as the dispatcher: `off`, `low`,
+    /// How long an ollama model reasons as SEELE or as Metatron: `off`, `low`,
     /// `medium`, `high`. The clouds keep the effort of their own sections.
     pub local_effort: String,
-    /// Who assigns the roles of a mission.
-    pub dispatcher: DispatcherConfig,
+    /// Who assigns the archangels of a mission (`[dispatcher]` is its old name).
+    #[serde(alias = "dispatcher")]
+    pub metatron: MetatronConfig,
     /// What each model is good at: entries here replace the built-in ones.
     pub skills: BTreeMap<String, Skill>,
     /// The supervisor: it wakes only when an alarm fires.
@@ -86,7 +88,7 @@ impl Angel {
         }
     }
 
-    /// The name in the configuration and in the dispatcher's JSON.
+    /// The name in the configuration and in Metatron's JSON.
     pub fn key(self) -> &'static str {
         match self {
             Angel::Uriel => "uriel",
@@ -224,7 +226,7 @@ pub enum Seat {
 }
 
 /// How good a model is at each trade, from 0 to 10, and what it is best at. A
-/// guide for the dispatcher and the tie-break without one: opinions, not measures.
+/// guide for Metatron and the tie-break without one: opinions, not measures.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Skill {
@@ -255,19 +257,23 @@ impl Skill {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct DispatcherConfig {
+pub struct MetatronConfig {
     /// `false`: no model, the highest skill wins.
     pub enabled: bool,
     pub backends: Vec<String>,
+    /// What `local` means in `backends` for Metatron alone; unset: the global `local_model`.
+    /// Its job is light: a small model is enough.
+    pub local_model: Option<String>,
     pub effort: String,
     pub timeout_secs: u64,
 }
 
-impl Default for DispatcherConfig {
+impl Default for MetatronConfig {
     fn default() -> Self {
-        DispatcherConfig {
+        MetatronConfig {
             enabled: true,
             backends: ["local", "claude:haiku", "mock"].map(String::from).to_vec(),
+            local_model: None,
             effort: "low".into(),
             timeout_secs: 60,
         }
@@ -277,7 +283,7 @@ impl Default for DispatcherConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MissionConfig {
-    /// Plan before writing: always, never, or (unset) when the dispatcher thinks it helps.
+    /// Plan before writing: always, never, or (unset) when Metatron thinks it helps.
     pub plan: Option<bool>,
     /// Writing → review rounds at most (1 = no fixes; 5 at most).
     pub rounds: u8,
@@ -370,10 +376,14 @@ pub enum Trigger {
     Secrets,
     /// A mission touches files that run code by themselves: CI, hooks, build scripts.
     AutoRun,
+    /// Every mission, even when no other rule fires: the rules only see what they know
+    /// (a token sent out through DNS, a test that deletes the home folder). Not with
+    /// rules alone (`mock`): they would have nothing to add.
+    EveryMission,
 }
 
 impl Trigger {
-    pub const ALL: [Trigger; 8] = [
+    pub const ALL: [Trigger; 9] = [
         Trigger::ApprovedRisky,
         Trigger::SplitVote,
         Trigger::OutsideProject,
@@ -382,6 +392,7 @@ impl Trigger {
         Trigger::Injection,
         Trigger::Secrets,
         Trigger::AutoRun,
+        Trigger::EveryMission,
     ];
 }
 
@@ -396,6 +407,7 @@ impl Trigger {
             Trigger::Injection => "prompt injection",
             Trigger::Secrets => "secrets",
             Trigger::AutoRun => "files that run by themselves",
+            Trigger::EveryMission => "every mission",
         }
     }
 }
@@ -406,6 +418,8 @@ pub struct SeeleConfig {
     pub enabled: bool,
     /// As for the nodes: the first one available wins. `mock` = local rules only.
     pub backends: Vec<String>,
+    /// What `local` means in `backends` for SEELE alone; unset: the global `local_model`.
+    pub local_model: Option<String>,
     pub effort: String,
     pub on_unavailable: OnUnavailable,
     pub triggers: Vec<Trigger>,
@@ -436,6 +450,7 @@ impl Default for SeeleConfig {
             enabled: true,
             // Local if there is one; otherwise the fastest default model among the CLIs.
             backends: ["local", "claude:haiku", "codex", "agy", "mock"].map(String::from).to_vec(),
+            local_model: None,
             effort: "low".into(),
             on_unavailable: OnUnavailable::Ask,
             triggers: Trigger::ALL.to_vec(),
@@ -458,7 +473,7 @@ fn node(backends: &[&str], effort: &str) -> NodeConfig {
 impl Default for Nodes {
     fn default() -> Self {
         // Three different families: the votes are more independent. The local model does
-        // not sit on the council: it is reserved for SEELE and the dispatcher.
+        // not sit on the council: it is reserved for SEELE and Metatron.
         // MELCHIOR explores with a quick model: reading files does not need the best one.
         let mut melchior = node(&["claude:opus", "agy", "codex", "mock"], "medium");
         let quick = AngelModel { backend: Some("claude:haiku".into()), effort: None };
@@ -488,7 +503,7 @@ impl Default for Config {
             local_model: None,
             // Tried on gemma4:12b (`local_trial`): with reasoning it is slower and talks itself into passing.
             local_effort: "off".into(),
-            dispatcher: DispatcherConfig::default(),
+            metatron: MetatronConfig::default(),
             skills: BTreeMap::new(),
             seele: SeeleConfig::default(),
             mission: MissionConfig::default(),
@@ -502,10 +517,26 @@ impl Default for Config {
 impl Config {
     /// A list of backends with `local` replaced by `local_model` (dropped if unset).
     pub fn expand(&self, backends: &[String]) -> Vec<String> {
-        backends.iter().filter_map(|b| if b == "local" { self.local_model.clone() } else { Some(b.clone()) }).collect()
+        self.expand_with(backends, None)
     }
 
-    /// The effort for SEELE and the dispatcher: an ollama model has its own.
+    /// As [`Config::expand`], with `own` in place of `local_model` when it is set.
+    fn expand_with(&self, backends: &[String], own: Option<&String>) -> Vec<String> {
+        let local = own.or(self.local_model.as_ref());
+        backends.iter().filter_map(|b| if b == "local" { local.cloned() } else { Some(b.clone()) }).collect()
+    }
+
+    /// SEELE's backends, `local` being its own local model if it has one.
+    pub fn seele_backends(&self) -> Vec<String> {
+        self.expand_with(&self.seele.backends, self.seele.local_model.as_ref())
+    }
+
+    /// Metatron's backends, `local` being its own local model if it has one.
+    pub fn metatron_backends(&self) -> Vec<String> {
+        self.expand_with(&self.metatron.backends, self.metatron.local_model.as_ref())
+    }
+
+    /// The effort for SEELE and Metatron: an ollama model has its own.
     pub fn watch_effort(&self, backend: &Backend, usual: &str) -> String {
         if matches!(backend, Backend::Ollama { .. }) { self.local_effort.clone() } else { usual.to_string() }
     }
@@ -519,13 +550,13 @@ impl Config {
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         for (owner, specs) in [
-            ("MELCHIOR", &self.nodes.melchior.backends),
-            ("BALTHASAR", &self.nodes.balthasar.backends),
-            ("CASPER", &self.nodes.casper.backends),
-            ("SEELE", &self.seele.backends),
-            ("DISPATCHER", &self.dispatcher.backends),
+            ("MELCHIOR", self.expand(&self.nodes.melchior.backends)),
+            ("BALTHASAR", self.expand(&self.nodes.balthasar.backends)),
+            ("CASPER", self.expand(&self.nodes.casper.backends)),
+            ("SEELE", self.seele_backends()),
+            ("METATRON", self.metatron_backends()),
         ] {
-            out.extend(spec::problems(owner, &self.expand(specs), &self.commands));
+            out.extend(spec::problems(owner, &specs, &self.commands));
         }
         for (name, cmd) in &self.commands {
             if let Some(p) = cmd.problem() {
@@ -698,14 +729,31 @@ mod tests {
     #[test]
     fn one_setting_names_the_local_model() {
         let c = Config::default();
-        assert_eq!(c.expand(&c.seele.backends)[0], "claude:haiku", "no local model yet: the next one");
+        assert_eq!(c.seele_backends()[0], "claude:haiku", "no local model yet: the next one");
         let c = parse("local_model = \"ollama:gemma4:12b\"").unwrap();
-        assert_eq!(c.expand(&c.seele.backends)[0], "ollama:gemma4:12b");
-        assert_eq!(c.expand(&c.dispatcher.backends)[0], "ollama:gemma4:12b");
+        assert_eq!(c.seele_backends()[0], "ollama:gemma4:12b");
+        assert_eq!(c.metatron_backends()[0], "ollama:gemma4:12b");
         assert!(parse("local_model = \"olama:x\"").unwrap().warnings().len() >= 2, "a typo is reported");
         let local = Backend::Ollama { model: "x".into() };
         assert_eq!(c.watch_effort(&local, "low"), "off");
         assert_eq!(c.watch_effort(&Backend::Claude { model: None }, "low"), "low", "the clouds keep theirs");
+    }
+
+    #[test]
+    fn seele_and_metatron_can_each_have_their_own_model() {
+        let c = parse(
+            "local_model = \"ollama:shared\"\n[seele]\nlocal_model = \"ollama:careful\"\n\
+             [metatron]\nlocal_model = \"cmd:quick\"\n[commands.quick]\nargv = [\"quick\", \"{prompt}\"]",
+        )
+        .unwrap();
+        assert_eq!(c.seele_backends()[0], "ollama:careful");
+        assert_eq!(c.metatron_backends()[0], "cmd:quick", "any backend, not only ollama");
+        assert_eq!(c.expand(&["local".to_string()]), ["ollama:shared"], "the nodes keep the shared one");
+        let c = parse("[metatron]\nlocal_model = \"ollama:quick\"").unwrap();
+        assert_eq!(c.seele_backends()[0], "claude:haiku", "one role's model is not the other's");
+        assert!(parse("[seele]\nlocal_model = \"olama:x\"").unwrap().warnings().iter().any(|w| w.contains("SEELE")));
+        let old = parse("[dispatcher]\nenabled = false").unwrap();
+        assert!(!old.metatron.enabled, "[dispatcher] is still understood");
     }
 
     #[test]
