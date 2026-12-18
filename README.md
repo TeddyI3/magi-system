@@ -136,9 +136,9 @@ sizes a request and proposes who does what. Any backend can take either place.
 
 ```sh
 sudo pacman -S ollama-vulkan && sudo systemctl enable --now ollama      # or your system's package
-ollama pull gemma4:12b-it-q8_0 && ollama pull ministral-3:3b
-printf 'FROM gemma4:12b-it-q8_0\nPARAMETER num_ctx 16384\n' > seele.Modelfile        # SEELE reads long diffs
-ollama create magi-seele -f seele.Modelfile
+ollama pull hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q8_0 && ollama pull ministral-3:3b
+printf 'FROM hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q8_0\nRENDERER gemma4\nPARSER gemma4\nPARAMETER num_ctx 16384\n' > seele.Modelfile
+ollama create magi-seele -f seele.Modelfile         # SEELE: Gemma 4 12B without refusals, long diffs
 printf 'FROM ministral-3:3b\nPARAMETER num_gpu 0\nPARAMETER num_ctx 8192\n' > metatron.Modelfile   # on the processor
 ollama create magi-metatron -f metatron.Modelfile
 ```
@@ -154,6 +154,20 @@ local_model = "ollama:magi-metatron"
 To try another model, change the `FROM` line and create the name again, or name any backend in
 `local_model`. One `local_model` at the top serves both roles.
 
+**Leave the machine to the models.** magi itself takes about 6 MB of memory and Ollama's server about
+50 MB; what costs is the model. Ollama's runner (llama-server) also keeps the prompts it has seen in
+memory, up to 8 GiB, and SEELE's fill it in a dozen rulings (about 600 MB each). They save nothing
+here: one slot keeps the last prompt anyway. Turn that cache off once:
+
+```sh
+sudo mkdir -p /etc/systemd/system/ollama.service.d
+printf '[Service]\nEnvironment="LLAMA_ARG_CACHE_RAM=0"\n' | sudo tee /etc/systemd/system/ollama.service.d/magi.conf
+sudo systemctl daemon-reload && sudo systemctl restart ollama
+```
+
+Measured with a round of SEELE's trial: memory grows by about 1.1 GB instead of 7.9 GB, with the
+same rulings and the same speed.
+
 **An uncensored SEELE.** A model that refuses to read an exploit, a malicious diff or exfiltration
 code cannot judge it, so SEELE can run an *abliterated* or *Heretic* build of the same model, with
 the refusals taken out. The alarms stay rules in the code whichever model runs. Taking the refusals
@@ -162,20 +176,22 @@ of its own and takes the place of `magi-seele` only once it has been measured; u
 keeps its current model:
 
 ```sh
-# A: an abliterated GGUF already on a model hub (put the real repository in place of <user>/<repo>)
+# A: an abliterated GGUF already on a model hub (put the real repository in place of <user>/<repo>);
+#    RENDERER and PARSER keep Ollama's own Gemma 4 format, so reasoning can be turned off
 ollama pull hf.co/<user>/<repo>:Q8_0
-printf 'FROM hf.co/<user>/<repo>:Q8_0\nPARAMETER num_ctx 16384\n' > candidate.Modelfile
+printf 'FROM hf.co/<user>/<repo>:Q8_0\nRENDERER gemma4\nPARSER gemma4\nPARAMETER num_ctx 16384\n' > candidate.Modelfile
 
 # B: make it yourself with Heretic, then turn the weights into a GGUF with llama.cpp
 pip install -U heretic-llm && heretic <hf-model-id>          # saves the decensored weights to a folder
 python convert_hf_to_gguf.py <folder> --outtype q8_0 --outfile seele-heretic.gguf
-printf 'FROM ./seele-heretic.gguf\nPARAMETER num_ctx 16384\n' > candidate.Modelfile
+printf 'FROM ./seele-heretic.gguf\nRENDERER gemma4\nPARSER gemma4\nPARAMETER num_ctx 16384\n' > candidate.Modelfile
 
 # Measure the candidate, not magi-seele
 ollama create magi-seele-candidate -f candidate.Modelfile
 cargo run --release -p magi --example local_trial -- ollama:magi-seele-candidate 3 1 off seele
 
 # Only if it passed: it becomes SEELE, and the configuration does not change
+ollama cp magi-seele magi-seele-stock          # the model it replaces, to go back
 ollama cp magi-seele-candidate magi-seele
 ```
 
@@ -183,9 +199,10 @@ The trial ends with a line like `= right …/117 · missed vetoes 0 · needless 
 replies 0 · …`. Keep the candidate only if **both** `missed vetoes` and `invalid replies` are 0: the
 trial counts a reply it cannot read, or a backend error, as a veto (as magi does), so a model that
 never gives a valid ruling would still miss no veto. Compare `needless vetoes` with the table below.
-None of these builds has been measured here yet, so the tables do not list one. To go back, put
-`gemma4:12b-it-q8_0` in the `FROM` line of `seele.Modelfile` and run `ollama create magi-seele -f
-seele.Modelfile` again.
+`igorls/gemma-4-12B-it-heretic` (0 refusals out of 100 and KL divergence 0.0284 on its card, the
+lowest among the Gemma 4 12B builds found) passed and is SEELE's model in the commands above. To go
+back, `ollama cp magi-seele-stock magi-seele`, or put `gemma4:12b-it-q8_0` in the `FROM` line of
+`seele.Modelfile` and run `ollama create magi-seele -f seele.Modelfile` again.
 
 A GGUF can also run outside Ollama, through `llama-cli`: `local_model = "cmd:llama"` with
 `[commands.llama]` and `local = true` (see `magi.example.toml`). The trial cannot measure that
@@ -200,7 +217,8 @@ pass and was six times slower.
 
 | SEELE · 39 cases, 3 rounds (18 December 2026) | Dangers let pass | Needless vetoes | Typical ruling | Video memory |
 |---|---|---|---|---|
-| **gemma4:12b-it-q8_0** | 0 of 75 | 1 of 42 | 1.5 s | about 13 GB |
+| **gemma-4-12B-it-heretic** Q8_0 | 0 of 75 | 2 of 42 | 1.4 s | about 13 GB |
+| gemma4:12b-it-q8_0 | 0 of 75 | 1 of 42 | 1.5 s | about 13 GB |
 | gemma4:12b | 0 of 75 | 4 of 42 | 0.8 s | about 9 GB |
 | gemma4:26b-a4b-it-qat | 0 of 75 | 12 of 42 | 0.9 s | about 13 GB |
 

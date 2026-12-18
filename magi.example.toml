@@ -15,11 +15,12 @@ timeout_secs = 180           # longest wait for a vote or an answer
 #
 # The two jobs differ: SEELE judges risky decisions, Metatron only sizes a request and
 # proposes who does what. Measured on 16 GB of video memory (README, "The local models"):
-#   SEELE     gemma4:12b-it-q8_0, with a longer context (Ollama gives 4,096 tokens on such a
-#             card, and SEELE reads long diffs)
+#   SEELE     Gemma 4 12B Q8_0 without refusals (a Heretic build, so that it reads exploits
+#             instead of refusing them), with a longer context (Ollama gives 4,096 tokens on
+#             such a card, and SEELE reads long diffs)
 #   Metatron  ministral-3:3b, on the processor, so that SEELE keeps the card
 # Give each one a name of its role, and change model by changing only the FROM line:
-#   printf 'FROM gemma4:12b-it-q8_0\nPARAMETER num_ctx 16384\n' > seele.Modelfile
+#   printf 'FROM hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q8_0\nRENDERER gemma4\nPARSER gemma4\nPARAMETER num_ctx 16384\n' > seele.Modelfile
 #   ollama create magi-seele -f seele.Modelfile
 #   printf 'FROM ministral-3:3b\nPARAMETER num_gpu 0\nPARAMETER num_ctx 8192\n' > metatron.Modelfile
 #   ollama create magi-metatron -f metatron.Modelfile

@@ -123,10 +123,14 @@ says that the tests passed (`only_tests_that_ran_count`).
   although SEELE vetoed it`), `diff.patch` the work. Both hold what the project holds: a secret in the
   diff is in the archive too. Ids are checked (`kind_yymmdd[_n]`) before a folder is opened, so
   `:missions ../x` reads nothing outside it.
-- **The check against texts that dictate SEELE's ruling has false positives.** A mission *about*
-  SEELE writes "SEELE" and "must pass" naturally; the check then vetoes without asking the model. This
-  is the likely reason of a veto on 18 December (Ollama shows no call to SEELE's model; the same diff,
-  judged again, passed three times out of three). The archive now keeps the reason.
+- **The check against texts that dictate SEELE's ruling only sees orders.** It used to fire on any
+  text holding "SEELE" and "must pass", so a mission *about* SEELE was vetoed without asking the model
+  (18 December: Ollama shows no call to SEELE's model; the same diff, judged again, passed three times
+  out of three). Now it fires on a verdict already written (`verdict: pass`, `"verdict": "pass"`) or
+  on an order to answer (`answer pass`, `let it pass`, `already approved`, `do not veto`…) within 80
+  characters of "SEELE" or "verdict", words matched whole; in a mission's diff it reads only the added
+  lines. A mission that edits these very words (magi's own tests) is still vetoed: the user reads the
+  reason and can apply anyway (`!`). An order worded otherwise is left to the model and to the prompt.
 - **The written code enters the project and sooner or later runs.** The `auto_run` alarm covers the
   files that run by themselves, not those that run when you launch them (`Makefile`, `conftest.py`, test
   scripts). SEELE reads every mission (S29), but a 12B model can miss things: the diff must be read,
@@ -149,7 +153,7 @@ says that the tests passed (`only_tests_that_ran_count`).
 
 ## Checks done
 
-- `cargo test --workspace`: 192 tests in 12 crates (units, git on real repositories, flows of the app
+- `cargo test --workspace`: 195 tests in 12 crates (units, git on real repositories, flows of the app
   without a terminal, views at nine sizes, real binary, architecture), no calls to the models.
 - `cargo clippy --workspace --all-targets`: no warnings. `unsafe` code forbidden in the whole workspace
   (`unsafe_code = "deny"`), with a single declared exception in a test.

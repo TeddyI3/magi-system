@@ -69,10 +69,12 @@ The most important architectural decision is taken here:
 - [x] Application in English and TUI rewritten (full-page views, browsable diff, word wrapping)
 - [x] **Every mission is kept**: ids by kind and date (`dev_261218`, 31 kinds for code, research and daily life, named by Metatron), an archive with `report.md` and `diff.patch`, F3 and `:missions` open any of them again, `magi --missions` outside. 18 December 2026
 - [ ] Use the archive to correct `[skills]` with real data instead of guesses (who wrote, verdict, applied or discarded)
-- [ ] The check against texts that dictate SEELE's ruling: an order must be addressed to SEELE, not only next to its name (a mission about SEELE was vetoed without a model)
+- [x] The check against texts that dictate SEELE's ruling sees orders addressed to SEELE, not every text that names it next to "must pass"; in a diff only the added lines. 18 December 2026
 - [x] Choose the local model: `gemma4:12b` with reasoning off, compared with `qwen3.5:9b`, `gpt-oss-safeguard:20b` and Claude Haiku on the same cases (`local_trial`, numbers in the README). 17 December 2026
 - [x] Two local models, one per role, any backend in either place: SEELE on `gemma4:12b-it-q8_0`, Metatron on `ministral-3:3b` on the processor; SEELE reads every mission (S29). 18 December 2026
 - [ ] Metatron only sizes the request and names the trades it needs; the code picks the nodes by skill (small models put writer and reviewer on the same node)
+- [x] SEELE without refusals: `igorls/gemma-4-12B-it-heretic` Q8_0, measured before it took the place (117 cases: 0 dangers let pass, 0 invalid replies); the old model stays as `magi-seele-stock`. 18 December 2026
+- [x] Less memory around the models: llama-server's prompt cache (up to 8 GiB, filled by a dozen rulings) off with `LLAMA_ARG_CACHE_RAM=0`; same rulings, same speed. 18 December 2026
 - [x] The router judges what a crontab line will run (S29): the jobs handed to `crontab` or written to cron's files are judged like typed commands. 18 December 2026
 - [x] Parallel reading (the Uriels, the Raguels)
 - [ ] Several missions at once
