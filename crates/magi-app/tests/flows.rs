@@ -323,6 +323,11 @@ fn pasted_lines_never_run_by_themselves() {
     app.on_paste("rm -rf a\nrm -rf b\n");
     assert!(app.running.is_none() && app.deliberation.is_none());
     assert_eq!(app.editor.text(), "rm -rf a\nrm -rf b");
+
+    // Konsole and most terminals paste newlines as carriage returns.
+    let mut app = demo_app();
+    app.on_paste("first line\rsecond line\r\nthird line\r");
+    assert_eq!(app.editor.text(), "first line\nsecond line\nthird line", "no line erases the one before");
 }
 
 #[test]

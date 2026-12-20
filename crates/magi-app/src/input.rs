@@ -85,7 +85,10 @@ impl App {
         if self.help || self.deliberation.is_some() || self.shown().is_some() {
             return;
         }
-        magi_text::clean(text).trim_end_matches('\n').chars().for_each(|c| self.editor.insert(c));
+        // Terminals paste a newline as `\r`: here it is a new line, not a line rewritten
+        // over the previous one (as `clean` reads it in a command's output).
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        magi_text::clean(&text).trim_end_matches('\n').chars().for_each(|c| self.editor.insert(c));
     }
 
     /// The interface tells how far the contents scroll, since it wraps the lines.
