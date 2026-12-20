@@ -126,6 +126,16 @@ program of that name exists. magi uses a guide only after `:guide approve` (`mag
 a repository may come from someone else, and a guide speaks to the models with your voice. The
 approval holds for its exact content; when it changes, magi asks again.
 
+**SEELE stands in when a CLI fails.** If an archangel's CLI fails for a technical reason (quota run
+out, no reply in time, a model or CLI not available, an error, a prompt it cannot take), SEELE's
+local model does that agent's work instead of the mission stopping. It has no tools, so magi works
+them for it: the files the order names go into its prompt (up to `stand_in_chars`); it answers with
+whole files in `=== FILE:` blocks, which magi writes into the copy (never `.git`, never through a
+link); its `=== RUN:` commands run in a bubblewrap cage without network, where only the copy can
+change, and their output joins its reply. The reviewers and SEELE's own check see its work like
+anyone else's. It never stands in for a refusal on content: that stays your decision. `[seele]
+stand_in = false` turns it off; it needs a local model.
+
 **If Claude's safety filters stop a request** (it also happens to legitimate ones, mostly about
 cybersecurity and biology) magi says so, leaves the project untouched and puts the request back on the
 command line. It does not pass it to another model by itself.

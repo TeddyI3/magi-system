@@ -5,7 +5,7 @@ use crate::review::{self, Review};
 use crate::scout::{self, FOCUS, Finding};
 use crate::trial::{self, Trial};
 use crate::{Brief, CANCELLED, Event, Phase, Plan, Said, Team, Verdict, diff, mock, plan, project_files, prompts};
-use magi_angels::{Agent, AgentEvent, Crew, Host, Order, cast};
+use magi_angels::{Agent, AgentEvent, Crew, Host, Order, StandIn, cast};
 use magi_backends::{Place, Reply};
 use magi_council::NodeId;
 use magi_council::seele::{self, Alarm, Ruling, Subject, Work};
@@ -65,7 +65,13 @@ pub(crate) fn run(
 ) -> Result<Done, String> {
     let agents = |e: AgentEvent| emit(Event::Agent(e));
     let at_once = team.cfg.angels.bounded().at_once;
-    Flow { brief, wt, team, cancel, emit, host: Host::new(wt.path(), at_once, cancel, &agents) }.run()
+    let s = &team.seele;
+    let stand_in =
+        (team.cfg.seele.stand_in && s.enabled && s.backend.place() == Place::Local && !s.backend.is_mock()).then(
+            || StandIn { backend: s.backend.clone(), effort: s.effort.clone(), budget: team.cfg.seele.stand_in_chars },
+        );
+    let host = Host::new(wt.path(), at_once, cancel, &agents).with_stand_in(stand_in);
+    Flow { brief, wt, team, cancel, emit, host }.run()
 }
 
 impl Flow<'_> {

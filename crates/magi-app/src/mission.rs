@@ -284,6 +284,21 @@ impl Mission {
                 }
                 Some(place)
             }
+            AgentEvent::StoodIn { angel, node, model, why } => {
+                self.note(vec![
+                    Seg::new("SEELE ", Ink::Seele).bold(),
+                    Seg::new(
+                        format!(
+                            "stands in for {} of {} ({model}): {}",
+                            angel.name(),
+                            node.name(),
+                            magi_text::one_line(&why, 200)
+                        ),
+                        Ink::Accent,
+                    ),
+                ]);
+                Some(magi_backends::Place::Local)
+            }
         }
     }
 

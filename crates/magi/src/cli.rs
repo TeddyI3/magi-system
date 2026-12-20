@@ -373,6 +373,14 @@ fn progress(e: &Event, started: Instant, files_seen: &AtomicUsize, lines: &mut V
         }
         // Success is told by what the agent brings back.
         Event::Agent(AgentEvent::Ended { .. }) => {}
+        Event::Agent(AgentEvent::StoodIn { angel, node, model, why }) => {
+            eprintln!(
+                "{at} SEELE ({model}) stands in for {} of {}: {}",
+                angel.name(),
+                node.name(),
+                text::one_line(why, 200)
+            );
+        }
         Event::Explored(f) => eprintln!("{at} URIEL of {}: {}", f.by.name(), f.summary),
         Event::Planned { plan, .. } => {
             for l in plan.as_text().lines() {

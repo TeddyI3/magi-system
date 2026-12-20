@@ -2,6 +2,7 @@
 //! cap; whoever writes is alone, and nobody reads files while they change. The lock
 //! enforces it here, whatever the mission does.
 
+use crate::stand_in::StandIn;
 use crate::{Agent, Angel};
 use magi_backends::{Call, Place, Reply, Tools, Workdir};
 use magi_council::NodeId;
@@ -34,6 +35,15 @@ pub enum AgentEvent {
         place: Place,
         error: Option<String>,
     },
+    /// The agent's CLI failed for a technical reason: SEELE's local model does its work.
+    StoodIn {
+        angel: Angel,
+        node: NodeId,
+        /// The local model, e.g. `ollama magi-seele`.
+        model: String,
+        /// Why the CLI failed.
+        why: String,
+    },
 }
 
 pub struct Host<'a> {
@@ -44,6 +54,7 @@ pub struct Host<'a> {
     emit: &'a (dyn Fn(AgentEvent) + Sync),
     files: RwLock<()>,
     next: AtomicU32,
+    stand_in: Option<StandIn>,
 }
 
 impl<'a> Host<'a> {
@@ -53,7 +64,21 @@ impl<'a> Host<'a> {
         cancel: &'a AtomicBool,
         emit: &'a (dyn Fn(AgentEvent) + Sync),
     ) -> Host<'a> {
-        Host { folder, at_once: at_once.max(1) as usize, cancel, emit, files: RwLock::new(()), next: AtomicU32::new(1) }
+        Host {
+            folder,
+            at_once: at_once.max(1) as usize,
+            cancel,
+            emit,
+            files: RwLock::new(()),
+            next: AtomicU32::new(1),
+            stand_in: None,
+        }
+    }
+
+    /// SEELE's local model, to stand in for an agent whose CLI fails.
+    pub fn with_stand_in(mut self, stand_in: Option<StandIn>) -> Host<'a> {
+        self.stand_in = stand_in;
+        self
     }
 
     fn cancelled(&self) -> bool {
@@ -86,7 +111,26 @@ impl<'a> Host<'a> {
     }
 
     /// One call to the agent's model, inside the copy. To be used in a `job` of [`Host::send`].
+    /// If the CLI fails for a technical reason, SEELE's local model stands in.
     pub fn call(&self, agent: &Agent, order: &Order) -> Result<Reply, String> {
+        let first = self.call_own(agent, order);
+        let (Err(error), Some(local)) = (&first, &self.stand_in) else { return first };
+        if self.cancelled() || !StandIn::may_take_over(error) || agent.node.backend.label() == local.label() {
+            return first;
+        }
+        (self.emit)(AgentEvent::StoodIn {
+            angel: agent.angel,
+            node: agent.id(),
+            model: local.label(),
+            why: error.clone(),
+        });
+        let writes = agent.tools() == Tools::Edit;
+        local
+            .work(self.folder, order, writes, agent.node.timeout, self.cancel)
+            .map_err(|e| format!("{error}; SEELE could not stand in: {e}"))
+    }
+
+    fn call_own(&self, agent: &Agent, order: &Order) -> Result<Reply, String> {
         let node = &agent.node;
         node.backend
             .complete(&Call {
@@ -195,5 +239,31 @@ mod tests {
         cancel.store(true, Ordering::Relaxed);
         assert!(host.send(&agent(Angel::Uriel), "x", || Ok(())).is_err());
         assert_eq!(*events.lock().unwrap(), 2, "started and ended, once");
+    }
+
+    /// A CLI that does not exist fails for a technical reason: the local model stands in.
+    #[test]
+    fn a_failed_cli_is_stood_in_for() {
+        let cancel = AtomicBool::new(false);
+        let events = Mutex::new(Vec::new());
+        let emit = |e: AgentEvent| events.lock().unwrap().push(e);
+        // `cat` gives the prompt back: enough to see what the local model was asked.
+        let echo = magi_backends::CommandSpec { argv: vec!["cat".into()], stdin: true, local: true };
+        let local =
+            StandIn { backend: Backend::Cmd { name: "echo".into(), spec: echo }, effort: "off".into(), budget: 10_000 };
+        let host = Host::new(Path::new("/"), 1, &cancel, &emit).with_stand_in(Some(local));
+        let mut broken = agent(Angel::Raguel);
+        let spec = magi_backends::CommandSpec { argv: vec!["magi-no-such-program".into()], stdin: true, local: false };
+        broken.node.backend = Backend::Cmd { name: "none".into(), spec };
+        let order = Order { system: "review", user: "the diff", schema: None };
+        let reply = host.call(&broken, &order);
+        let text = reply.expect("the stand-in answers").text;
+        assert!(text.contains("the diff") && text.contains("You stand in"), "{text}");
+        let seen = events.lock().unwrap();
+        assert!(seen.iter().any(|e| matches!(e, AgentEvent::StoodIn { angel: Angel::Raguel, .. })));
+        drop(seen);
+
+        let alone = Host::new(Path::new("/"), 1, &cancel, &|_| {});
+        assert!(alone.call(&broken, &order).is_err(), "without a stand-in the error stays");
     }
 }

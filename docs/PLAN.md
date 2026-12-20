@@ -70,8 +70,8 @@ The most important architectural decision is taken here:
 - [x] **Every mission is kept**: ids by kind and date (`dev_261218`, 31 kinds for code, research and daily life, named by Metatron), an archive with `report.md` and `diff.patch`, F3 and `:missions` open any of them again, `magi --missions` outside. 18 December 2026
 - [x] **The project's guide**: `MAGI.md` (with `@path` imports) read by every archangel once approved (`:guide approve`, bound to its SHA-256); its `Command:` sections are commands typed by name. The copy holds the project as it is (uncommitted and new files, credentials excluded); unchanged moves travel as renames. 18 December 2026, tried on a personal knowledge base
 - [x] Missions without git: a local repository with a first commit (credentials left out, no remote, never `/` or the home folder). 20 December 2026
-- [ ] SEELE as the local fallback worker when a frontier CLI fails technically (quota, timeout, unavailable, prompt too long), not when it refuses for safety
-- [ ] agy: a prompt over 128 KiB does not fit in one process argument (`bwrap: Argument list too long`)
+- [x] SEELE stands in when an archangel's CLI fails technically (quota, timeout, unavailable, error): it reads the named files, writes whole-file blocks, runs commands in a cage without network; never for a refusal on content. 20 December 2026, tried with a claude that fails
+- [x] agy: a prompt over 96 KiB goes in a file inside its cage (`bwrap: Argument list too long`). 20 December 2026
 - [ ] Use the archive to correct `[skills]` with real data instead of guesses (who wrote, verdict, applied or discarded)
 - [x] The check against texts that dictate SEELE's ruling sees orders addressed to SEELE, not every text that names it next to "must pass"; in a diff only the added lines. 18 December 2026
 - [x] Choose the local model: `gemma4:12b` with reasoning off, compared with `qwen3.5:9b`, `gpt-oss-safeguard:20b` and Claude Haiku on the same cases (`local_trial`, numbers in the README). 17 December 2026

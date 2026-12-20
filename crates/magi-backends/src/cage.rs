@@ -51,6 +51,30 @@ pub(crate) fn wrap(argv: Vec<String>, home: Option<&Path>, writable: &[PathBuf],
     a
 }
 
+/// Runs `command` with `sh -c` in `folder`, caged and without network: only `folder`
+/// (except the `frozen` files) and a private temporary folder can change. For a local
+/// model that has no sandbox of its own.
+pub fn run_in(
+    folder: &Path,
+    frozen: &[PathBuf],
+    command: &str,
+    timeout: std::time::Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> anyhow::Result<crate::process::Output> {
+    use crate::process::{Job, PrivateDir, run};
+    let tmp = PrivateDir::new()?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let writable = [folder.to_path_buf(), tmp.path().to_path_buf()];
+    let mut argv = wrap(vec!["sh".into(), "-c".into(), command.into()], home.as_deref(), &writable, frozen);
+    argv.insert(1, "--unshare-net".into());
+    // Leftovers of running (Python's bytecode) would end up in the diff as if written.
+    let job = Job::new(&argv, folder, timeout)
+        .env("TMPDIR", tmp.path().display().to_string())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .cancel(cancel);
+    run(&job)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,5 +108,30 @@ mod tests {
         assert!(home.file("state/ok").exists(), "its own folder must stay writable: {}", out.stderr);
         assert_eq!(std::fs::read_to_string(home.file("state/settings.json")).unwrap(), "mine");
         assert_eq!(out.stdout.trim(), "readable", "the project can be read, the keys cannot");
+    }
+
+    #[test]
+    fn commands_run_inside_the_folder_only() {
+        if !works() {
+            return;
+        }
+        let folder = PrivateDir::new().unwrap();
+        let outside = PrivateDir::new().unwrap();
+        std::fs::write(folder.file("keep"), "x").unwrap();
+        let script = format!("echo hi > made.txt; echo no > {}/escaped.txt; echo no > keep", outside.path().display());
+        let o = run_in(folder.path(), &[folder.file("keep")], &script, Duration::from_secs(20), None).unwrap();
+        assert!(!o.ok, "the writes outside fail");
+        assert_eq!(std::fs::read_to_string(folder.file("made.txt")).unwrap(), "hi\n");
+        assert!(!outside.file("escaped.txt").exists());
+        assert_eq!(std::fs::read_to_string(folder.file("keep")).unwrap(), "x", "frozen stays as it was");
+        let net = run_in(
+            folder.path(),
+            &[],
+            "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '",
+            Duration::from_secs(20),
+            None,
+        )
+        .unwrap();
+        assert_eq!(net.stdout.trim(), "lo", "no network inside: only the loopback");
     }
 }

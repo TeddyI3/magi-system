@@ -147,6 +147,13 @@ says that the tests passed (`only_tests_that_ran_count`).
   note that the request and the code win over it.
 - **The models of a mission are in the cloud**: the copy is read by two or three providers. The writer
   reads the repository as Claude Code opened in the project would.
+- **SEELE stands in for a failed CLI.** A 12B local model then writes in the copy: its files go
+  through the same reviewers and the same SEELE check, and its paths are checked (relative, not
+  `.git`, no symbolic link on the way). Its commands run with `sh -c` in a bubblewrap cage: no
+  network (own namespace, only the loopback), disk read-only except the copy and a private temporary
+  folder, the copy's `.git` file read-only, the usual key folders hidden; at most 8 commands, 2
+  minutes each. The cage limits writes, not reads: a command can read files outside the project that
+  are not hidden. It never stands in when a provider refused the request for its content.
 - **An approved `MAGI.md` speaks with the user's voice.** Every archangel reads it as part of the
   request, not as fenced data. That is why it needs `:guide approve`, bound to its SHA-256: a guide
   that changes, or the one of another repository, is not used until it is approved again. A symbolic
@@ -171,7 +178,7 @@ says that the tests passed (`only_tests_that_ran_count`).
 
 ## Checks done
 
-- `cargo test --workspace`: 206 tests in 12 crates (units, git on real repositories, flows of the app
+- `cargo test --workspace`: 212 tests in 12 crates (units, git on real repositories, flows of the app
   without a terminal, views at nine sizes, real binary, architecture), no calls to the models.
 - `cargo clippy --workspace --all-targets`: no warnings. `unsafe` code forbidden in the whole workspace
   (`unsafe_code = "deny"`), with a single declared exception in a test.

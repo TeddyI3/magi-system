@@ -10,7 +10,7 @@ use super::process::{Job, PrivateDir, run};
 use super::{Call, Reply, cage, fail, strings, structured_or};
 use anyhow::{Result, bail};
 use serde_json::Value;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -18,7 +18,24 @@ use std::time::Duration;
 const HOUSE_RULES: &str = "You are in a read-only environment: you can list, search and view files, but not run \
     commands or write files. Do not create plan files and do not ask for approval: answer directly in your reply.";
 
-pub(super) fn argv(model: Option<&str>, call: &Call) -> Vec<String> {
+/// Linux takes at most 128 KiB in one argument: a longer prompt goes in a file.
+const MAX_ARG: usize = 96 * 1024;
+
+/// The whole prompt agy reads.
+fn prompt(call: &Call) -> String {
+    format!("{}\n{HOUSE_RULES}\n\n{}", call.system, call.user)
+}
+
+/// What goes after `-p` when the prompt is in `file`.
+fn pointer(file: &Path) -> String {
+    format!(
+        "Your instructions are too long for the command line: they are in the file {}. Read the whole file first, \
+         then do exactly what it says and answer as it asks. {HOUSE_RULES}",
+        file.display()
+    )
+}
+
+pub(super) fn argv(model: Option<&str>, call: &Call, prompt: String) -> Vec<String> {
     let effort = if call.effort == "minimal" { "low" } else { call.effort };
     let mut a = strings(["agy", "--output-format", "json", "--disable-slash-commands"]);
     a.extend(["--effort".into(), effort.into(), "--print-timeout".into(), format!("{}s", call.timeout.as_secs())]);
@@ -28,7 +45,7 @@ pub(super) fn argv(model: Option<&str>, call: &Call) -> Vec<String> {
     if let Some(schema) = call.schema {
         a.extend(["--json-schema".into(), schema.to_string()]);
     }
-    a.extend(["-p".into(), format!("{}\n{HOUSE_RULES}\n\n{}", call.system, call.user)]);
+    a.extend(["-p".into(), prompt]);
     a
 }
 
@@ -70,7 +87,18 @@ pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path, dir: &Priva
     let tmp = dir.file("tmp");
     std::fs::DirBuilder::new().mode(0o700).create(&tmp)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let argv = caged(argv(model, call), home.as_deref(), &tmp);
+    let mut text = prompt(call);
+    if text.len() > MAX_ARG {
+        let file = tmp.join("instructions.md");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&file)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()))?;
+        text = pointer(&file);
+    }
+    let argv = caged(argv(model, call, text), home.as_deref(), &tmp);
     // A little margin beyond the --print-timeout that agy applies by itself.
     let job = Job::new(&argv, cwd, call.timeout + Duration::from_secs(10)).cancel(call.cancel);
     let o = run(&job.env("TMPDIR", tmp.display().to_string()))?;
@@ -98,13 +126,15 @@ mod tests {
             tools: crate::Tools::Read,
             cancel: None,
         };
-        let a = argv(None, &call);
+        let a = argv(None, &call, prompt(&call));
         assert_eq!(a[a.len() - 2], "-p");
         let prompt = a.last().unwrap();
         assert!(prompt.starts_with("S\n") && prompt.ends_with("\n\nU") && prompt.contains("read-only"));
         let caged = caged(a, None, Path::new("/x/tmp"));
         assert_eq!(caged[0], "bwrap", "agy never runs outside the cage");
         assert!(caged.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
+        let long = pointer(Path::new("/x/tmp/instructions.md"));
+        assert!(long.contains("/x/tmp/instructions.md") && long.len() < 1024);
     }
 
     #[test]
