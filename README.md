@@ -43,6 +43,8 @@ To change models or behaviour: `cp magi.example.toml ~/.config/magi/magi.toml`.
 | `:mission request` | the archangels work on it in a copy; then you decide |
 | `!command` | runs without asking the council |
 | `:missions`, `:missions <id>` | the archived missions; open one again (F3 opens the last) |
+| `:guide`, `:guide approve` | the project's `MAGI.md` and its commands; approve it for the missions |
+| a command of `MAGI.md` | `compile`, `audit core/`: a mission that carries out that section |
 | `:nodes`, `:angels`, `:help` | who sits where; who supplies each archangel; the help page (also F1) |
 
 The frame of the command line says what Enter will do *while you type*: a question, a mission, or a
@@ -86,8 +88,12 @@ A mission is carried out by agents, the **archangels**. Each one is a trade, the
    plan in parts.
 3. **Who reads works side by side** (Uriel, Raguel), up to `at_once` agents. **Who writes is alone**:
    nobody else writes, or reads files while they change.
-4. They all work on a **copy of the project** (a git worktree at the last commit, in
-   `~/.local/state/magi/missions`), without network.
+4. They all work on a **copy of the project** (a git worktree in `~/.local/state/magi/missions`),
+   without network. The copy holds the project as it is: the last commit plus what is not committed
+   yet, new files included, except ignored ones and those that usually hold credentials (`.env`,
+   keys, `.netrc`…). A file moved without changes reaches the project as a move, whatever its size.
+   **A folder without git** gets one: magi runs `git init` and makes a first commit (the same
+   credential files left out), local only, no remote. It refuses `/` and the home folder.
 5. If the tests fail or a reviewer asks for changes, Raphael fixes and the work is tested and reviewed
    again (`rounds = 2`). The strictest reviewer counts; one that does not answer never approves.
 6. **SEELE** wakes if the diff holds secrets, files that run by themselves (CI, hooks, build scripts),
@@ -110,6 +116,15 @@ explores with claude haiku). `:angels` shows who would supply each one.
 The built-in skill scores are a starting guess, not a measurement: correct them in `[skills]`.
 Metatron is meant for a small **local model** ([which one](#the-local-models)). Until there is one it
 uses Claude Haiku; with `[metatron] enabled = false` the highest score wins, with no extra call.
+
+**The project's guide.** A `MAGI.md` at the root of the repository holds the instructions every model
+of a mission follows, whatever its CLI: what CLAUDE.md or AGENTS.md are for one CLI (magi keeps those
+away from its CLIs). A line `@path` alone imports a file of the repository. A section with a line
+``Command: `compile` `` (or `Comando:`, several names in backticks) is a command of the project:
+typing `compile` or `compile raw/book.pdf` starts a mission that carries out that section, unless a
+program of that name exists. magi uses a guide only after `:guide approve` (`magi --guide approve`):
+a repository may come from someone else, and a guide speaks to the models with your voice. The
+approval holds for its exact content; when it changes, magi asks again.
 
 **If Claude's safety filters stop a request** (it also happens to legitimate ones, mostly about
 cybersecurity and biology) magi says so, leaves the project untouched and puts the request back on the
@@ -254,7 +269,9 @@ Hand-written cases are a sanity check, not a guarantee. To try a model in one ro
 - Text from models is never run or shown as it is: escape sequences are stripped, and in prompts
   untrusted data sits between random delimiters.
 - Missions use git without hooks, fsmonitor or external diffs, do not trust the copy's `.git` file, and
-  apply a patch only if all of it applies.
+  apply a patch only if all of it applies. Uncommitted files that usually hold credentials stay out of
+  the copy.
+- A project's `MAGI.md` reaches the models only once you have approved that exact content.
 
 The full analysis, with the remaining risks, is in [docs/SECURITY.md](docs/SECURITY.md).
 

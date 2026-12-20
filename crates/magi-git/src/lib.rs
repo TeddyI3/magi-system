@@ -11,7 +11,7 @@
 
 pub mod worktree;
 
-pub use worktree::{FileStat, Snapshot, Worktree};
+pub use worktree::{Carried, FileStat, Snapshot, Worktree};
 
 use magi_text as text;
 use std::path::{Path, PathBuf};
@@ -83,6 +83,35 @@ pub fn is_dirty(repo: &Path) -> bool {
     run(repo, &["status", "--porcelain"]).is_ok_and(|s| !s.trim().is_empty())
 }
 
+/// Makes `dir` a repository a mission can work on: `git init` if it is in none, and a
+/// first commit if the repository has none yet, with every file git does not ignore
+/// except those `keep` refuses (they stay as they are, uncommitted). Local only: no
+/// remote is added. Returns whether anything was created.
+pub fn init(dir: &Path, keep: &dyn Fn(&str) -> bool) -> Result<bool, String> {
+    let repo = match toplevel(dir) {
+        Some(repo) => repo,
+        None => {
+            run(dir, &["init", "--quiet"])?;
+            toplevel(dir).ok_or("git init did not make a repository")?
+        }
+    };
+    if run(&repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).is_ok() {
+        return Ok(false);
+    }
+    run(&repo, &["add", "--all"])?;
+    let staged = run(&repo, &["diff", "--cached", "--name-only", "-z"])?;
+    for path in staged.split('\0').filter(|p| !p.is_empty() && !keep(p)) {
+        run(&repo, &["rm", "--cached", "--quiet", "--", path])?;
+    }
+    let mut c = command(&repo);
+    if run(&repo, &["config", "--get", "user.email"]).is_err() {
+        c.args(["-c", "user.name=magi", "-c", "user.email=magi@localhost"]);
+    }
+    c.args(["commit", "--quiet", "--no-verify", "--no-gpg-sign", "--allow-empty", "-m", "magi: first commit"]);
+    finish(c)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 pub(crate) mod testing {
     use std::path::{Path, PathBuf};
@@ -134,6 +163,24 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::*;
     use super::*;
+
+    #[test]
+    fn a_folder_becomes_a_repository_without_its_secrets() {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("notes.md"), "trip\n").unwrap();
+        std::fs::write(dir.0.join(".env"), "TOKEN=x\n").unwrap();
+        assert!(toplevel(&dir.0).is_none());
+        assert!(init(&dir.0, &|p: &str| p != ".env").unwrap());
+        assert_eq!(plain_git(&dir.0, &["ls-files"]), "notes.md\n");
+        assert!(dir.0.join(".env").exists(), "kept on disk, out of the commit");
+        assert_eq!(plain_git(&dir.0, &["remote"]), "", "local only");
+        assert!(!init(&dir.0, &|_| true).unwrap(), "nothing to do the second time");
+
+        let empty = TempDir::new();
+        plain_git(&empty.0, &["init", "-q"]);
+        assert!(init(&empty.0, &|_| true).unwrap(), "a repository without commits gets one");
+        assert_eq!(plain_git(&empty.0, &["rev-list", "--count", "HEAD"]).trim(), "1");
+    }
 
     #[test]
     fn branch_status_and_dirtiness() {

@@ -44,6 +44,8 @@ pub fn added_by_file(patch: &str) -> Vec<(String, String)> {
             {
                 let target = unquote(target);
                 *path = target.strip_prefix("b/").unwrap_or(&target).to_string();
+            } else if let Some(target) = line.strip_prefix("rename to ") {
+                *path = unquote(target);
             } else if line.starts_with("@@") {
                 in_hunk = true;
             }
@@ -214,7 +216,12 @@ pub fn stat_line(f: &FileStat) -> String {
         (Some(a), Some(r)) => format!("+{a} −{r}"),
         _ => "binary".to_string(),
     };
-    format!("{} {}  {lines}", f.status, magi_text::one_line(&f.path, 300))
+    match &f.from {
+        Some(from) => {
+            format!("{} {} → {}  moved", f.status, magi_text::one_line(from, 150), magi_text::one_line(&f.path, 150))
+        }
+        None => format!("{} {}  {lines}", f.status, magi_text::one_line(&f.path, 300)),
+    }
 }
 
 #[cfg(test)]
@@ -272,6 +279,7 @@ mod tests {
                 removed: Some(0),
                 status: 'M',
                 symlink: false,
+                from: None,
             }],
             patch: PATCH.as_bytes().to_vec(),
         };
@@ -294,12 +302,34 @@ mod tests {
 
     #[test]
     fn stat_lines_read_well() {
-        let f = |added, removed, status, symlink| FileStat { path: "p".into(), added, removed, status, symlink };
+        let f = |added, removed, status, symlink| FileStat {
+            path: "p".into(),
+            added,
+            removed,
+            status,
+            symlink,
+            from: None,
+        };
         assert_eq!(stat_line(&f(Some(3), Some(0), 'A', false)), "A p  +3");
         assert_eq!(stat_line(&f(Some(2), Some(1), 'M', false)), "M p  +2 −1");
         assert_eq!(stat_line(&f(None, None, 'A', false)), "A p  binary");
         assert_eq!(stat_line(&f(Some(1), Some(0), 'A', true)), "A p  symbolic link");
         let hostile = FileStat { path: "x\u{1b}]0;title\u{7}.txt".into(), ..f(Some(1), Some(0), 'A', false) };
         assert_eq!(stat_line(&hostile), "A x.txt  +1", "no escapes reach the terminal");
+        let moved = FileStat {
+            path: "output/a_COMPILED.pdf".into(),
+            from: Some("raw/a.pdf".into()),
+            ..f(None, None, 'R', false)
+        };
+        assert_eq!(stat_line(&moved), "R raw/a.pdf → output/a_COMPILED.pdf  moved");
+    }
+
+    #[test]
+    fn a_rename_is_attributed_to_its_new_path() {
+        let patch = "diff --git a/raw/a.md b/out/a.md\nsimilarity index 100%\nrename from raw/a.md\nrename to out/a.md\n\
+                     diff --git a/n.md b/n.md\n--- a/n.md\n+++ b/n.md\n@@ -1 +1,2 @@\n x\n+y\n";
+        let files = added_by_file(patch);
+        assert_eq!(files[0], ("out/a.md".to_string(), String::new()));
+        assert_eq!(files[1], ("n.md".to_string(), "y\n".to_string()));
     }
 }

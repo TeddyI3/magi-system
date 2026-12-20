@@ -4,7 +4,7 @@
 use crate::review::{self, Review};
 use crate::scout::{self, FOCUS, Finding};
 use crate::trial::{self, Trial};
-use crate::{CANCELLED, Event, Phase, Plan, Said, Team, Verdict, diff, mock, plan, project_files, prompts};
+use crate::{Brief, CANCELLED, Event, Phase, Plan, Said, Team, Verdict, diff, mock, plan, project_files, prompts};
 use magi_angels::{Agent, AgentEvent, Crew, Host, Order, cast};
 use magi_backends::{Place, Reply};
 use magi_council::NodeId;
@@ -38,7 +38,7 @@ pub(crate) struct Done {
 
 /// A mission under way: what every phase needs.
 pub(crate) struct Flow<'a> {
-    brief: &'a str,
+    brief: &'a Brief,
     wt: &'a Worktree,
     team: &'a Team,
     cancel: &'a AtomicBool,
@@ -57,7 +57,7 @@ fn all_said(said: &[Said]) -> String {
 }
 
 pub(crate) fn run(
-    brief: &str,
+    brief: &Brief,
     wt: &Worktree,
     team: &Team,
     cancel: &AtomicBool,
@@ -82,7 +82,7 @@ impl Flow<'_> {
         let files = project_files(&self.wt.tracked());
         self.emit(Event::Phase(Phase::Casting, 1));
         let t = self.team;
-        let casting = cast(self.brief, &files, &t.nodes, &t.cfg, &t.choir, self.cancel)?;
+        let casting = cast(&self.brief.short, &files, &t.nodes, &t.cfg, &t.choir, self.cancel)?;
         self.check_stop()?;
         self.emit(Event::Cast(Box::new(casting.clone())));
         let crew = casting.crew;
@@ -158,7 +158,7 @@ impl Flow<'_> {
                     return Ok(mock::explore(a.id(), focus));
                 }
                 let system = prompts::explore_system(a, what);
-                let user = prompts::explore_request(self.brief, files);
+                let user = prompts::explore_request(&self.brief.task, files);
                 let reply =
                     self.host.call(a, &Order { system: &system, user: &user, schema: Some(&scout::schema()) })?;
                 scout::parse(&reply.text, a.id(), focus)
@@ -181,7 +181,8 @@ impl Flow<'_> {
                 return Ok(mock::plan());
             }
             let system = prompts::plan_system(a, crew.parts);
-            let user = prompts::plan_request(self.brief, files, &hide(a, &prompts::findings(findings)), &Fence::new());
+            let user =
+                prompts::plan_request(&self.brief.task, files, &hide(a, &prompts::findings(findings)), &Fence::new());
             let reply = self.host.call(a, &Order { system: &system, user: &user, schema: Some(&plan::schema()) })?;
             plan::parse(&reply.text, crew.parts)
         });
@@ -213,11 +214,11 @@ impl Flow<'_> {
             };
             let written = self.change(a, &task, || {
                 if a.is_mock() {
-                    return mock::write(self.wt.path(), self.brief);
+                    return mock::write(self.wt.path(), &self.brief.said);
                 }
                 let system = prompts::write_system(a, d.crew.remiel.is_some());
                 let request = prompts::WriteRequest {
-                    brief: self.brief,
+                    brief: &self.brief.task,
                     findings: &hide(a, &prompts::findings(&d.findings)),
                     plan: d.plan.as_ref(),
                     part: part.map(|p| (p, i, total)),
@@ -247,7 +248,7 @@ impl Flow<'_> {
                 return mock::fix(self.wt.path());
             }
             let said = hide(a, &all_said(&d.said));
-            let user = prompts::fix_request(self.brief, &d.reviews, d.trial.as_ref(), &said, &Fence::new());
+            let user = prompts::fix_request(&self.brief.task, &d.reviews, d.trial.as_ref(), &said, &Fence::new());
             self.host.call(a, &Order { system: &prompts::fix_system(a), user: &user, schema: None })
         })?;
         d.said.push(Said::new(a, round, text));
@@ -271,7 +272,7 @@ impl Flow<'_> {
                 let system = prompts::test_system(a);
                 let files = diff::stat_text(&d.snapshot.files);
                 let said = hide(a, &all_said(&d.said));
-                let user = prompts::test_request(self.brief, &said, &files, previous.as_ref(), &Fence::new());
+                let user = prompts::test_request(&self.brief.task, &said, &files, previous.as_ref(), &Fence::new());
                 let order = Order { system: &system, user: &user, schema: Some(&trial::schema()) };
                 trial::parse(&self.host.call(a, &order)?.text, a.node.backend.runs_commands())
             })
@@ -300,7 +301,7 @@ impl Flow<'_> {
                     return Ok(mock::review(round));
                 }
                 let request = prompts::ReviewRequest {
-                    brief: self.brief,
+                    brief: &self.brief.task,
                     plan: d.plan.as_ref(),
                     said: &hide(a, &all_said(&d.said)),
                     trial: &hide(a, &d.trial.as_ref().map(Trial::as_text).unwrap_or_default()),
@@ -374,7 +375,7 @@ impl Flow<'_> {
         let (excerpt, _) = diff::excerpt(&d.snapshot.text(), SEELE_DIFF);
         let reviewers: Vec<String> = d.crew.raguel.iter().map(Agent::full_name).collect();
         let work = Work {
-            brief: self.brief,
+            brief: &self.brief.short,
             writer: &d.crew.michael.full_name(),
             reviewer: &reviewers.join(", "),
             verdict: &verdict,

@@ -224,14 +224,21 @@ fn quitting_with_a_mission_open_asks_twice_and_keeps_a_ready_copy() {
 }
 
 #[test]
-fn missions_need_a_repository_and_give_the_request_back() {
-    let (outside, state) = (PrivateDir::new().unwrap(), PrivateDir::new().unwrap());
-    let mut app = mission_app(state.path(), outside.path());
-    type_line(&mut app, ":mission write something");
-    settle(&mut app, |a| a.mission.is_none());
-    assert!(screen_text(&app).contains("failed"), "{}", screen_text(&app));
-    assert_eq!(app.editor.text(), ":mission write something");
-    assert_eq!(copies(state.path()), 0);
+fn a_folder_without_git_gets_a_local_repository() {
+    let (folder, state) = (PrivateDir::new().unwrap(), PrivateDir::new().unwrap());
+    std::fs::write(folder.file("trip.md"), "Rome, March\n").unwrap();
+    std::fs::write(folder.file(".env"), "TOKEN=x\n").unwrap();
+    let mut app = mission_app(state.path(), folder.path());
+    type_line(&mut app, ":mission write a note");
+    settle(&mut app, ready);
+    let m = app.mission.as_ref().unwrap();
+    assert!(m.timeline.iter().any(|l| l.row.text().contains("made a local repository")), "the user is told");
+    let tracked = Command::new("git").args(["ls-files"]).current_dir(folder.path()).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&tracked.stdout), "trip.md\n", "credentials stay out of the commit");
+    let remotes = Command::new("git").args(["remote"]).current_dir(folder.path()).output().unwrap();
+    assert!(remotes.stdout.is_empty(), "local only");
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
 }
 
 #[test]
@@ -274,10 +281,14 @@ fn every_mission_is_archived_and_opens_again() {
 
 #[test]
 fn a_failed_mission_is_archived_too() {
-    let (outside, state) = (PrivateDir::new().unwrap(), PrivateDir::new().unwrap());
-    let mut app = mission_app(state.path(), outside.path());
+    // magi does not turn / into a repository: the mission fails and gives the request back.
+    let state = PrivateDir::new().unwrap();
+    let mut app = mission_app(state.path(), Path::new("/"));
     type_line(&mut app, ":mission fix the login bug");
     settle(&mut app, |a| a.mission.is_none());
+    assert!(screen_text(&app).contains("failed"), "{}", screen_text(&app));
+    assert_eq!(app.editor.text(), ":mission fix the login bug");
+    assert_eq!(copies(state.path()), 0);
     let ids = archived(state.path());
     assert!(ids.len() == 1 && ids[0].starts_with("fix_"), "{ids:?}");
     app.on_key(Key::F(3));
@@ -320,4 +331,26 @@ fn failures_say_how_they_ended() {
     type_line(&mut app, "exit_code_test() { return 3; }; exit_code_test");
     settle(&mut app, |a| a.running.is_none());
     assert!(screen_text(&app).contains("✕ exit 3"));
+}
+
+#[test]
+fn a_command_of_the_project_guide_needs_its_approval() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    std::fs::write(
+        project.file("MAGI.md"),
+        "## Role\nYou keep a library.\n\n## Workflow: Compile\nCommand: `compilekb`\n\nRead raw/, write core/.\n",
+    )
+    .unwrap();
+    let mut app = mission_app(state.path(), project.path());
+    type_line(&mut app, ":guide");
+    let text = screen_text(&app);
+    assert!(
+        text.contains("not approved") && text.contains("compilekb") && text.contains("Workflow: Compile"),
+        "{text}"
+    );
+    type_line(&mut app, "compilekb raw/book.pdf");
+    assert!(app.mission.is_none(), "an approval is needed first");
+    assert!(app.running.is_none(), "and it does not go to the shell either");
+    assert!(screen_text(&app).contains("which you have not approved"), "{}", screen_text(&app));
+    assert_eq!(copies(state.path()), 0);
 }

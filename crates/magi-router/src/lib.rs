@@ -13,7 +13,7 @@ mod paths;
 mod privacy;
 mod risk;
 
-pub use paths::{autorun, npm_lifecycle};
+pub use paths::{autorun, npm_lifecycle, secret_file};
 pub use privacy::{dictates_ruling, exfiltration, injection, redact, redact_code, secrets_in_code};
 pub use risk::{Risk, RiskClass, assess};
 

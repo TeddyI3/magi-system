@@ -38,6 +38,8 @@ impl App {
             [":angels"] => self.show_angels(),
             [":missions"] => self.list_missions(),
             [":missions", id] => self.open_mission(id),
+            [":guide"] => self.show_guide(),
+            [":guide", "approve"] => self.approve_guide(),
             [":help" | ":aiuto" | "help"] => self.help = true,
             _ => return false,
         }

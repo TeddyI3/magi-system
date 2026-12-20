@@ -769,6 +769,7 @@ dependencies = [
  "magi-router",
  "magi-text",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

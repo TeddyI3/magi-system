@@ -43,7 +43,7 @@ The rules, and who enforces them:
 | `magi-text` | `clean` (escapes and control characters removed), `fence` (fences for untrusted data), `ids` | — |
 | `magi-router` | `lexer` (shell syntax), `risk` (destructive / irreversible), `privacy` (redaction, exfiltration, injection), `paths` (files that run by themselves), `cron` (the jobs a line schedules), `classify`, `complexity` | — |
 | `magi-backends` | `process` (`Job`: environment without keys, extra variables, process group, time limit, interruption, bounded output, private folder), one file per CLI (`claude`, `codex`, `agy`, `ollama`, `custom`) with pure `argv()` and `parse()`, `Tools` (none, read, write in the folder), `cage` (bubblewrap cage for the CLIs that do not contain themselves), `spec` and `probe` | `magi-text` |
-| `magi-git` | git without hooks, fsmonitor or external diffs: `branch`, `status`, `toplevel`, `is_dirty`; `worktree` (copy at the last commit, changed files, snapshot with an exact patch, all-or-nothing apply, removal) | `magi-text` |
+| `magi-git` | git without hooks, fsmonitor or external diffs: `branch`, `status`, `toplevel`, `is_dirty`; `worktree` (copy of the project as it is, its uncommitted state recorded as the starting commit; changed files, snapshot with an exact patch where unchanged moves are renames, all-or-nothing apply, removal) | `magi-text` |
 | `magi-shell` | the user's commands (captured or with the real terminal), interruption | `magi-router`, `magi-text` |
 | `magi-config` | `Config` and its sections, `load()` (never from the current folder), `parse()`, default skills, warnings | `magi-backends`, `magi-text` |
 | `magi-council` | nodes, votes and quorum; `calls` (fenced prompts), `mock`; `seele` (alarms on votes, answers and the work of missions; one-way ruling); `engine` (assembly, questions, conclusion of votes) | `magi-backends`, `magi-config`, `magi-router`, `magi-text` |
@@ -76,7 +76,9 @@ proposal, alarms) → if needed, `seele::review` in a thread → `seele::settle`
 veto) → `engine::runs_automatically` decides whether it runs; otherwise the user decides.
 
 **A mission.** `:mission …` → `magi_router::classify` (the text stays whole, no lexer) →
-`mission::start_mission` → thread with `magi_mission::prepare` (copy at the last commit in
+`mission::start_mission` (with `guide::Guide::brief` when the project's `MAGI.md` is approved: the
+archangels get the request and the guide, Metatron and SEELE a short form) → thread with
+`magi_mission::prepare` (copy of the project as it is in
 `~/.local/state/magi/missions`) and `magi_mission::run`:
 
 1. `casting::cast` sizes the request and gives out the archangels;
@@ -172,7 +174,7 @@ for the purpose.
 | crates | 1 | 9 → 11 with the missions → 12 with the archangels |
 | source files | 10 | 43 → 68 (plus 3 integration test files) |
 | largest file | 918 lines (`app.rs`) | about 720 lines (`magi-app/src/mission.rs`) |
-| tests | 20 | 89 → 195 |
+| tests | 20 | 89 → 206 |
 | clippy warnings | 0 | 0 (tests included) |
 
 **With the missions.** git left `magi-shell` (which now only runs the user's commands) and became

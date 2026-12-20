@@ -1,10 +1,13 @@
 //! The separate working copies (git worktrees) where a mission writes.
 //!
-//! The copy starts at the last commit, outside the project. Right after creating it
-//! magi reads where its git folder is; from then on it no longer trusts the copy's
-//! `.git` file (whoever writes there could change it): every command names the git
-//! folder and the working folder explicitly. The work enters the project only as
-//! changes to files, without a commit, and only if the whole patch applies.
+//! The copy starts from what the project holds now: the last commit, plus the changes
+//! not committed yet and the new files (not the ignored ones), recorded in the copy as
+//! its starting point. Right after creating it magi reads where its git folder is;
+//! from then on it no longer trusts the copy's `.git` file (whoever writes there could
+//! change it): every command names the git folder and the working folder explicitly.
+//! The work enters the project only as changes to files, without a commit, and only if
+//! the whole patch applies. A file moved without changes travels as a rename, without
+//! its content, whatever its size.
 
 use super::{command, error, finish, run};
 use std::collections::HashMap;
@@ -16,8 +19,9 @@ use std::process::{Command, Stdio};
 /// Beyond this size the patch is neither read nor applied.
 pub const MAX_PATCH: u64 = 16 * 1024 * 1024;
 
-/// Every diff: from the copy's index, no guessed renames, no external programs.
-const DIFF: [&str; 5] = ["diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv"];
+/// Every diff: from the copy's index, renames only for identical content, no external
+/// programs.
+const DIFF: [&str; 5] = ["diff", "--cached", "--find-renames=100%", "--no-ext-diff", "--no-textconv"];
 
 #[derive(Debug)]
 pub struct Worktree {
@@ -33,10 +37,22 @@ pub struct FileStat {
     /// `None` for binary files.
     pub added: Option<u32>,
     pub removed: Option<u32>,
-    /// `A` new, `M` modified, `D` deleted, `T` type changed.
+    /// `A` new, `M` modified, `D` deleted, `T` type changed, `R` moved unchanged.
     pub status: char,
     /// After the change the file is a symbolic link.
     pub symlink: bool,
+    /// Where a moved file was (`R`).
+    pub from: Option<String>,
+}
+
+/// What [`Worktree::create`] brought from the project besides the last commit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Carried {
+    /// Paths changed, new or deleted in the project and the same in the copy.
+    pub paths: Vec<String>,
+    /// Paths changed or new in the project that the copy does not have (refused by
+    /// the caller, or not a file).
+    pub left: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -67,9 +83,15 @@ impl Snapshot {
 }
 
 impl Worktree {
-    /// A copy of the repository that contains `cwd`, at the last commit, in
-    /// `parent/<name>`. `parent` is created with mode 0700 if it is missing.
-    pub fn create(cwd: &Path, parent: &Path, name: &str) -> Result<Worktree, String> {
+    /// A copy of the repository that contains `cwd`, in `parent/<name>`, as the project
+    /// is now: `carry` says which uncommitted files may come along (a new file it refuses
+    /// stays out of the copy). `parent` is created with mode 0700 if it is missing.
+    pub fn create(
+        cwd: &Path,
+        parent: &Path,
+        name: &str,
+        carry: &dyn Fn(&str) -> bool,
+    ) -> Result<(Worktree, Carried), String> {
         let repo = super::toplevel(cwd).ok_or("not a git repository: a mission works on a git copy")?;
         let base = run(&repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
             .map_err(|_| "the repository has no commit to start from yet".to_string())?
@@ -93,13 +115,74 @@ impl Worktree {
             .map(|s| PathBuf::from(s.trim_end()));
         match (gitdir, common) {
             (Ok(gitdir), Ok(common)) if gitdir.starts_with(common.join("worktrees")) => {
-                Ok(Worktree { repo, path, gitdir, base })
+                let mut wt = Worktree { repo, path, gitdir, base };
+                match wt.carry_over(carry) {
+                    Ok(carried) => Ok((wt, carried)),
+                    Err(e) => {
+                        let _ = wt.remove();
+                        Err(e)
+                    }
+                }
             }
             _ => {
                 let _ = remove_registered(&repo, &path);
                 Err("git did not recognise the working copy".into())
             }
         }
+    }
+
+    /// Brings the project's uncommitted state into the copy and records it there as a
+    /// commit (never on a branch, never in the project): the starting point of the diff.
+    fn carry_over(&mut self, carry: &dyn Fn(&str) -> bool) -> Result<Carried, String> {
+        let status = run(&self.repo, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"])?;
+        let mut carried = Carried::default();
+        for rel in parse_porcelain(&status) {
+            let (from, to) = (self.repo.join(&rel), self.path.join(&rel));
+            if !plain_relative(&rel) {
+                carried.left.push(rel);
+                continue;
+            }
+            match std::fs::symlink_metadata(&from) {
+                Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
+                    if !carry(&rel) {
+                        carried.left.push(rel);
+                        continue;
+                    }
+                    copy_entry(&from, &to, meta.file_type().is_symlink()).map_err(|e| format!("{rel}: {e}"))?;
+                    carried.paths.push(rel);
+                }
+                Ok(_) => carried.left.push(rel),
+                Err(_) => {
+                    remove_entry(&to).map_err(|e| format!("{rel}: {e}"))?;
+                    carried.paths.push(rel);
+                }
+            }
+        }
+        if carried.paths.is_empty() {
+            return Ok(carried);
+        }
+        self.git_run(&["add", "--all"])?;
+        let tree = self.git_run(&["write-tree"])?.trim().to_string();
+        let mut c = self.git();
+        c.args([
+            "commit-tree",
+            "--no-gpg-sign",
+            &tree,
+            "-p",
+            &self.base,
+            "-m",
+            "magi: the project's uncommitted state",
+        ]);
+        for var in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
+            c.env(var, "magi");
+        }
+        for var in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
+            c.env(var, "magi@localhost");
+        }
+        let base = finish(c)?.trim().to_string();
+        self.git_run(&["update-ref", "--no-deref", "HEAD", &base])?;
+        self.base = base;
+        Ok(carried)
     }
 
     /// The folder of the copy.
@@ -218,6 +301,34 @@ impl Worktree {
     }
 }
 
+/// A path as git gives it: relative, without `..`.
+fn plain_relative(rel: &str) -> bool {
+    !rel.is_empty() && !rel.starts_with('/') && rel.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
+/// Copies a file (content and permissions) or a symbolic link, replacing what is there.
+fn copy_entry(from: &Path, to: &Path, symlink: bool) -> std::io::Result<()> {
+    remove_entry(to)?;
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if symlink {
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
+    } else {
+        std::fs::copy(from, to).map(|_| ())
+    }
+}
+
+/// Removes a file, a link or a folder, if there is one.
+fn remove_entry(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 fn remove_registered(repo: &Path, path: &Path) -> Result<(), String> {
     let mut c = command(repo);
     c.args(["worktree", "remove", "--force", "--force"]).arg(path);
@@ -238,12 +349,15 @@ fn parse_porcelain(out: &str) -> Vec<String> {
     paths
 }
 
-/// Joins `--raw -z` (status and mode of each file) and `--numstat -z` (lines).
+/// Joins `--raw -z` (status and mode of each file) and `--numstat -z` (lines). A
+/// rename has two paths: in `--numstat` after an empty one, in `--raw` after the status.
 fn parse_stats(numstat: &str, raw: &str) -> Vec<FileStat> {
     let mut lines: HashMap<&str, (Option<u32>, Option<u32>)> = HashMap::new();
-    for entry in numstat.split('\0') {
+    let mut entries = numstat.split('\0');
+    while let Some(entry) = entries.next() {
         let mut parts = entry.splitn(3, '\t');
         if let (Some(a), Some(r), Some(path)) = (parts.next(), parts.next(), parts.next()) {
+            let path = if path.is_empty() { entries.nth(1).unwrap_or("") } else { path };
             lines.insert(path, (a.parse().ok(), r.parse().ok()));
         }
     }
@@ -251,12 +365,19 @@ fn parse_stats(numstat: &str, raw: &str) -> Vec<FileStat> {
     let mut tokens = raw.split('\0');
     while let Some(head) = tokens.next() {
         let Some(head) = head.strip_prefix(':') else { continue };
-        let Some(path) = tokens.next() else { break };
+        let Some(first) = tokens.next() else { break };
         let fields: Vec<&str> = head.split(' ').collect();
         let status = fields.get(4).and_then(|s| s.chars().next()).unwrap_or('M');
+        let (from, path) = match status {
+            'R' | 'C' => match tokens.next() {
+                Some(to) => (Some(first.to_string()), to),
+                None => break,
+            },
+            _ => (None, first),
+        };
         let symlink = fields.get(1).is_some_and(|mode| *mode == "120000");
         let (added, removed) = lines.get(path).copied().unwrap_or((None, None));
-        out.push(FileStat { path: path.to_string(), added, removed, status, symlink });
+        out.push(FileStat { path: path.to_string(), added, removed, status, symlink, from });
     }
     out
 }
@@ -268,7 +389,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn worktree_of(repo: &TempDir, parent: &TempDir) -> Worktree {
-        Worktree::create(&repo.0, &parent.0.join("missions"), "test").unwrap()
+        Worktree::create(&repo.0, &parent.0.join("missions"), "test", &|_| true).unwrap().0
     }
 
     #[test]
@@ -299,6 +420,62 @@ mod tests {
         wt.remove().unwrap();
         assert!(!path.exists());
         assert_eq!(plain_git(&repo.0, &["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1);
+    }
+
+    #[test]
+    fn the_copy_starts_from_the_project_as_it_is() {
+        let repo = repo_with(&[("a.txt", b"a\n"), ("b.txt", b"b\n")]);
+        std::fs::write(repo.0.join("a.txt"), "a, edited\n").unwrap();
+        std::fs::remove_file(repo.0.join("b.txt")).unwrap();
+        std::fs::create_dir(repo.0.join("raw")).unwrap();
+        std::fs::write(repo.0.join("raw/note.md"), "new\n").unwrap();
+        std::fs::write(repo.0.join(".env"), "TOKEN=x\n").unwrap();
+        let parent = TempDir::new();
+        let (wt, carried) = Worktree::create(&repo.0, &parent.0, "c", &|p: &str| p != ".env").unwrap();
+        assert_eq!(carried.paths, ["a.txt", "b.txt", "raw/note.md"]);
+        assert_eq!(carried.left, [".env"]);
+        assert_eq!(std::fs::read_to_string(wt.path().join("a.txt")).unwrap(), "a, edited\n");
+        assert!(!wt.path().join("b.txt").exists() && !wt.path().join(".env").exists());
+        assert!(wt.changed().is_empty(), "the carried state is the starting point, not work");
+        assert!(wt.snapshot().unwrap().is_empty());
+
+        std::fs::write(wt.path().join("raw/note.md"), "new\nmore\n").unwrap();
+        let snap = wt.snapshot().unwrap();
+        wt.apply(&snap).unwrap();
+        assert_eq!(std::fs::read_to_string(repo.0.join("raw/note.md")).unwrap(), "new\nmore\n");
+        assert_eq!(std::fs::read_to_string(repo.0.join("a.txt")).unwrap(), "a, edited\n", "the user's edit stays");
+        assert!(plain_git(&repo.0, &["log", "--oneline"]).lines().count() == 1, "no commit in the project");
+        wt.remove().unwrap();
+    }
+
+    #[test]
+    fn a_moved_file_travels_as_a_rename_whatever_its_size() {
+        let repo = repo_with(&[("README.md", b"r\n")]);
+        std::fs::create_dir(repo.0.join("raw")).unwrap();
+        let mut seed = 7u64;
+        let big: Vec<u8> = (0..MAX_PATCH + (1 << 20))
+            .map(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (seed >> 56) as u8
+            })
+            .collect();
+        std::fs::write(repo.0.join("raw/book.pdf"), &big).unwrap();
+        let parent = TempDir::new();
+        let (wt, _) = Worktree::create(&repo.0, &parent.0, "m", &|_| true).unwrap();
+        std::fs::create_dir(wt.path().join("output")).unwrap();
+        std::fs::rename(wt.path().join("raw/book.pdf"), wt.path().join("output/book_COMPILED.pdf")).unwrap();
+        let snap = wt.snapshot().unwrap();
+        assert_eq!(snap.files.len(), 1);
+        let f = &snap.files[0];
+        assert_eq!(
+            (f.status, f.path.as_str(), f.from.as_deref()),
+            ('R', "output/book_COMPILED.pdf", Some("raw/book.pdf"))
+        );
+        assert!(snap.patch.len() < 1024, "a rename carries no content: {} bytes", snap.patch.len());
+        wt.apply(&snap).unwrap();
+        assert!(!repo.0.join("raw/book.pdf").exists());
+        assert_eq!(std::fs::read(repo.0.join("output/book_COMPILED.pdf")).unwrap(), big);
+        wt.remove().unwrap();
     }
 
     #[test]
@@ -372,8 +549,8 @@ mod tests {
         let empty = TempDir::new();
         plain_git(&empty.0, &["init", "-q"]);
         let parent = TempDir::new();
-        assert!(Worktree::create(&empty.0, &parent.0, "x").unwrap_err().contains("commit"));
+        assert!(Worktree::create(&empty.0, &parent.0, "x", &|_| true).unwrap_err().contains("commit"));
         let outside = TempDir::new();
-        assert!(Worktree::create(&outside.0, &parent.0, "x").is_err());
+        assert!(Worktree::create(&outside.0, &parent.0, "x", &|_| true).is_err());
     }
 }

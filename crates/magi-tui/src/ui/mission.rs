@@ -374,6 +374,7 @@ fn file_line(x: &FileStat, most: u32, width: usize) -> Line<'static> {
     let (mark, color) = match x.status {
         'A' => ("new", TEAL),
         'D' => ("del", RED),
+        'R' => ("mov", TEAL),
         _ => ("mod", AMBER),
     };
     let mut right = Vec::new();
@@ -389,9 +390,14 @@ fn file_line(x: &FileStat, most: u32, width: usize) -> Line<'static> {
             right.push(Span::styled("▮".repeat(minus), fg(RED)));
             right.push(Span::styled("▯".repeat(10 - plus - minus), fg(RULE)));
         }
+        _ if x.from.is_some() => right.push(Span::styled("moved", fg(DIM))),
         _ => right.push(Span::styled("binary", fg(DIM))),
     }
-    let path = magi_app::view::Row::one(x.path.clone(), magi_app::view::Ink::Text).text();
+    let shown = match &x.from {
+        Some(from) => format!("{from} → {}", x.path),
+        None => x.path.clone(),
+    };
+    let path = magi_app::view::Row::one(shown, magi_app::view::Ink::Text).text();
     let room = width.saturating_sub(5 + right.iter().map(|s| s.width()).sum::<usize>() + 2);
     let left = vec![
         Span::styled(format!("{mark}  "), bold(color)),

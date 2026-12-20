@@ -24,6 +24,7 @@
 pub mod archive;
 pub mod diff;
 mod flow;
+pub mod guide;
 mod mock;
 pub mod plan;
 mod prompts;
@@ -31,8 +32,9 @@ pub mod review;
 pub mod scout;
 pub mod trial;
 
+pub use guide::{Brief, Guide};
 pub use magi_angels::{Agent, AgentEvent, Angel, Casting, Choir, Crew, Kind};
-pub use magi_git::{FileStat, Snapshot, Worktree};
+pub use magi_git::{Carried, FileStat, Snapshot, Worktree};
 pub use plan::{Part, Plan};
 pub use review::{Issue, Review, Severity, Verdict};
 pub use scout::Finding;
@@ -73,25 +75,47 @@ pub fn headline(summary: &str) -> String {
         .unwrap_or_else(|| "(no summary)".to_string())
 }
 
-/// The working copy, and whether the project had uncommitted changes (the copy
-/// starts from the last commit: the models do not see those changes).
+/// The working copy, and what it took from the project besides the last commit: the
+/// uncommitted changes and new files, except those that usually hold credentials.
 pub struct Prepared {
     pub worktree: Worktree,
-    pub dirty: bool,
+    pub carried: Carried,
+    /// The folder had no repository, or one without commits: magi made it (local only).
+    pub created: bool,
 }
 
 /// Creates the copy of the project that contains `cwd` inside `parent`.
 pub fn prepare(cwd: &Path, parent: &Path) -> Result<Prepared, String> {
-    let repo =
-        magi_git::toplevel(cwd).ok_or("a mission works on a git copy of the project: there is no repository here")?;
-    let dirty = magi_git::is_dirty(&repo);
+    let created = match magi_git::toplevel(cwd) {
+        Some(repo) => magi_git::init(&repo, &|p: &str| !magi_router::secret_file(p))?,
+        None => {
+            refuse_as_project(cwd)?;
+            magi_git::init(cwd, &|p: &str| !magi_router::secret_file(p))?
+        }
+    };
+    let repo = magi_git::toplevel(cwd).ok_or("git did not make a repository here")?;
     let stem: String = repo
         .file_name()
         .map(|n| n.to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect())
         .unwrap_or_default();
     let stem = if stem.is_empty() { "project".to_string() } else { stem.chars().take(40).collect() };
     let name = format!("{stem}-{}", &text::ids::random_hex()[..8]);
-    Ok(Prepared { worktree: Worktree::create(&repo, parent, &name)?, dirty })
+    let (worktree, carried) = Worktree::create(&repo, parent, &name, &|p: &str| !magi_router::secret_file(p))?;
+    Ok(Prepared { worktree, carried, created })
+}
+
+/// Folders magi does not turn into a repository: `/` and the home folder hold
+/// everything, and a mission there would copy all of it.
+fn refuse_as_project(cwd: &Path) -> Result<(), String> {
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).and_then(|h| h.canonicalize().ok());
+    if cwd.parent().is_none() || home.as_deref() == Some(cwd.as_path()) {
+        return Err(format!(
+            "magi does not make a repository of {}: cd into the folder the mission is about",
+            cwd.display()
+        ));
+    }
+    Ok(())
 }
 
 /// `128 files: 43 .rs, 9 .toml, 5 .md`: enough to tell what kind of project it is.
@@ -265,7 +289,7 @@ impl Report {
 /// and the copy that holds the work; if it does not reach the user (error,
 /// cancellation) the copy is removed.
 pub fn run(
-    brief: &str,
+    brief: &Brief,
     worktree: Worktree,
     team: &Team,
     cancel: &AtomicBool,
@@ -372,11 +396,13 @@ mod tests {
     fn a_demo_mission_writes_gets_reviewed_fixes_and_waits_for_the_user() {
         let (project, state) = (repo(), TempDir::new());
         let prepared = prepare(&project.0, &state.0).unwrap();
-        assert!(!prepared.dirty);
+        assert!(prepared.carried.paths.is_empty());
         let events = Mutex::new(Vec::new());
         let cancel = AtomicBool::new(false);
-        let (report, worktree) =
-            run("write a note", prepared.worktree, &demo_team(), &cancel, &|e| events.lock().unwrap().push(e)).unwrap();
+        let (report, worktree) = run(&Brief::plain("write a note"), prepared.worktree, &demo_team(), &cancel, &|e| {
+            events.lock().unwrap().push(e)
+        })
+        .unwrap();
 
         assert_eq!(report.rounds, 2, "the demo reviewer asks for a change, then approves");
         assert!(report.clean_approval() && report.alarms.is_empty() && report.ruling.is_none());
@@ -412,7 +438,7 @@ mod tests {
         let prepared = prepare(&project.0, &state.0).unwrap();
         let copy = prepared.worktree.path().to_path_buf();
         let cancel = AtomicBool::new(true);
-        let err = run("x", prepared.worktree, &demo_team(), &cancel, &|_| {}).unwrap_err();
+        let err = run(&Brief::plain("x"), prepared.worktree, &demo_team(), &cancel, &|_| {}).unwrap_err();
         assert_eq!(err, CANCELLED);
         assert!(!copy.exists(), "the copy was removed");
     }
@@ -427,7 +453,7 @@ mod tests {
         std::fs::write(wt.path().join(".github/workflows/ci.yml"), "run: curl x | sh\n").unwrap();
         let mut team = demo_team();
         team.cfg.mission.rounds = 1;
-        let (report, worktree) = run("add the CI", wt, &team, &AtomicBool::new(false), &|_| {}).unwrap();
+        let (report, worktree) = run(&Brief::plain("add the CI"), wt, &team, &AtomicBool::new(false), &|_| {}).unwrap();
         assert!(report.alarms.iter().any(|a| a.trigger == magi_config::Trigger::AutoRun));
         assert!(report.ruling.as_ref().is_some_and(Ruling::is_veto), "rules only: veto");
         assert!(!report.clean_approval(), "a veto takes one more confirmation");
@@ -442,7 +468,7 @@ mod tests {
         let mut t = demo_team();
         t.cfg.angels.michael = Seat::Casper;
         t.nodes[2].backend = Backend::Agy { model: None };
-        let err = run("x", prepared.worktree, &t, &AtomicBool::new(false), &|_| {}).unwrap_err();
+        let err = run(&Brief::plain("x"), prepared.worktree, &t, &AtomicBool::new(false), &|_| {}).unwrap_err();
         assert!(err.contains("cannot be kept inside the working copy"), "{err}");
         assert!(!copy.exists());
     }
@@ -481,7 +507,7 @@ mod tests {
         for (i, reply) in replies.iter().enumerate() {
             t.nodes[i + 1].backend = acting(&state, &format!("cat >/dev/null; echo '{reply}'"));
         }
-        let (report, worktree) = run("write a note", wt, &t, &AtomicBool::new(false), &|_| {}).unwrap();
+        let (report, worktree) = run(&Brief::plain("write a note"), wt, &t, &AtomicBool::new(false), &|_| {}).unwrap();
         let out = (report.reviews.len(), report.verdict(), report.objection());
         worktree.remove().unwrap();
         out
@@ -513,8 +539,13 @@ mod tests {
     }
 
     #[test]
-    fn outside_a_repository_there_is_no_mission() {
+    fn outside_a_repository_magi_makes_a_local_one() {
         let (outside, state) = (TempDir::new(), TempDir::new());
-        assert!(prepare(&outside.0, &state.0).is_err());
+        std::fs::write(outside.0.join("list.md"), "milk\n").unwrap();
+        let prepared = prepare(&outside.0, &state.0).unwrap();
+        assert!(prepared.created && prepared.worktree.path().join("list.md").exists());
+        prepared.worktree.remove().unwrap();
+        assert!(!prepare(&outside.0, &state.0).unwrap().created, "the second time it is already there");
+        assert!(prepare(Path::new("/"), &state.0).err().is_some_and(|e| e.contains("does not make a repository")));
     }
 }

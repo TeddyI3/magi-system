@@ -120,6 +120,18 @@ fn base_name(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
+/// Is `name` a program the shell would find: a path to a file, or a file on `path`
+/// (a `PATH` value)? magi's own words never hide a real program of the same name.
+pub fn on_path(name: &str, path: Option<&str>) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    if name.contains('/') {
+        return std::path::Path::new(name).exists();
+    }
+    path.unwrap_or_default().split(':').filter(|d| !d.is_empty()).any(|d| std::path::Path::new(d).join(name).is_file())
+}
+
 /// The main program of a line, for the log and to decide whether it needs the real
 /// terminal.
 pub fn program(cmd: &str) -> String {

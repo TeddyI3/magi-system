@@ -147,7 +147,7 @@ impl App {
             }
             Intent::Shell { cmd, risk } => {
                 self.echo(&line);
-                if self.builtin(&cmd) {
+                if self.builtin(&cmd) || self.guide_command(&cmd) {
                     return;
                 }
                 match risk {

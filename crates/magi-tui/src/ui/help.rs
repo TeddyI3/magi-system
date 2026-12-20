@@ -14,6 +14,7 @@ const TYPE: &[(&str, &str)] = &[
     ("?? question", "asks the council: the router picks who answers (also Ctrl+Space)"),
     (":mission work", "the archangels explore, plan, write, test and review it in a copy; you decide"),
     (":missions [id]", "the archived missions; with an id, opens one again (dev_261218)"),
+    (":guide [approve]", "the project's MAGI.md: its commands (type one to start a mission), approve it"),
     ("!command", "runs without asking the council"),
     (":nodes  :angels", "which model sits where, and who supplies each archangel"),
     ("cd, export, unset, clear, exit", "handled by the shell itself"),

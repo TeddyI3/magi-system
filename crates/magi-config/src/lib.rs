@@ -303,7 +303,7 @@ impl Default for MissionConfig {
 }
 
 /// `$XDG_STATE_HOME/magi`, or `~/.local/state/magi`.
-fn state_dir() -> Option<PathBuf> {
+pub fn state_dir() -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())

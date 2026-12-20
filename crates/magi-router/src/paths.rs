@@ -54,6 +54,34 @@ pub fn npm_lifecycle(path: &str, added: &str) -> bool {
     path.rsplit('/').next() == Some("package.json") && NPM_LIFECYCLE.iter().any(|s| added.contains(s))
 }
 
+/// A file that usually holds credentials: keys, tokens, password stores. A mission's copy
+/// does not take it from the project when it is not committed.
+pub fn secret_file(path: &str) -> bool {
+    const NAMES: [&str; 12] = [
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".git-credentials",
+        ".pgpass",
+        ".htpasswd",
+        "credentials",
+        "credentials.json",
+        "secrets.json",
+        "secrets.yaml",
+        "secrets.yml",
+        "service-account.json",
+    ];
+    const EXTENSIONS: [&str; 9] = ["pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "gpg", "asc"];
+    const KEYS: [&str; 4] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    name == ".env"
+        || (name.starts_with(".env.") && !name.ends_with(".example") && !name.ends_with(".sample"))
+        || NAMES.contains(&name.as_str())
+        || EXTENSIONS.contains(&ext)
+        || KEYS.iter().any(|k| name.starts_with(k))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +94,17 @@ mod tests {
         assert_eq!(autorun("./.envrc").map(|s| s.starts_with("direnv")), Some(true));
         for ordinary in ["src/main.rs", "README.md", "app/build.rs.bak", "docs/github/workflows.md", "index.html"] {
             assert_eq!(autorun(ordinary), None, "{ordinary}");
+        }
+    }
+
+    #[test]
+    fn files_that_hold_credentials() {
+        for secret in [".env", "app/.env.local", "certs/server.pem", "id_ed25519", "id_rsa.pub", "vault.kdbx", ".netrc"]
+        {
+            assert!(secret_file(secret), "{secret}");
+        }
+        for ordinary in [".env.example", "env.rs", "raw/notes.pdf", "keys.md", "README.md", "monkey.txt"] {
+            assert!(!secret_file(ordinary), "{ordinary}");
         }
     }
 

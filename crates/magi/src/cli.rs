@@ -11,6 +11,7 @@ use magi_council::engine::{self, Responder};
 use magi_council::seele::{self, Review, Seele, Subject};
 use magi_council::{self as council, Case, Node, NodeId, Vote};
 use magi_mission::archive::{Archive, Record};
+use magi_mission::guide::{self, Brief, Guide};
 use magi_mission::{Casting, Event, Finding, Kind, Phase, Plan, Report, Team, Trial, Worktree};
 use magi_router as router;
 use magi_text as text;
@@ -172,9 +173,37 @@ pub fn mission(
         bail!("usage: magi --mission \"request\"");
     }
     let parent = cfg.mission.dir().ok_or_else(|| anyhow!("nowhere to create the copy: HOME is not set"))?;
+    let task = match Guide::find(&std::env::current_dir()?) {
+        None => Brief::plain(brief),
+        Some(Err(e)) => {
+            eprintln!("warning: {}: {e}; the mission runs without it", guide::FILE);
+            Brief::plain(brief)
+        }
+        Some(Ok(g)) if g.approved() => {
+            let what = brief.split_whitespace().next().and_then(|w| g.command(w)).map(|c| c.title.clone());
+            match what {
+                Some(t) => eprintln!("{}: the guide's command \"{}\"", guide::FILE, text::one_line(&t, 60)),
+                None => eprintln!("{}: the mission follows the project's guide", guide::FILE),
+            }
+            g.brief(brief)
+        }
+        Some(Ok(g)) => {
+            if brief.split_whitespace().next().and_then(|w| g.command(w)).is_some() {
+                bail!("that is a command of {}, which you have not approved: magi --guide to read it", guide::FILE);
+            }
+            eprintln!("warning: {} is not approved: the mission runs without it (magi --guide)", guide::FILE);
+            Brief::plain(brief)
+        }
+    };
     let prepared = magi_mission::prepare(&std::env::current_dir()?, &parent).map_err(|e| anyhow!(e))?;
-    if prepared.dirty {
-        eprintln!("warning: the project has uncommitted changes; the copy starts from the last commit");
+    if prepared.created {
+        eprintln!("no git here: magi made a local repository with a first commit (credential files left out)");
+    }
+    if !prepared.carried.paths.is_empty() {
+        eprintln!("the copy has the project as it is: {} uncommitted changes came along", prepared.carried.paths.len());
+    }
+    if !prepared.carried.left.is_empty() {
+        eprintln!("kept out of the copy (credentials or not a file): {}", prepared.carried.left.join(", "));
     }
     eprintln!("working copy: {}", prepared.worktree.path().display());
     let archive = cfg.mission.archive_dir().map(Archive::new);
@@ -191,7 +220,7 @@ pub fn mission(
             story.take(e, lines);
         }
     };
-    let result = magi_mission::run(brief, prepared.worktree, &team, cancel, &emit);
+    let result = magi_mission::run(&task, prepared.worktree, &team, cancel, &emit);
     let story = log.into_inner().unwrap_or_default();
     let keep = |report: Option<&Report>, outcome: &str| {
         if let Some(a) = &archive {
@@ -443,7 +472,8 @@ fn decide(report: &Report, worktree: Worktree) -> Result<String> {
         _ => {
             worktree.keep();
             println!("the copy stays in {copy}");
-            println!("  to apply it:  git -C {copy} diff HEAD | git apply");
+            println!("  to apply it:  git -C {copy} diff --cached --binary --find-renames=100% HEAD | git apply");
+            println!("                (or git apply the diff.patch that magi --missions names)");
             println!("  to remove it: git worktree remove --force {copy}");
             Ok(format!("kept: the copy stays in {copy}"))
         }
@@ -459,4 +489,34 @@ fn apply(report: &Report, worktree: Worktree, forced: bool) -> Result<String> {
     println!("applied{how}: {} · no commit: check with git diff, commit when you like", report.stat());
     worktree.remove().map_err(|e| anyhow!(e))?;
     Ok(format!("applied{how}"))
+}
+
+/// `magi --guide`: the project's guide and its commands; `magi --guide approve`
+/// approves it as it is now.
+pub fn guide(approve: bool) -> Result<()> {
+    let g = match Guide::find(&std::env::current_dir()?) {
+        None => bail!("no {} in this project", guide::FILE),
+        Some(Err(e)) => bail!("{}: {e}", guide::FILE),
+        Some(Ok(g)) => g,
+    };
+    if approve {
+        g.approve().map_err(|e| anyhow!(e))?;
+        println!("{} approved; if it changes, magi asks again", guide::FILE);
+        return Ok(());
+    }
+    let state = if g.approved() { "approved" } else { "not approved" };
+    println!("{} · {state} · {}", g.path.display(), g.digest.get(..12).unwrap_or(""));
+    for c in &g.commands {
+        println!("  {:<14} {}", c.names.join(", "), text::one_line(&c.title, 80));
+    }
+    if !g.imports.is_empty() {
+        println!("imports: {}", g.imports.join(", "));
+    }
+    for m in &g.missing {
+        println!("not imported: {}", text::one_line(m, 120));
+    }
+    if !g.approved() {
+        println!("read it, then: magi --guide approve");
+    }
+    Ok(())
 }

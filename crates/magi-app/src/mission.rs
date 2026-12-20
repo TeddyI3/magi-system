@@ -16,6 +16,7 @@ use magi_council::engine::Responder;
 use magi_council::seele::{self, Alarm, Ruling};
 use magi_mission::archive::{self, Archive, Record};
 use magi_mission::diff::DiffLine;
+use magi_mission::guide::{self, Brief, Guide};
 use magi_mission::review::strictest;
 use magi_mission::{
     self as mission, CANCELLED, Casting, Event, Finding, Kind, Phase, Plan, Report, Review, Severity, Team, Trial,
@@ -81,7 +82,7 @@ impl Tab {
 
 /// What arrives from the mission's thread.
 pub enum MissionMsg {
-    Prepared { copy: PathBuf, dirty: bool },
+    Prepared { copy: PathBuf, carried: magi_mission::Carried, created: bool },
     Event(Event),
     Done(Result<Box<(Report, Worktree)>, String>),
 }
@@ -136,8 +137,6 @@ pub struct Mission {
     pub plan: Option<Plan>,
     /// The folder of the copy, once it exists.
     pub copy: Option<PathBuf>,
-    /// The project had uncommitted changes, which the copy does not have.
-    pub dirty: bool,
     /// The files changed so far, while the writer works.
     pub files: Vec<String>,
     /// The last report on the tests.
@@ -199,7 +198,6 @@ impl Mission {
             findings: Vec::new(),
             plan: None,
             copy: None,
-            dirty: false,
             files: Vec::new(),
             trial: None,
             reviews: Vec::new(),
@@ -340,7 +338,130 @@ fn count_issues(r: &Review) -> String {
     if serious > 0 { format!("{all}, {serious} serious") } else { all }
 }
 
+/// `3 changes`, `1 change`.
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 { word.to_string() } else { format!("{word}s") }
+}
+
+/// The first few paths, cleaned, and how many more.
+fn some_paths(paths: &[String]) -> String {
+    let shown: Vec<String> = paths.iter().take(4).map(|p| magi_text::one_line(p, 80)).collect();
+    let more = paths.len().saturating_sub(shown.len());
+    if more > 0 { format!("{} and {more} more", shown.join(", ")) } else { shown.join(", ") }
+}
+
 impl App {
+    /// What the mission is asked: with the project's guide once the user has approved it.
+    /// `None` (and a message) when the request is a command of a guide not approved yet.
+    fn brief_for(&mut self, request: &str) -> Option<Brief> {
+        match Guide::find(&self.session.cwd) {
+            None => Some(Brief::plain(request)),
+            Some(Err(e)) => {
+                self.screen.say(format!("◆ {}: {e} — the mission runs without it", guide::FILE), Ink::Accent);
+                Some(Brief::plain(request))
+            }
+            Some(Ok(g)) if g.approved() => {
+                let what = match request.split_whitespace().next().and_then(|w| g.command(w)) {
+                    Some(c) => format!("the guide's command \"{}\"", magi_text::one_line(&c.title, 60)),
+                    None => "with the project's guide".to_string(),
+                };
+                self.screen.log(vec![Seg::new(format!("{} · {what}", guide::FILE), Ink::Soft)]);
+                Some(g.brief(request))
+            }
+            Some(Ok(g)) => {
+                if request.split_whitespace().next().and_then(|w| g.command(w)).is_some() {
+                    self.screen.say(
+                        format!(
+                            "◆ that is a command of {}, which you have not approved: :guide to read it",
+                            guide::FILE
+                        ),
+                        Ink::Accent,
+                    );
+                    return None;
+                }
+                self.screen.say(
+                    format!("◆ {} is not approved: the mission runs without it (:guide to read it)", guide::FILE),
+                    Ink::Muted,
+                );
+                Some(Brief::plain(request))
+            }
+        }
+    }
+
+    /// A command of the project's guide typed as a line (`compile`, `audit core/`): a
+    /// mission. A real program of the same name always wins.
+    pub(super) fn guide_command(&mut self, line: &str) -> bool {
+        let parsed = magi_router::lexer::parse(line);
+        let Some(word) = parsed.simple().and_then(|c| c.words.first().cloned()) else { return false };
+        let path = self.session.var("PATH").map(str::to_string).or_else(|| std::env::var("PATH").ok());
+        if magi_shell::on_path(&word, path.as_deref()) {
+            return false;
+        }
+        let Some(Ok(g)) = Guide::find(&self.session.cwd) else { return false };
+        if g.command(&word).is_none() {
+            return false;
+        }
+        self.start_mission(line.to_string());
+        true
+    }
+
+    /// `:guide`: the project's guide, its commands and whether it is approved.
+    pub(super) fn show_guide(&mut self) {
+        let g = match Guide::find(&self.session.cwd) {
+            None => {
+                return self.screen.say(
+                    format!(
+                        "no {} in this project: write there the instructions every model of a mission should follow",
+                        guide::FILE
+                    ),
+                    Ink::Muted,
+                );
+            }
+            Some(Err(e)) => return self.screen.say(format!("◆ {}: {e}", guide::FILE), Ink::Alert),
+            Some(Ok(g)) => g,
+        };
+        let approved = g.approved();
+        let (state, ink) = if approved { ("approved", Ink::Good) } else { ("not approved", Ink::Accent) };
+        self.screen.push(Row::new(vec![
+            Seg::new(format!("{} ", guide::FILE), Ink::Text).bold(),
+            Seg::new(state, ink),
+            Seg::new(format!("  {} · {} KiB", g.path.display(), g.text.len() / 1024), Ink::Muted),
+        ]));
+        for c in &g.commands {
+            let other = if c.names.len() > 1 { format!(" ({})", c.names[1..].join(", ")) } else { String::new() };
+            self.screen.push(Row::new(vec![
+                Seg::new(format!("  {:<14}", magi_text::one_line(&c.names[0], 14)), Ink::Accent),
+                Seg::new(format!("{}{other}", magi_text::one_line(&c.title, 70)), Ink::Text),
+            ]));
+        }
+        if !g.imports.is_empty() {
+            self.screen.say(format!("  imports {}", some_paths(&g.imports)), Ink::Muted);
+        }
+        for m in &g.missing {
+            self.screen.say(format!("  not imported: {}", magi_text::one_line(m, 100)), Ink::Accent);
+        }
+        if !approved {
+            self.screen.say(
+                "  read it, then :guide approve: every model of a mission will follow it as your own instructions",
+                Ink::Muted,
+            );
+        }
+    }
+
+    /// `:guide approve`: the user approves the guide as it is now.
+    pub(super) fn approve_guide(&mut self) {
+        match Guide::find(&self.session.cwd) {
+            Some(Ok(g)) => match g.approve() {
+                Ok(()) => {
+                    self.screen.say(format!("◆ {} approved; if it changes, magi asks again", guide::FILE), Ink::Good)
+                }
+                Err(e) => self.screen.say(format!("◆ {e}"), Ink::Alert),
+            },
+            Some(Err(e)) => self.screen.say(format!("◆ {}: {e}", guide::FILE), Ink::Alert),
+            None => self.screen.say(format!("no {} in this project", guide::FILE), Ink::Muted),
+        }
+    }
+
     pub(super) fn start_mission(&mut self, brief: String) {
         if let Some(m) = &mut self.mission {
             m.open = true;
@@ -360,6 +481,7 @@ impl App {
             self.screen.say("◆ mission: nowhere to create the copy (HOME is not set)", Ink::Alert);
             return;
         };
+        let Some(task) = self.brief_for(&brief) else { return };
         let id = self.next_mission;
         self.next_mission += 1;
         self.reading = None;
@@ -380,7 +502,7 @@ impl App {
             seele: self.supervisor.seele.clone(),
             cfg: self.cfg.clone(),
         };
-        let (tx, cwd, flag, text) = (self.tx.clone(), self.session.cwd.clone(), cancel.clone(), brief.clone());
+        let (tx, cwd, flag) = (self.tx.clone(), self.session.cwd.clone(), cancel.clone());
         std::thread::spawn(move || {
             let send = |msg: MissionMsg| {
                 let _ = tx.send(Msg::Mission { id, msg });
@@ -389,14 +511,18 @@ impl App {
                 Ok(p) => p,
                 Err(e) => return send(MissionMsg::Done(Err(e))),
             };
-            send(MissionMsg::Prepared { copy: prepared.worktree.path().to_path_buf(), dirty: prepared.dirty });
+            send(MissionMsg::Prepared {
+                copy: prepared.worktree.path().to_path_buf(),
+                carried: prepared.carried,
+                created: prepared.created,
+            });
             let tx_events = std::sync::Mutex::new(tx.clone());
             let emit = move |e: Event| {
                 if let Ok(t) = tx_events.lock() {
                     let _ = t.send(Msg::Mission { id, msg: MissionMsg::Event(e) });
                 }
             };
-            let result = mission::run(&text, prepared.worktree, &team, &flag, &emit);
+            let result = mission::run(&task, prepared.worktree, &team, &flag, &emit);
             send(MissionMsg::Done(result.map(Box::new)));
         });
         let mut m = Mission {
@@ -418,7 +544,6 @@ impl App {
             findings: Vec::new(),
             plan: None,
             copy: None,
-            dirty: false,
             files: Vec::new(),
             trial: None,
             reviews: Vec::new(),
@@ -449,21 +574,34 @@ impl App {
             return;
         }
         match msg {
-            MissionMsg::Prepared { copy, dirty } => self.mission_prepared(copy, dirty),
+            MissionMsg::Prepared { copy, carried, created } => self.mission_prepared(copy, carried, created),
             MissionMsg::Event(e) => self.mission_event(e),
             MissionMsg::Done(result) => self.mission_done(result),
         }
     }
 
-    fn mission_prepared(&mut self, copy: PathBuf, dirty: bool) {
+    fn mission_prepared(&mut self, copy: PathBuf, carried: magi_mission::Carried, created: bool) {
         let Some(m) = self.mission.as_mut() else { return };
-        if dirty {
+        if created {
             m.note(vec![Seg::new(
-                "the project has uncommitted changes: the copy starts from the last commit and does not have them",
+                "no git here: magi made a local repository with a first commit (credential files left out)",
+                Ink::Accent,
+            )]);
+            self.session.branch = magi_git::branch(&self.session.cwd);
+        }
+        if !carried.paths.is_empty() {
+            let n = carried.paths.len();
+            m.note(vec![Seg::new(
+                format!("the copy has the project as it is: {n} uncommitted {} came along", plural(n, "change")),
+                Ink::Muted,
+            )]);
+        }
+        if !carried.left.is_empty() {
+            m.note(vec![Seg::new(
+                format!("kept out of the copy (credentials or not a file): {}", some_paths(&carried.left)),
                 Ink::Accent,
             )]);
         }
-        m.dirty = dirty;
         m.copy = Some(copy);
     }
 

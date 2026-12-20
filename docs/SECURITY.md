@@ -78,7 +78,8 @@ network.
 | S25 | medium | closing the terminal's window did not end magi: Crossterm loops on the end of the file, so the event loop never saw the signal; magi stayed alive with a core at 100%, and a running mission went on with nobody to decide | the keyboard is read in a thread of its own (`magi-tui` · `input`): the event loop always sees the signal and leaves in order | `magi/tests/cli.rs` · `closing_the_terminal_ends_magi` |
 | S24 | high | **agy could write anywhere in every use** (votes, questions, reviews), from day one: `--mode plan` has no effect together with `--disable-slash-commands`, and even alone it does not stop an insistent request (verified: files created inside and outside the folder). The documents described it as "read-only" | agy always runs in a bubblewrap cage (`cage.rs`): read-only disk, writable only its own `~/.gemini` folder (not its settings) and a private temporary one; common keys and credentials hidden. Without bubblewrap agy is not used, and magi says so | `magi-backends` · `cage::nothing_outside_the_writable_folders_changes`, `resolve_skips_missing_programs`, real test |
 
-The rest of the design: the writer works in a copy at the last commit, outside the project
+The rest of the design: the writer works in a copy of the project as it is (last commit plus
+uncommitted changes, without ignored files or files that usually hold credentials), outside the project
 (`~/.local/state/magi/missions`, 0700); the reviewer comes from another family when there is one, and
 reads only; the diff sent to a cloud reviewer has its secrets redacted; SEELE wakes on secrets,
 exfiltration, instructions aimed at models, symbolic links and files that run by themselves (CI,
@@ -146,6 +147,23 @@ says that the tests passed (`only_tests_that_ran_count`).
   note that the request and the code win over it.
 - **The models of a mission are in the cloud**: the copy is read by two or three providers. The writer
   reads the repository as Claude Code opened in the project would.
+- **An approved `MAGI.md` speaks with the user's voice.** Every archangel reads it as part of the
+  request, not as fenced data. That is why it needs `:guide approve`, bound to its SHA-256: a guide
+  that changes, or the one of another repository, is not used until it is approved again. A symbolic
+  link as `MAGI.md` is refused. The files it imports (`@path`, at most 16, inside the repository, no
+  links) are *not* part of the approval: an approved guide that imports a file whose content someone
+  else controls passes that content on.
+- **The copy now has the uncommitted files.** Before, a new file never reached the models unless it
+  was committed; now every file git does not ignore does, except names that usually hold credentials
+  (`.env`, `*.pem`, `*.key`, `id_rsa`…, `router::secret_file`). A secret in a file with another name
+  reaches the copy and the models, as a committed one always did. The uncommitted state is recorded in
+  the copy as a commit that is on no branch; its objects stay in the repository until git prunes them.
+- **A folder without git becomes a repository** when a mission starts there: `git init` and a first
+  commit of what git does not ignore, credential files left out (`router::secret_file`), no remote,
+  never `/` or the home folder. That commit holds the folder's files in `.git`; a file with a secret
+  under another name ends up there too.
+- **Unchanged moves travel without content** (`--find-renames=100%`): the patch says "rename"; the
+  reviewers and SEELE see the paths, not the content, which the user already had.
 - **If magi is killed with SIGKILL** the copy of a running mission stays in
   `~/.local/state/magi/missions`: remove it with `git worktree remove --force <folder>`.
 - **`--ask` and `--vote` do not catch Ctrl+C**: magi leaves, the CLI finishes its reply by itself (within
@@ -153,7 +171,7 @@ says that the tests passed (`only_tests_that_ran_count`).
 
 ## Checks done
 
-- `cargo test --workspace`: 195 tests in 12 crates (units, git on real repositories, flows of the app
+- `cargo test --workspace`: 206 tests in 12 crates (units, git on real repositories, flows of the app
   without a terminal, views at nine sizes, real binary, architecture), no calls to the models.
 - `cargo clippy --workspace --all-targets`: no warnings. `unsafe` code forbidden in the whole workspace
   (`unsafe_code = "deny"`), with a single declared exception in a test.

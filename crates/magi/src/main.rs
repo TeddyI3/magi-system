@@ -22,6 +22,8 @@ const HELP: &str = "magi — a shell with a council of models (through local CLI
                        to apply (a), keep the copy (k) or discard it (x)
   magi --missions      list the archived missions, the newest first
   magi --missions ID   print one mission's report (e.g. dev_261218)
+  magi --guide         the project's guide (MAGI.md): its commands, whether it is approved
+  magi --guide approve approve it as it is: every model of a mission follows it
 
 configuration: $MAGI_CONFIG or ~/.config/magi/magi.toml (never the current folder)";
 
@@ -44,6 +46,9 @@ fn main() -> Result<()> {
     }
     if has("--missions") {
         return cli::missions(&loaded.config, value("--missions").as_deref());
+    }
+    if has("--guide") {
+        return cli::guide(value("--guide").as_deref() == Some("approve"));
     }
     let probe = Probe::detect(&loaded.config.commands);
     loaded.warnings.extend(probe.warnings());
