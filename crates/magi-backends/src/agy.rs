@@ -51,7 +51,7 @@ pub(super) fn argv(model: Option<&str>, call: &Call, prompt: String) -> Vec<Stri
 
 /// agy keeps its login, logs and conversations in `~/.gemini`: that stays
 /// writable, except the files that decide what it is allowed to do.
-fn caged(argv: Vec<String>, home: Option<&Path>, tmp: &Path) -> Vec<String> {
+pub(super) fn caged(argv: Vec<String>, home: Option<&Path>, tmp: &Path) -> Vec<String> {
     let own = home.map(|h| h.join(".gemini")).filter(|p| p.is_dir());
     let frozen: Vec<PathBuf> = own
         .iter()
@@ -78,6 +78,7 @@ pub(super) fn parse(stdout: &str) -> Result<Reply, String> {
     Ok(Reply {
         text,
         input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0),
+        cached_tokens: v["usage"]["cache_read_tokens"].as_u64().unwrap_or(0),
         output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
         denied: denied.len() as u32,
     })
@@ -124,6 +125,7 @@ mod tests {
             workdir: Workdir::Isolated,
             timeout: Duration::from_secs(60),
             tools: crate::Tools::Read,
+            web: false,
             cancel: None,
         };
         let a = argv(None, &call, prompt(&call));

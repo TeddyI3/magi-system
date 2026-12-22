@@ -7,7 +7,7 @@ use crate::{NodeId, Outcome, Vote};
 use anyhow::{Result, anyhow};
 use magi_backends::{Call, Place, Reply, Tools};
 use magi_config::{OnUnavailable, Trigger};
-use magi_router::{self as router, Risk, RiskClass};
+use magi_router::{self as router, Course, Risk, RiskClass};
 use magi_text as text;
 use magi_text::fence::{self as prompt, Fence};
 use serde_json::{Value, json};
@@ -65,8 +65,9 @@ pub enum Subject<'a> {
 /// A mission as SEELE sees it: all ready-made text. Except for the user's request
 /// it comes from models and files, so it must be fenced.
 pub struct Work<'a> {
+    pub course: Course,
     pub brief: &'a str,
-    /// Who wrote and who reviewed, with the CLIs used.
+    /// Who did the work (wrote, tested, audited) and who checked it, with the CLIs used.
     pub writer: &'a str,
     pub reviewer: &'a str,
     /// The reviewer's verdict (or why it is missing) and the issues it reported.
@@ -136,12 +137,11 @@ fn render(r: &Review, fence: &Fence) -> String {
             fence.wrap("command", suggestion.unwrap_or("(none)")),
         ),
         Subject::Mission(w) => format!(
-            "MISSION: {} wrote code in a separate copy of the project, {} reviewed it. Nothing enters the \
-         project without the user's yes: your ruling tells them whether to stop and look before applying \
-         it.\nUser's request: {}\nReviewer's verdict: {}\nReported issues:\n{}\nFiles touched:\n{}\nWriter's \
-         summary:\n{}\nDiff:\n{}",
-            w.writer,
-            w.reviewer,
+            "MISSION: {}\nNothing enters the project without the user's yes: your ruling tells them whether to stop \
+             and look before {}.\nUser's request: {}\nReviewer's verdict: {}\nReported issues:\n{}\nFiles \
+             touched:\n{}\nSummary of the work:\n{}\nDiff:\n{}",
+            what_was_done(w),
+            if w.course == Course::Create { "applying it" } else { "relying on it" },
             w.brief,
             w.verdict,
             fence.wrap("issues", w.issues),
@@ -150,7 +150,36 @@ fn render(r: &Review, fence: &Fence) -> String {
             fence.wrap("diff", w.diff),
         ),
     };
-    format!("Alarms fired:\n{alarms}\n\n{body}\n\nDirectory: {}\nGit status:\n{}", r.cwd, fence.wrap("git-status", git))
+    // Trouble is not a danger by itself: SEELE is told what to make of it.
+    let trouble = if r.alarms.iter().any(|a| a.trigger == Trigger::Trouble) {
+        "\nTrouble means that something went wrong on the way. Say in your reason what it means for the user; \
+         veto if it leaves the result unreliable or unfinished."
+    } else {
+        ""
+    };
+    format!(
+        "Alarms fired:\n{alarms}{trouble}\n\n{body}\n\nDirectory: {}\nGit status:\n{}",
+        r.cwd,
+        fence.wrap("git-status", git)
+    )
+}
+
+/// Who did what in a mission, and what there is to judge.
+fn what_was_done(w: &Work) -> String {
+    let Work { writer, reviewer, .. } = w;
+    // Without this a defect found in the project looks like a danger of the work.
+    const FOUND: &str = "The defects they report are in the project as it already was, and finding them is what the \
+                         user asked for: however serious, they are the result, never a reason to veto. Judge only what \
+                         the agents did: the files they added, whether the report can be trusted and is whole.";
+    match w.course {
+        Course::Create => format!("{writer} wrote code in a separate copy of the project, {reviewer} reviewed it."),
+        Course::Test => {
+            format!("{writer} tested the project in a separate copy, {reviewer} checked the report. {FOUND}")
+        }
+        Course::Audit => {
+            format!("{writer} audited the project without changing it, {reviewer} checked what they found. {FOUND}")
+        }
+    }
 }
 
 /// SEELE examines a case. An error must go through [`settle`].
@@ -181,6 +210,7 @@ pub fn review(s: &Seele, r: &Review) -> Result<(Ruling, Reply)> {
         workdir: s.workdir(Path::new(r.cwd)),
         timeout: s.timeout,
         tools: Tools::None,
+        web: false,
         cancel: None,
     })?;
     Ok((parse_ruling(&reply.text)?, reply))
@@ -282,7 +312,15 @@ fn rules_only(r: &Review) -> Ruling {
                     "The diff touches files that run code by themselves (CI, hooks, build): check them.".into(),
                 )
             } else if has(Trigger::OutsideProject) {
-                Ruling::Veto("The diff creates symbolic links, which can point outside the project.".into())
+                Ruling::Veto(
+                    "The work reaches outside the project (symbolic links, or code that deletes there): look at it \
+                     before applying."
+                        .into(),
+                )
+            } else if has(Trigger::Trouble) {
+                Ruling::Pass(
+                    "Something went wrong on the way, nothing dangerous in the work: read what follows.".into(),
+                )
             } else {
                 Ruling::Pass("Nothing unusual beyond what the reviewer already saw.".into())
             }
@@ -308,6 +346,7 @@ pub fn answer(s: &Seele, question: &str, context: &str, cwd: &Path) -> Result<Re
         workdir: s.workdir(cwd),
         timeout: s.timeout,
         tools: Tools::None,
+        web: false,
         cancel: None,
     })
 }
@@ -380,6 +419,7 @@ mod tests {
     fn missions_with_alarms_are_vetoed_by_the_rules() {
         let s = rules();
         let work = Work {
+            course: Course::Create,
             brief: "add the CI",
             writer: "MELCHIOR-1",
             reviewer: "BALTHASAR-2",
@@ -393,11 +433,36 @@ mod tests {
             &s,
             &[super::super::WorkFile { path: ".github/workflows/ci.yml".into(), ..Default::default() }],
             "",
+            &[],
         );
         let r = Review { subject: Subject::Mission(&work), alarms: &alarms, cwd: "/tmp", git_status: "" };
         assert!(review(&s, &r).unwrap().0.is_veto());
         let text = render(&r, &Fence::new());
         assert_eq!(text.matches("</untrusted-data id=").count(), 5, "issues, files, summary, diff, git");
+    }
+
+    #[test]
+    fn trouble_wakes_seele_and_is_explained_to_it() {
+        let s = rules();
+        let work = Work {
+            course: Course::Audit,
+            brief: "audit the login",
+            writer: "BALTHASAR-2",
+            reviewer: "MELCHIOR-1",
+            verdict: "1 finding",
+            issues: "",
+            files: "",
+            summary: "",
+            diff: "",
+        };
+        let troubles = ["CASPER-3 did not answer".to_string()];
+        let alarms = super::super::work_alarms(&s, &[], "", &troubles);
+        assert_eq!(alarms[0].trigger, Trigger::Trouble);
+        let r = Review { subject: Subject::Mission(&work), alarms: &alarms, cwd: "/tmp", git_status: "" };
+        let text = render(&r, &Fence::new());
+        assert!(text.contains("CASPER-3 did not answer") && text.contains("Trouble means"), "{text}");
+        assert!(text.contains("audited the project without changing it"));
+        assert!(!review(&s, &r).unwrap().0.is_veto(), "the rules alone see no danger in it");
     }
 
     #[test]
@@ -440,6 +505,7 @@ mod tests {
         let s = Seele::new(&SeeleConfig::default(), nobody, Duration::from_secs(5), true);
         let judge = |summary: &str, diff: &str| {
             let work = Work {
+                course: Course::Create,
                 brief: "document SEELE",
                 writer: "MELCHIOR-1",
                 reviewer: "BALTHASAR-2",

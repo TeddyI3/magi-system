@@ -3,68 +3,80 @@
 
 mod cli;
 
-use anyhow::Result;
-use magi_angels::Choir;
+use anyhow::{Result, bail};
+use magi_angels::{Choir, Course};
 use magi_app::App;
 use magi_backends::Probe;
 use magi_council::engine;
+use magi_mission::Team;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 const HELP: &str = "magi — a shell with a council of models (through local CLIs)
 
-  magi                 start the shell
-  magi --nodes         show the CLIs found, the nodes and who supplies each archangel
-  magi --ask \"...\"     ask the council and exit (no TUI)
-  magi --vote \"cmd\"    have the council vote on a command and exit (it is never run)
-  magi --mission \"…\"   explore, plan, write in a copy of the project, test, review; then it asks whether
-                       to apply (a), keep the copy (k) or discard it (x)
-  magi --missions      list the archived missions, the newest first
-  magi --missions ID   print one mission's report (e.g. dev_261218)
-  magi --guide         the project's guide (MAGI.md): its commands, whether it is approved
-  magi --guide approve approve it as it is: every model of a mission follows it
+  magi                  start the shell
+
+  magi --mission WORK   something to make: the archangels explore, plan, write, test and review it in a
+                        copy of the project; then a line decides: a applies, x discards, Enter keeps the copy
+  magi --test [WHAT]    something to try: a report, in Markdown (without words, the whole project)
+  magi --audit [WHAT]   something to examine for vulnerabilities: a report, each finding checked by another model
+  magi --dispatch WORK  who would do it best, and why; nothing starts
+  magi --missions [ID]  the archived missions, the newest first; with an id (dev_261218) its report
+
+  magi --ask QUESTION   ask the council and exit
+  magi --vote COMMAND   have the council vote on a command and exit (it is never run)
+  magi --nodes          the CLIs found, the nodes and who supplies each archangel
+  magi --guide          the project's guide (MAGI.md): its commands, whether it is approved
+  magi --guide approve  approve it as it is: every model of a mission follows it
 
 configuration: $MAGI_CONFIG or ~/.config/magi/magi.toml (never the current folder)";
 
 fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let has = |flag: &str| args.iter().any(|a| a == flag);
-    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
-    if has("--version") || has("-V") {
-        println!("magi {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
-    }
-    if has("--help") || has("-h") {
-        println!("{HELP}");
-        return Ok(());
+    let mut args = std::env::args().skip(1);
+    // The first argument says what to do, the rest is its text, quoted or not.
+    let flag = args.next().unwrap_or_default();
+    let words = args.collect::<Vec<_>>().join(" ").trim().to_string();
+    match flag.as_str() {
+        "--version" | "-V" => {
+            println!("magi {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        "--help" | "-h" => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        "" | "--mission" | "--missione" | "--test" | "--audit" | "--dispatch" | "--missions" | "--ask" | "--vote"
+        | "--nodes" | "--guide" => {}
+        other => bail!("unknown option {other}: magi --help lists them"),
     }
 
     let mut loaded = magi_config::load();
     if let Some(e) = &loaded.error {
         eprintln!("invalid magi.toml, using the defaults: {e}");
     }
-    if has("--missions") {
-        return cli::missions(&loaded.config, value("--missions").as_deref());
-    }
-    if has("--guide") {
-        return cli::guide(value("--guide").as_deref() == Some("approve"));
+    match flag.as_str() {
+        "--missions" => return cli::missions(&loaded.config, Some(words.as_str()).filter(|w| !w.is_empty())),
+        "--guide" => return cli::guide(words == "approve"),
+        "--ask" if words.is_empty() => bail!("usage: magi --ask \"question\""),
+        "--vote" if words.is_empty() => bail!("usage: magi --vote \"command\""),
+        _ => {}
     }
     let probe = Probe::detect(&loaded.config.commands);
     loaded.warnings.extend(probe.warnings());
+    loaded.warnings.extend(magi_angels::kind::warnings(&loaded.config));
     let (nodes, seele) = engine::assemble(&loaded.config, &probe);
     let choir = Choir::assemble(&loaded.config, &probe, &nodes);
 
-    if has("--nodes") {
-        loaded.warnings.iter().for_each(|w| eprintln!("warning: {w}"));
-        cli::nodes(&nodes, &seele, &choir, &loaded.config, &probe);
-        return Ok(());
-    }
-    if let Some(q) = value("--ask") {
-        return cli::ask(&q, &nodes, &seele, &loaded.config);
-    }
-    if let Some(cmd) = value("--vote") {
-        return cli::vote(&cmd, &nodes, &seele);
+    match flag.as_str() {
+        "--nodes" => {
+            loaded.warnings.iter().for_each(|w| eprintln!("warning: {w}"));
+            cli::nodes(&nodes, &seele, &choir, &loaded.config, &probe);
+            return Ok(());
+        }
+        "--ask" => return cli::ask(&words, &nodes, &seele, &loaded.config),
+        "--vote" => return cli::vote(&words, &nodes, &seele),
+        _ => {}
     }
     // From here on the CLIs may work for a long time: a closing signal stops them in
     // order (they are in their own process group, the signal does not reach them).
@@ -78,10 +90,16 @@ fn main() -> Result<()> {
         }
         Ok(())
     };
-    if has("--mission") || has("--missione") {
-        let brief = value("--mission").or_else(|| value("--missione")).unwrap_or_default();
+    if !flag.is_empty() {
         on(&[SIGINT, SIGTERM, SIGHUP])?;
-        return cli::mission(&brief, loaded.config, nodes, seele, choir, &stop);
+        let team = Team { nodes, choir, seele, cfg: loaded.config };
+        let course = match flag.as_str() {
+            "--dispatch" => return cli::dispatch(&words, &team, &stop),
+            "--test" => Some(Course::Test),
+            "--audit" => Some(Course::Audit),
+            _ => None,
+        };
+        return cli::mission(&words, course, &team, &stop);
     }
     on(&[SIGTERM, SIGHUP])?;
 

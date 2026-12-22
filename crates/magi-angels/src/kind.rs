@@ -5,6 +5,8 @@
 //! none, [`Kind::guess`] looks for telling words in the request. The kinds cover the
 //! work on a project and the errands of daily life alike.
 
+use magi_config::Config;
+
 /// The kinds, in the order Metatron reads them: software, knowledge, daily life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -123,6 +125,12 @@ impl Kind {
         }
     }
 
+    /// Is the answer outside the project? Work on software is not: there the agents stay
+    /// without the web, so nothing they read in the files can send them looking for it.
+    pub fn needs_the_web(self) -> bool {
+        !matches!(self, Dev | Fix | Ref | Prf | Tst | Doc | Sec | Cfg | Ops | Dat | Aut | Dsn | Rev | Org)
+    }
+
     pub fn from_code(code: &str) -> Option<Kind> {
         let code = code.trim().to_ascii_lowercase();
         Kind::ALL.into_iter().find(|k| k.code() == code)
@@ -177,6 +185,19 @@ impl Kind {
         }
         KEYWORDS.iter().find(|(_, stems)| has(stems)).map_or(Dev, |(kind, _)| *kind)
     }
+}
+
+/// The kinds that no mission can have, among the strengths in `[skills]`: a typo there would
+/// weigh nothing, in silence.
+pub fn warnings(cfg: &Config) -> Vec<String> {
+    let mut out = Vec::new();
+    for (model, skill) in &cfg.skills {
+        for code in skill.kinds.iter().filter(|c| Kind::from_code(c).is_none()) {
+            let known = Kind::ALL.map(Kind::code).join(", ");
+            out.push(format!("[skills] {model}: no kind is called \"{code}\" (the kinds are {known})"));
+        }
+    }
+    out
 }
 
 /// Telling stems for each kind, most specific first: the first kind with a match wins.
@@ -255,6 +276,18 @@ mod tests {
         }
         assert_eq!(Kind::from_code(" DEV "), Some(Dev));
         assert_eq!(Kind::from_code("r&d"), None);
+    }
+
+    #[test]
+    fn a_strength_that_does_not_exist_is_reported() {
+        assert!(warnings(&Config::default()).is_empty(), "the default skills name real kinds");
+        let mut cfg = Config::default();
+        cfg.skills.insert(
+            "codex".into(),
+            magi_config::Skill { kinds: vec!["dev".into(), "bug".into()], ..Default::default() },
+        );
+        let w = warnings(&cfg);
+        assert!(w.len() == 1 && w[0].contains("codex") && w[0].contains("\"bug\""), "{w:?}");
     }
 
     #[test]

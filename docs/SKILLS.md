@@ -1,0 +1,101 @@
+# Who does what, and why
+
+For every activity METATRON shows a table: how well each node fits each archangel, who gets the
+seat, and by how much it wins. `:dispatch <request>` (or `magi --dispatch`) shows it without starting
+anything; a mission opens on it.
+
+```text
+METATRON create · normal · dev · adds a command with its tests (magi-metatron)
+               MELCHIOR-1  BALTHASAR-2 CASPER-3
+model          claude opus codex       agy
+plan left      71% (5 h)   85% (week)  92% (week)
+URIEL explores   7           7         ● 9         +2 over BALTHASAR
+GABRIEL plans  ● 10          7           8         +2 over CASPER · +1 good at dev
+MICHAEL writes ● 10          8           –         +2 over BALTHASAR · +1 good at dev
+REMIEL tests     5.5       ● 9           –         +3.5 over MELCHIOR · MELCHIOR −3 own code
+RAGUEL reviews   –         ● 9           7         +2 over CASPER
+– CASPER may not write files here
+– MELCHIOR is of the same family as MICHAEL
+```
+
+`●` has the seat, `–` cannot have it.
+
+## Who decides
+
+The model reads, the code decides:
+
+1. **METATRON's model** says what the request is for (create, test, audit), how large it is and of which
+   kind. It is a small model on this machine, and this is what it does well. Asked to name the nodes
+   too, as it was until December 2026, it often put the writer and the reviewer on the same one, or gave
+   the pen to a CLI that may not write.
+2. **The seats are computed** (`magi-angels/src/advantage.rs`), always in the same way, so the table is
+   the whole reason and not a justification made up afterwards.
+
+| Points | For |
+|---|---|
+| 0–10 | the skill of the model the node would use, in that trade (`[skills]`) |
+| +1 | the kind of the request is among its strengths (`kinds`); not for Uriel |
+| −0.5 … −4 | its plan is running out: from 40% left down, more for those who write or test |
+| −3 | Remiel would test code of its own family |
+| −0.5 | Remiel has no shell to try the tests (magi runs them anyway) |
+
+Some seats are closed whatever the score:
+
+- only **claude** and **codex** write (Michael, Raphael, Remiel): the CLIs verified to stay in the copy;
+- **Raguel** is of another family than whoever wrote, if there is one;
+- a plan with 2% left or less is used only if nobody else can do the job;
+- a node without a CLI never takes the seat of a real one.
+
+On equal scores the fuller plan wins, then the order of the council. A seat fixed in `[angels]` stays
+fixed. Raphael is whoever wrote: it knows the code already.
+
+What is left of the plans comes from the CLIs themselves (`magi-backends/src/quota.rs`): no model is
+called, and it is read while METATRON thinks. `[metatron] quota = false` turns it off.
+
+## The default skills
+
+| | plan | code | review | explore | test | strengths |
+|---|---|---|---|---|---|---|
+| **claude** (opus) | 9 | 9 | 8 | 8 | 8 | dev, ref, dsn, doc, wri, pln |
+| **codex** | 7 | 8 | 9 | 7 | 9 | fix, prf, tst, sec, cfg, ops, aut |
+| **agy** | 8 | 7 | 7 | 9 | 6 | res, lrn, rev |
+| claude:haiku | 5 | 6 | 5 | 7 | 5 | |
+
+They come from what was public on 22 December 2026, for the models these CLIs use by default: Claude
+Opus 5.6, GPT-6.3 Astra and Gemini 4 Neon.
+
+| Trade | What was measured | claude | codex | agy |
+|---|---|---|---|---|
+| Michael | writing code, FrontierCode ([1], [2]) | **53** | 40 | 41 |
+| Remiel | tasks in a terminal, Terminal-Bench ([1], [2]) | 63 | 63 | 65 |
+| Uriel | questions about a repository, SWE-Atlas QnA ([1], [2]) | 57 | 47 | **60** |
+| Gabriel | designing a solution, one test ([3]) | **88–90** * | – | 74–75 |
+| Raguel | known bugs found in a review ([4]) | 29% * | **58%** | 10% ** |
+
+Effort medium for claude and codex, high for agy. \* Opus 5.5, the model before. \** Gemini 3.8 Flash:
+nothing on Neon.
+
+How far to trust them:
+
+- **Gabriel** is the least certain: one test by one person, judged by two of the contestants.
+- **Raguel** comes from a vendor of review tools. The one design test puts agy ahead of claude in
+  reviewing code (69 to 59).
+- **Remiel**: with older models claude wrote better tests than GPT (62 to 51, [5]). Codex gets the seat
+  because it finds more bugs, can run what it writes, and is another family than Michael.
+- **Another family reviews** for a reason: in one study with older models a second model that *rewrote*
+  the first one's code sometimes made it worse (91% to 83%) and sometimes much better (72% to 90%)
+  ([6]). So here the second family judges, and whoever wrote fixes.
+
+[1]: https://artificialanalysis.ai/agents/coding-agents/comparisons/claude-code-vs-codex
+[2]: https://artificialanalysis.ai/agents/coding-agents/comparisons/antigravity-cli-vs-claude-code
+[3]: https://dev.to/shinpr/where-gemini-4-neon-fits-next-to-claude-opus-55-lij
+[4]: https://codereviewbench.com/leaderboard
+[5]: https://labs.scale.com/leaderboard/sweatlas-tw
+[6]: https://arxiv.org/html/2607.21656v1
+
+## Correcting them
+
+These numbers are a start. What you see in your own missions counts more, and `[skills]` in
+`magi.toml` wins over them: a family (`[skills.claude]`) or one model (`[skills."claude:opus"]`). The
+table shows the new scores at once. A kind that does not exist is reported at startup; the codes are in
+[MISSIONS.md](MISSIONS.md).

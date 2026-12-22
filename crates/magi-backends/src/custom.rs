@@ -48,6 +48,7 @@ mod tests {
             workdir: Workdir::Isolated,
             timeout: Duration::from_secs(5),
             tools: crate::Tools::None,
+            web: false,
             cancel: None,
         };
         let reply = complete(&spec, &call, Path::new("/")).unwrap();

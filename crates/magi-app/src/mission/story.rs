@@ -1,0 +1,328 @@
+//! What happens during a mission, told: every event becomes state, and a line of the
+//! activity. The view and the commands without a TUI both read it from here.
+
+use super::{AgentRun, DIFF_BYTES, Mission, Stage, Tab, plural, seele_name};
+use crate::view::{Ink, LogEntry, Row, Seg};
+use magi_angels::{AgentEvent, Angel};
+use magi_backends::Place;
+use magi_council::NodeId;
+use magi_council::engine::Responder;
+use magi_council::seele;
+use magi_mission::archive::Archive;
+use magi_mission::{
+    self as mission, Carried, Casting, Course, Event, Outcome, Phase, Report, Review, Severity, Tokens, Trial, Verdict,
+    diff,
+};
+use std::path::PathBuf;
+use std::time::{Instant, SystemTime};
+
+fn verdict_ink(v: Verdict) -> Ink {
+    match v {
+        Verdict::Approve => Ink::Good,
+        Verdict::Changes => Ink::Accent,
+        Verdict::Reject => Ink::Alert,
+    }
+}
+
+fn trial_ink(t: &Trial) -> Ink {
+    match (&t.outcome, t.failed()) {
+        (_, true) => Ink::Alert,
+        (Outcome::Passed, _) => Ink::Good,
+        _ => Ink::Accent,
+    }
+}
+
+/// `no issues`, `1 issue`, `4 issues, 2 serious`.
+fn count_issues(r: &Review) -> String {
+    if r.issues.is_empty() {
+        return "no issues".into();
+    }
+    let all = plural(r.issues.len(), "issue");
+    let serious = r.count(Severity::High);
+    if serious > 0 { format!("{all}, {serious} serious") } else { all }
+}
+
+/// The first few paths, cleaned, and how many more.
+fn some_paths(paths: &[String]) -> String {
+    let shown: Vec<String> = paths.iter().take(4).map(|p| magi_text::one_line(p, 80)).collect();
+    let more = paths.len().saturating_sub(shown.len());
+    if more > 0 { format!("{} and {more} more", shown.join(", ")) } else { shown.join(", ") }
+}
+
+/// `MICHAEL of MELCHIOR-1`, in the node's colour.
+fn who(angel: Angel, id: NodeId) -> Vec<Seg> {
+    vec![
+        Seg::new(angel.name(), Ink::Who(Responder::Node(id))).bold(),
+        Seg::new(format!(" of {}", id.name()), Ink::Muted),
+    ]
+}
+
+fn stage(phase: Phase) -> Stage {
+    match phase {
+        Phase::Casting => Stage::Casting,
+        Phase::Exploring => Stage::Exploring,
+        Phase::Planning => Stage::Planning,
+        Phase::Writing | Phase::Fixing => Stage::Writing,
+        Phase::Testing => Stage::Testing,
+        Phase::Reviewing => Stage::Reviewing,
+        Phase::Auditing => Stage::Auditing,
+        Phase::Checking => Stage::Checking,
+        Phase::Supervising => Stage::Supervising,
+    }
+}
+
+impl Mission {
+    /// A line of the activity.
+    pub(super) fn note(&mut self, segs: Vec<Seg>) {
+        self.timeline.push(LogEntry { at: SystemTime::now(), row: Row::new(segs) });
+    }
+
+    fn remark(&mut self, text: impl Into<String>, ink: Ink) {
+        self.note(vec![Seg::new(text, ink)]);
+    }
+
+    /// The request names earlier missions: what they found comes along.
+    pub fn recalled(&mut self, ids: &[String]) {
+        if !ids.is_empty() {
+            self.remark(format!("what {} found comes along", ids.join(", ")), Ink::Soft);
+        }
+    }
+
+    /// The copy is ready, with what came along from the project and what did not.
+    pub fn prepared(&mut self, copy: PathBuf, carried: &Carried, created: bool) {
+        if created {
+            let text = "no git here: magi made a local repository with a first commit (credential files left out)";
+            self.remark(text, Ink::Accent);
+        }
+        if !carried.paths.is_empty() {
+            let changes = plural(carried.paths.len(), "uncommitted change");
+            self.remark(format!("the copy has the project as it is: {changes} came along"), Ink::Muted);
+        }
+        if !carried.left.is_empty() {
+            let left = some_paths(&carried.left);
+            self.remark(format!("kept out of the copy (credentials or not a file): {left}"), Ink::Accent);
+        }
+        self.copy = Some(copy);
+    }
+
+    /// Something happened. Returns where a model was called, to count the call.
+    pub fn take(&mut self, e: Event) -> Option<Place> {
+        match e {
+            Event::Cast(c) => return self.cast(*c),
+            Event::Agent(e) => return self.agent(e),
+            Event::Phase(phase, round) => {
+                self.round = round;
+                self.stage = stage(phase);
+                if phase == Phase::Fixing {
+                    self.remark(format!("round {round}: fixing what tests and reviews found"), Ink::Soft);
+                }
+            }
+            Event::Explored(f) => {
+                let mut segs = who(Angel::Uriel, f.by);
+                let first = f.facts.first().map(|x| magi_text::one_line(x, 200)).unwrap_or_default();
+                let more = if f.facts.len() > 1 { format!(" · {} more", f.facts.len() - 1) } else { String::new() };
+                segs.push(Seg::new(format!(" explored {}: {first}{more}", f.focus), Ink::Soft));
+                self.note(segs);
+                self.findings.push(f);
+            }
+            Event::Planned { by, plan } => {
+                let mut segs = who(Angel::Gabriel, by);
+                let parts =
+                    if plan.parts.len() > 1 { format!(" in {} parts", plan.parts.len()) } else { String::new() };
+                segs.push(Seg::new(format!(" planned {}{parts}", plural(plan.steps(), "step")), Ink::Soft));
+                self.note(segs);
+                self.plan = Some(plan);
+                self.show(Tab::Plan);
+            }
+            Event::PlanFailed { error } => {
+                let why = magi_text::one_line(&error, 200);
+                self.remark(format!("no plan ({why}): the writer works from the request"), Ink::Accent);
+            }
+            // The models choose the names: cleaned before they reach the terminal.
+            Event::Files(files) => {
+                self.files = files.iter().map(|f| magi_text::one_line(f, 300)).collect();
+                if !self.files.is_empty() && self.reviews.is_empty() {
+                    self.show(Tab::Files);
+                }
+            }
+            Event::Wrote { by, angel, summary, denied } => {
+                let mut segs = who(angel, by);
+                segs.push(Seg::new(format!(" {}", mission::headline(&summary)), Ink::Soft));
+                if denied > 0 {
+                    segs.push(Seg::new(format!(" · {denied} actions denied by the sandbox"), Ink::Privacy));
+                }
+                self.note(segs);
+            }
+            Event::Running(command) => {
+                self.remark(format!("magi runs the tests: {}", magi_text::one_line(&command, 200)), Ink::Soft);
+            }
+            Event::Tested { by, trial, .. } => {
+                let mut segs = match by {
+                    Some(id) => who(Angel::Remiel, id),
+                    None => vec![Seg::new("the same tests again", Ink::Muted)],
+                };
+                segs.push(Seg::new(format!(" {}", trial.headline()), trial_ink(&trial)).bold());
+                self.note(segs);
+                self.trial = Some(trial);
+                if self.course() == Course::Test {
+                    self.show(Tab::Review);
+                }
+            }
+            Event::TestFailed { error, .. } => {
+                self.remark(format!("no report on the tests: {}", magi_text::one_line(&error, 200)), Ink::Accent);
+                self.trial = None;
+            }
+            Event::Reviewed { by, round, review } => {
+                let mut segs = who(Angel::Raguel, by);
+                let verdict = format!(" {} {}", review.verdict.kanji(), review.verdict.label().to_lowercase());
+                segs.push(Seg::new(verdict, verdict_ink(review.verdict)).bold());
+                segs.push(Seg::new(format!(" · {}", count_issues(&review)), Ink::Soft));
+                self.note(segs);
+                self.reviews.push((round, by, review));
+                self.show(Tab::Review);
+            }
+            Event::ReviewFailed { by, error, .. } => {
+                let mut segs = who(Angel::Raguel, by);
+                segs.push(Seg::new(format!(" gave no ruling: {}", magi_text::one_line(&error, 200)), Ink::Alert));
+                self.note(segs);
+            }
+            Event::Audited(r) => {
+                let mut segs = who(Angel::Raguel, r.by);
+                let found = plural(r.issues.len(), "finding");
+                segs.push(Seg::new(format!(" examined {}: {found}", r.area), Ink::Soft));
+                self.note(segs);
+                self.audited.push(r);
+                self.show(Tab::Review);
+            }
+            Event::Checked { by, findings, refuted } => {
+                let mut segs = who(Angel::Raguel, by);
+                let checked = plural(findings, "finding");
+                segs.push(Seg::new(format!(" checked {checked} of the others: {refuted} refuted"), Ink::Soft));
+                self.note(segs);
+            }
+            Event::Alarms(alarms) => {
+                // The usual look is nobody's business: SEELE is silent unless it objects.
+                if !seele::routine(&alarms) {
+                    self.note(vec![seele_name(), Seg::new(format!(" wakes: {}", seele::describe(&alarms)), Ink::Soft)]);
+                }
+                self.alarms = alarms;
+            }
+            Event::Ruled { ruling, place } => {
+                if ruling.is_veto() || !seele::routine(&self.alarms) {
+                    let ink = if ruling.is_veto() { Ink::Seele } else { Ink::Good };
+                    self.note(vec![
+                        seele_name(),
+                        Seg::new(format!(" {} {}", ruling.kanji(), ruling.label().to_lowercase()), ink).bold(),
+                        Seg::new(format!(": {}", ruling.reason()), Ink::Soft),
+                    ]);
+                }
+                self.ruling = Some(ruling);
+                return Some(place);
+            }
+        }
+        None
+    }
+
+    /// The crew is chosen: the page shows why.
+    fn cast(&mut self, c: Casting) -> Option<Place> {
+        let r = &c.reading;
+        self.note(vec![
+            Seg::new("METATRON", Ink::Text).bold(),
+            Seg::new(format!(" reads it as {}", r.label()), Ink::Text),
+            Seg::new(if r.reason.is_empty() { String::new() } else { format!(": {}", r.reason) }, Ink::Soft),
+        ]);
+        let mut seats = Vec::new();
+        for a in c.crew.all() {
+            if !seats.is_empty() {
+                seats.push(Seg::new(" · ", Ink::Muted));
+            }
+            seats.push(Seg::new(a.angel.name(), Ink::Who(Responder::Node(a.id()))).bold());
+            seats.push(Seg::new(format!(" {}", a.node.backend.label()), Ink::Soft));
+        }
+        self.note(seats);
+        if c.crew.same_family() {
+            let text =
+                "whoever did the work and whoever reviews it are of the same family: the cross-check is worth less";
+            self.remark(text, Ink::Accent);
+        }
+        let place = r.place;
+        self.kind = Some(r.kind);
+        self.casting = Some(c);
+        self.show(Tab::Angels);
+        place
+    }
+
+    /// An agent starts, ends, or is replaced.
+    fn agent(&mut self, e: AgentEvent) -> Option<Place> {
+        match e {
+            AgentEvent::Started { id, angel, node, model, task } => {
+                self.agents.push(AgentRun {
+                    id,
+                    angel,
+                    node,
+                    model,
+                    task,
+                    started: Instant::now(),
+                    took: None,
+                    error: None,
+                    tokens: Tokens::default(),
+                });
+                None
+            }
+            AgentEvent::Ended { id, place, error, tokens, .. } => {
+                self.tokens += tokens;
+                if let Some(a) = self.agents.iter_mut().find(|a| a.id == id) {
+                    a.took = Some(a.started.elapsed());
+                    a.error = error.map(|e| magi_text::one_line(&e, 300));
+                    a.tokens = tokens;
+                }
+                Some(place)
+            }
+            AgentEvent::StoodIn { angel, node, model, why } => {
+                let (angel, node, why) = (angel.name(), node.name(), magi_text::one_line(&why, 200));
+                let text = format!(" stands in for {angel} of {node} ({model}): {why}");
+                self.note(vec![seele_name(), Seg::new(text, Ink::Accent)]);
+                Some(Place::Local)
+            }
+        }
+    }
+
+    /// The work is back: from here on the clock is still.
+    pub fn finish(&mut self, report: Report) {
+        self.stage = Stage::Ready;
+        self.ended = Some(self.started.elapsed());
+        self.diff = diff::lines(&report.snapshot.text(), DIFF_BYTES);
+        self.report = Some(report);
+    }
+
+    /// Takes its id in the archive, now that its kind is known.
+    pub fn christen(&mut self, a: &Archive) {
+        if self.name.is_some() {
+            return;
+        }
+        let kind = self.sort();
+        match a.reserve(kind, self.started_at) {
+            Ok(id) => {
+                self.note(vec![
+                    Seg::new(format!("named {id}"), Ink::Accent).bold(),
+                    Seg::new(format!(" · {}", kind.about()), Ink::Soft),
+                ]);
+                self.name = Some(id);
+            }
+            Err(e) => self.remark(format!("no id in the archive: {e}"), Ink::Accent),
+        }
+    }
+
+    /// It is over: `outcome` says how. The archive keeps it, if there is one.
+    pub fn close(&mut self, outcome: String, archive: Option<&Archive>) -> Result<(), String> {
+        self.closed = Some(outcome);
+        self.ended.get_or_insert_with(|| self.started.elapsed());
+        (self.open, self.confirm, self.refused) = (false, false, false);
+        let Some(a) = archive else { return Ok(()) };
+        if self.name.is_none() {
+            self.name = Some(a.reserve(self.sort(), self.started_at)?);
+        }
+        let id = self.name.clone().unwrap_or_default();
+        self.told(&id, |r| a.write(r)).map(|_| ())
+    }
+}

@@ -15,6 +15,16 @@ const C1_ST: char = '\u{9c}';
 /// characters. It keeps newlines, turns tabs into four spaces and, for lines
 /// rewritten with `\r` (progress bars), keeps the last version.
 pub fn clean(s: &str) -> String {
+    strip(s, "    ")
+}
+
+/// The same text for whoever copies it rather than looks at it: tabs stay tabs (a
+/// Makefile, a patch).
+pub fn plain(s: &str) -> String {
+    strip(s, "\t")
+}
+
+fn strip(s: &str, tab: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
@@ -36,7 +46,7 @@ pub fn clean(s: &str) -> String {
             },
             C1_CSI => skip_csi(&mut chars),
             '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => skip_string(&mut chars),
-            '\t' => out.push_str("    "),
+            '\t' => out.push_str(tab),
             '\n' | '\r' => out.push(c),
             c if c.is_control() => {}
             c => out.push(c),
@@ -122,6 +132,7 @@ mod tests {
     #[test]
     fn layout_survives() {
         assert_eq!(clean("a\tb"), "a    b");
+        assert_eq!(plain("all:\n\tcargo b\x1b[1muild"), "all:\n\tcargo build", "a Makefile is copied as it is");
         assert_eq!(clean("line 1\r\nline 2"), "line 1\nline 2");
         assert_eq!(clean("10%\r50%\r100%"), "100%", "progress bar");
         assert_eq!(clean("三賢者 · MAGI"), "三賢者 · MAGI");

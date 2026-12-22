@@ -13,7 +13,7 @@ use std::time::Duration;
 /// The longest wait for a scout: a mission can do without one, it must not hang on it.
 const SCOUT_SECS: u64 = 240;
 
-/// The model that assigns the archangels. `mock` means: no model, highest skill wins.
+/// The model that reads the requests. `mock` means: no model, their words alone.
 #[derive(Debug, Clone)]
 pub struct Metatron {
     pub backend: Backend,
@@ -23,7 +23,7 @@ pub struct Metatron {
 
 impl Metatron {
     pub fn label(&self) -> String {
-        if self.backend.is_mock() { "skill table".into() } else { self.backend.label() }
+        if self.backend.is_mock() { "words only".into() } else { self.backend.label() }
     }
 }
 

@@ -11,7 +11,7 @@
 
 pub mod worktree;
 
-pub use worktree::{Carried, FileStat, Snapshot, Worktree};
+pub use worktree::{Carried, FileStat, Mark, Snapshot, Worktree};
 
 use magi_text as text;
 use std::path::{Path, PathBuf};
@@ -76,6 +76,15 @@ pub fn status(cwd: &Path) -> String {
 /// The main folder of the repository that contains `cwd`.
 pub fn toplevel(cwd: &Path) -> Option<PathBuf> {
     run(cwd, &["rev-parse", "--show-toplevel"]).ok().map(|s| PathBuf::from(s.trim_end_matches('\n')))
+}
+
+/// The files git knows in the project that contains `cwd`, new ones included and ignored
+/// ones not: what a mission would find in its copy.
+pub fn files(cwd: &Path) -> Vec<String> {
+    let dir = toplevel(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    run(&dir, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+        .map(|out| out.split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
+        .unwrap_or_default()
 }
 
 /// Does the repository have changes not recorded in a commit (new files included)?
@@ -190,6 +199,8 @@ mod tests {
         std::fs::write(repo.0.join("b.txt"), "b").unwrap();
         assert!(is_dirty(&repo.0), "a new file counts");
         assert!(status(&repo.0).contains("?? b.txt"));
+        let known = files(&repo.0);
+        assert!(known.len() == 2 && known.contains(&"b.txt".to_string()), "a new file counts: {known:?}");
         let outside = TempDir::new();
         assert!(branch(&outside.0).is_none() && toplevel(&outside.0).is_none());
     }

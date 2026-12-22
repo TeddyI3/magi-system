@@ -35,6 +35,10 @@ impl App {
             self.help = false;
             return;
         }
+        // Whatever is on screen can be copied.
+        if key == Key::F(4) {
+            return self.copy();
+        }
         if self.deliberation.is_some() {
             self.on_deliberation_key(key);
             return;
@@ -138,9 +142,13 @@ impl App {
                 self.echo(&line);
                 self.ask(q);
             }
-            Intent::Mission(brief) => {
+            Intent::Mission { brief, course } => {
                 self.echo(&line);
-                self.start_mission(brief);
+                self.start_mission(brief, course);
+            }
+            Intent::Dispatch(request) => {
+                self.echo(&line);
+                self.dispatch(request);
             }
             Intent::Bypass(cmd) => {
                 self.echo(&line);

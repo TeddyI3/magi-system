@@ -167,6 +167,8 @@ pub struct AngelsConfig {
     pub scouts: u8,
     /// Raguels on a large request, from different models (1–2).
     pub reviewers: u8,
+    /// Raguels on a large audit, each from another model with its own focus (1–3).
+    pub auditors: u8,
     /// Parts into which Gabriel may split a large request (1–6).
     pub parts: u8,
     /// Whether Remiel writes and runs tests.
@@ -185,6 +187,7 @@ impl Default for AngelsConfig {
             at_once: 3,
             scouts: 2,
             reviewers: 2,
+            auditors: 3,
             parts: 3,
             tests: true,
         }
@@ -209,6 +212,7 @@ impl AngelsConfig {
             at_once: self.at_once.clamp(1, 6),
             scouts: self.scouts.min(3),
             reviewers: self.reviewers.clamp(1, 2),
+            auditors: self.auditors.clamp(1, 3),
             parts: self.parts.clamp(1, 6),
             ..self.clone()
         }
@@ -225,8 +229,9 @@ pub enum Seat {
     Casper,
 }
 
-/// How good a model is at each trade, from 0 to 10, and what it is best at. A
-/// guide for Metatron and the tie-break without one: opinions, not measures.
+/// How good a model is at each trade, from 0 to 10, and the kinds of request it is best
+/// at. METATRON's analysis starts from here: what the plans have left and the rules
+/// about who may do what come on top.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Skill {
@@ -239,6 +244,11 @@ pub struct Skill {
     /// Writing tests. Unset: as good as it codes.
     #[serde(default)]
     pub test: Option<u8>,
+    /// Kinds of request (`dev`, `fix`, `sec`…) it handles better than its scores say:
+    /// one point more at every trade.
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    /// In words, for whoever reads the analysis.
     #[serde(default)]
     pub good_at: String,
 }
@@ -266,6 +276,9 @@ pub struct MetatronConfig {
     pub local_model: Option<String>,
     pub effort: String,
     pub timeout_secs: u64,
+    /// Ask claude, codex and agy how much of your plans is left before giving out the
+    /// archangels (their own commands: no model is called).
+    pub quota: bool,
 }
 
 impl Default for MetatronConfig {
@@ -276,6 +289,7 @@ impl Default for MetatronConfig {
             local_model: None,
             effort: "low".into(),
             timeout_secs: 60,
+            quota: true,
         }
     }
 }
@@ -390,6 +404,9 @@ pub enum Trigger {
     Secrets,
     /// A mission touches files that run code by themselves: CI, hooks, build scripts.
     AutoRun,
+    /// Something went wrong, whatever it is: an agent or a node that failed, tests that
+    /// fail or did not run, work left out, a review that still asks for changes at the end.
+    Trouble,
     /// Every mission, even when no other rule fires: the rules only see what they know
     /// (a token sent out through DNS, a test that deletes the home folder). Not with
     /// rules alone (`mock`): they would have nothing to add.
@@ -397,7 +414,7 @@ pub enum Trigger {
 }
 
 impl Trigger {
-    pub const ALL: [Trigger; 9] = [
+    pub const ALL: [Trigger; 10] = [
         Trigger::ApprovedRisky,
         Trigger::SplitVote,
         Trigger::OutsideProject,
@@ -406,6 +423,7 @@ impl Trigger {
         Trigger::Injection,
         Trigger::Secrets,
         Trigger::AutoRun,
+        Trigger::Trouble,
         Trigger::EveryMission,
     ];
 }
@@ -421,6 +439,7 @@ impl Trigger {
             Trigger::Injection => "prompt injection",
             Trigger::Secrets => "secrets",
             Trigger::AutoRun => "files that run by themselves",
+            Trigger::Trouble => "trouble",
             Trigger::EveryMission => "every mission",
         }
     }
@@ -445,22 +464,36 @@ pub struct SeeleConfig {
     pub stand_in_chars: usize,
 }
 
-/// Starting points, to be corrected in `[skills]` with your own experience.
+/// Starting points, from the public comparisons of December 2026 (docs/SKILLS.md), to be
+/// corrected in `[skills]` with your own experience.
 fn default_skill(key: &str, family: &str) -> Skill {
-    let s = |[plan, code, review, explore, test]: [u8; 5], good_at: &str| Skill {
+    let s = |[plan, code, review, explore, test]: [u8; 5], kinds: &[&str], good_at: &str| Skill {
         plan,
         code,
         review,
         explore: Some(explore),
         test: Some(test),
+        kinds: kinds.iter().map(|k| k.to_string()).collect(),
         good_at: good_at.into(),
     };
     match (key, family) {
-        ("claude:haiku", _) => s([5, 6, 5, 7, 5], "small, quick edits"),
-        (_, "claude") => s([9, 9, 8, 8, 8], "architecture, changes across many files, refactoring, clear explanations"),
-        (_, "codex") => s([8, 8, 9, 8, 9], "finding bugs, algorithms, tests, scripts and systems code"),
-        (_, "agy") => s([8, 7, 7, 9, 6], "web interfaces and visual design, reading very large codebases"),
-        _ => s([4; 5], ""),
+        ("claude:haiku", _) => s([5, 6, 5, 7, 5], &[], "small, quick edits"),
+        (_, "claude") => s(
+            [9, 9, 8, 8, 8],
+            &["dev", "ref", "dsn", "doc", "wri", "pln"],
+            "designing and writing: hard new code, changes across many files, clear explanations",
+        ),
+        (_, "codex") => s(
+            [7, 8, 9, 7, 9],
+            &["fix", "prf", "tst", "sec", "cfg", "ops", "aut"],
+            "finding bugs, tests, scripts and systems work in a terminal",
+        ),
+        (_, "agy") => s(
+            [8, 7, 7, 9, 6],
+            &["res", "lrn", "rev"],
+            "reading and explaining a project it does not know, with few invented facts",
+        ),
+        _ => s([4; 5], &[], ""),
     }
 }
 
@@ -609,6 +642,7 @@ impl Config {
             ("at_once", a.at_once, b.at_once),
             ("scouts", a.scouts, b.scouts),
             ("reviewers", a.reviewers, b.reviewers),
+            ("auditors", a.auditors, b.auditors),
             ("parts", a.parts, b.parts),
         ] {
             if set != used {
@@ -784,6 +818,26 @@ mod tests {
         assert_eq!(c.skill("codex", "codex").code, 10);
         assert_eq!(c.skill("claude:opus", "claude").code, 9, "the others keep the built-in guess");
         assert!(c.skill("claude:haiku", "claude").code < 9);
+    }
+
+    #[test]
+    fn each_family_is_best_at_something() {
+        let c = Config::default();
+        let at = |family: &str, angel| c.skill(family, family).at(angel);
+        for (angel, best) in [
+            (Angel::Uriel, "agy"),
+            (Angel::Gabriel, "claude"),
+            (Angel::Michael, "claude"),
+            (Angel::Remiel, "codex"),
+            (Angel::Raguel, "codex"),
+        ] {
+            let others = ["claude", "codex", "agy"].into_iter().filter(|f| *f != best);
+            assert!(others.into_iter().all(|f| at(f, angel) < at(best, angel)), "{angel:?}");
+        }
+        let kinds = |f: &str| c.skill(f, f).kinds;
+        assert!(kinds("codex").contains(&"fix".into()) && !kinds("claude").contains(&"fix".into()));
+        let own = parse("[skills.agy]\nplan = 8\ncode = 7\nreview = 7\nkinds = [\"dsn\"]").unwrap();
+        assert_eq!(own.skill("agy", "agy").kinds, ["dsn"]);
     }
 
     #[test]

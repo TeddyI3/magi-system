@@ -17,8 +17,8 @@ impl App {
             return;
         }
         if magi_router::looks_like_work(&question) {
-            self.screen
-                .say("  tip: to have code written and reviewed by different nodes, use :mission <request>", Ink::Muted);
+            let tip = "  tip: to have code written and reviewed by different nodes, use :mission <request>";
+            self.screen.push(Row::one(tip, Ink::Muted).note());
         }
         let context = self.context();
         let plan = engine::plan_question(
@@ -72,12 +72,15 @@ impl App {
             Responder::Seele => {
                 let why = plan.local_reason.clone().unwrap_or_default();
                 let label = self.supervisor.seele.label();
-                self.screen.push(Row::new(vec![
-                    Seg::new("◆ ROUTER ", Ink::Muted),
-                    Seg::new(format!("{why} → "), Ink::Muted),
-                    Seg::new("SEELE", Ink::Seele).bold(),
-                    Seg::new(format!(" ({label} · local, nothing leaves this machine)"), Ink::Muted),
-                ]));
+                self.screen.push(
+                    Row::new(vec![
+                        Seg::new("◆ ROUTER ", Ink::Muted),
+                        Seg::new(format!("{why} → "), Ink::Muted),
+                        Seg::new("SEELE", Ink::Seele).bold(),
+                        Seg::new(format!(" ({label} · local, nothing leaves this machine)"), Ink::Muted),
+                    ])
+                    .note(),
+                );
             }
             Responder::Node(id) => {
                 let node = self.node(id).clone();
@@ -93,6 +96,7 @@ impl App {
                         Seg::new(format!(" · {} · {}", node.backend.label(), node.backend.place_label()), Ink::Muted),
                     ])
                     .gutter(Ink::Who(plan.responder))
+                    .note()
                     .right(Seg::new(format!("complexity {:.2}", plan.complexity), Ink::Muted)),
                 );
             }
@@ -131,10 +135,9 @@ impl App {
         };
         self.usage.count(place);
         let body = magi_text::clean(&reply.text);
-        self.render_answer(by, &body);
+        self.render_answer(by, &body, magi_text::plain(&reply.text));
         if reply.output_tokens > 0 {
-            let usage = format!("{} tokens in · {} out", reply.input_tokens, reply.output_tokens);
-            self.screen.push(Row::one(usage, Ink::Muted).gutter(Ink::Who(by)));
+            self.screen.push(Row::one(reply.tokens().label(), Ink::Muted).gutter(Ink::Who(by)).note());
         }
         let found = engine::suggestion(&body);
         // The council's answers go through SEELE's rules; its own do not.
@@ -149,9 +152,11 @@ impl App {
         }
     }
 
-    /// The answer line by line, with the speaker's colour on the left edge.
-    fn render_answer(&mut self, by: Responder, body: &str) {
+    /// The answer line by line, with the speaker's colour on the left edge. The first row
+    /// keeps the text as it was written, to copy it.
+    fn render_answer(&mut self, by: Responder, body: &str, source: String) {
         let mut in_code = false;
+        let mut source = Some(source.trim().to_string());
         for raw in body.lines() {
             if raw.trim_start().starts_with("```") {
                 in_code = !in_code;
@@ -159,7 +164,11 @@ impl App {
             }
             let row =
                 if in_code { Row::new(vec![Seg::new(format!(" {raw} "), Ink::Code)]) } else { view::markdown(raw) };
-            self.screen.push(row.gutter(Ink::Who(by)));
+            let row = row.gutter(Ink::Who(by));
+            self.screen.push(match source.take() {
+                Some(text) => row.source(text),
+                None => row,
+            });
         }
     }
 }

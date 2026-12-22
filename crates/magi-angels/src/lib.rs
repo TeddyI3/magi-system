@@ -1,24 +1,31 @@
 //! The archangels: the agents that carry out a mission. Each one is a trade, the same
 //! for every model; a node of the council supplies the model behind it.
 //!
-//! - [`casting`]: which node supplies which archangel, and how many are needed;
+//! - [`reading`]: METATRON reads the request: what it is for, how large, of which kind;
+//! - [`advantage`]: how well each node fits each archangel, and by how much the best wins;
+//! - [`casting`]: the crew that comes out of the two, and how many agents are needed;
 //! - [`choir`]: what is decided at startup: Metatron, and the models that a node
 //!   uses for some of its archangels;
 //! - [`host`]: the agents at work: several at once up to a cap, one writer at a time.
 //!
 //! What they are asked to do belongs to the mission (`magi-mission`).
 
+pub mod advantage;
 pub mod casting;
 pub mod choir;
 pub mod host;
 pub mod kind;
+pub mod reading;
 pub mod stand_in;
 
-pub use casting::{Casting, Size, cast};
+pub use advantage::{Analysis, Choice, Fit, Standing};
+pub use casting::{Casting, cast};
 pub use choir::{Choir, Metatron};
-pub use host::{AgentEvent, Host, Order};
+pub use host::{AgentEvent, Desk, Host, Order};
 pub use kind::Kind;
 pub use magi_config::Angel;
+pub use magi_router::Course;
+pub use reading::{Reading, Request, Size};
 pub use stand_in::StandIn;
 
 use magi_backends::Tools;
@@ -94,11 +101,12 @@ pub struct Crew {
     pub uriel: Vec<Agent>,
     /// `None` when the request is small enough to go straight to the code.
     pub gabriel: Option<Agent>,
-    pub michael: Agent,
-    pub raphael: Agent,
-    /// `None` when the request is small, or tests are switched off.
+    /// `None` when nothing is written: a test, an audit.
+    pub michael: Option<Agent>,
+    pub raphael: Option<Agent>,
+    /// `None` when the request is small, or tests are switched off. Leads a test.
     pub remiel: Option<Agent>,
-    /// The reviewers: at least one.
+    /// The reviewers, or the auditors. Empty only for a small test.
     pub raguel: Vec<Agent>,
     pub rounds: u8,
     /// Parts into which the plan may be split, at most.
@@ -106,14 +114,33 @@ pub struct Crew {
 }
 
 impl Crew {
+    pub(crate) fn empty() -> Crew {
+        Crew {
+            uriel: Vec::new(),
+            gabriel: None,
+            michael: None,
+            raphael: None,
+            remiel: None,
+            raguel: Vec::new(),
+            rounds: 1,
+            parts: 1,
+        }
+    }
+
     /// Everybody, in the order in which they work.
     pub fn all(&self) -> impl Iterator<Item = &Agent> {
         self.uriel
             .iter()
             .chain(&self.gabriel)
-            .chain([&self.michael, &self.raphael])
+            .chain(&self.michael)
+            .chain(&self.raphael)
             .chain(&self.remiel)
             .chain(&self.raguel)
+    }
+
+    /// Who does the work the others judge: Michael, or Remiel when nothing is written.
+    pub fn lead(&self) -> Option<&Agent> {
+        self.michael.as_ref().or(self.remiel.as_ref())
     }
 
     /// The archangels that a node supplies.
@@ -123,9 +150,10 @@ impl Crew {
         out
     }
 
-    /// Every reviewer is of the writer's family: the cross-check is worth less.
+    /// Every reviewer is of the family of whoever did the work: the cross-check is worth less.
     pub fn same_family(&self) -> bool {
-        let family = self.michael.node.backend.family();
-        !self.michael.is_mock() && self.raguel.iter().all(|r| r.node.backend.family() == family)
+        let Some(lead) = self.lead().filter(|l| !l.is_mock() && !self.raguel.is_empty()) else { return false };
+        let family = lead.node.backend.family();
+        self.raguel.iter().all(|r| r.node.backend.family() == family)
     }
 }

@@ -7,12 +7,13 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use magi_text::ids;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 /// Beyond this amount the output is thrown away (the CLI keeps running).
@@ -34,6 +35,8 @@ pub struct Output {
     pub stdout: String,
     pub stderr: String,
     pub ok: bool,
+    /// The exit code; `None` when a signal ended the program.
+    pub code: Option<i32>,
 }
 
 /// A CLI to start: program and arguments, text for stdin, folder, time limit,
@@ -70,7 +73,8 @@ impl<'a> Job<'a> {
     }
 }
 
-pub fn run(job: &Job) -> Result<Output> {
+/// The command of a job, with the environment every CLI gets.
+fn command(job: &Job) -> Result<Command> {
     let (prog, args) = job.argv.split_first().ok_or_else(|| anyhow!("empty command"))?;
     let mut cmd = Command::new(prog);
     for var in API_KEY_VARS {
@@ -87,6 +91,12 @@ pub fn run(job: &Job) -> Result<Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
+    Ok(cmd)
+}
+
+pub fn run(job: &Job) -> Result<Output> {
+    let mut cmd = command(job)?;
+    let prog = &job.argv[0];
     let mut child = cmd.spawn().with_context(|| format!("starting {prog}"))?;
     let group = child.id();
 
@@ -119,7 +129,43 @@ pub fn run(job: &Job) -> Result<Output> {
     // Children left behind with the pipes open would block the reading.
     kill_group(group);
     let join = |h: Option<std::thread::JoinHandle<String>>| h.and_then(|h| h.join().ok()).unwrap_or_default();
-    Ok(Output { stdout: join(out), stderr: join(err), ok: status.success() })
+    Ok(Output { stdout: join(out), stderr: join(err), ok: status.success(), code: status.code() })
+}
+
+/// For a CLI that works as a server and leaves when its input ends (`codex app-server`):
+/// sends the job's text, keeps the input open and waits for the first line that `found`
+/// recognises; then the whole group is stopped. `None` if no such line arrives in time.
+pub fn first_line(job: &Job, found: impl Fn(&str) -> bool) -> Result<Option<String>> {
+    let mut cmd = command(job)?;
+    let mut child = cmd.stderr(Stdio::null()).spawn().with_context(|| format!("starting {}", job.argv[0]))?;
+    let mut input = child.stdin.take();
+    if let (Some(text), Some(pipe)) = (job.stdin, input.as_mut()) {
+        // A few short lines: they fit in the pipe, the write cannot block.
+        let _ = pipe.write_all(text.as_bytes()).and_then(|()| pipe.flush());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(out) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let lines = std::io::BufReader::new(out.take(MAX_OUTPUT)).lines();
+            lines.map_while(|l| l.ok()).take_while(|l| tx.send(l.clone()).is_ok()).for_each(drop);
+        });
+    }
+    let end = Instant::now() + job.timeout;
+    let line = loop {
+        if job.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) || Instant::now() >= end {
+            break None;
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(line) if found(&line) => break Some(line),
+            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break None,
+        }
+    };
+    drop(input);
+    kill_group(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(line)
 }
 
 fn capped_reader<R: Read + Send + 'static>(pipe: R) -> std::thread::JoinHandle<String> {
@@ -230,6 +276,20 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(2500));
         assert!(!marker.exists(), "the grandchild process survived");
+    }
+
+    #[test]
+    fn a_server_is_heard_with_its_input_open_and_then_stopped() {
+        // It answers only while its input is open, like `codex app-server`.
+        let argv = sh("read q; echo noise; echo \"answer to $q\"; sleep 30");
+        let job = Job::new(&argv, Path::new("/"), Duration::from_secs(10)).stdin("7\n");
+        let start = Instant::now();
+        assert_eq!(first_line(&job, |l| l.starts_with("answer")).unwrap().as_deref(), Some("answer to 7"));
+        assert!(start.elapsed() < Duration::from_secs(5), "it does not wait for the server to leave");
+        let silent = Job::new(&argv, Path::new("/"), Duration::from_millis(300)).stdin("7\n");
+        assert!(first_line(&silent, |l| l == "never").unwrap().is_none());
+        let gone = sh("echo bye");
+        assert!(first_line(&Job::new(&gone, Path::new("/"), Duration::from_secs(5)), |_| false).unwrap().is_none());
     }
 
     #[test]

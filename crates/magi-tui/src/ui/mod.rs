@@ -9,7 +9,7 @@
 //!
 //! - `transcript`, `prompt`: the shell
 //! - `vote`: the council deciding on a command, on the whole screen
-//! - `mission`: a mission, page by page
+//! - `mission`, `pages`: a mission: its frame and its six pages
 //! - `council`: the side panel (SEELE, the three nodes, the log)
 //! - `help`: the keys and the commands
 //! - `text`, `widgets`, `glyphs`: wrapping, hexagons, boxes, large writing
@@ -18,8 +18,9 @@ mod council;
 mod glyphs;
 mod help;
 mod mission;
+mod pages;
 mod prompt;
-mod text;
+pub(crate) mod text;
 mod transcript;
 mod vote;
 mod widgets;
@@ -80,7 +81,7 @@ pub fn draw(f: &mut Frame, app: &App, tick: u64, meters: &Meters) -> Limits {
 
     // A line of air under the header, when there is room.
     let air = (body.height > 22) as u16;
-    let side = app.screen.show_council && body.width >= PANEL_MIN_WIDTH;
+    let side = app.screen.show_council && body.width >= PANEL_MIN_WIDTH && !app.help;
     let [main, panel] = if side {
         Layout::horizontal([
             Constraint::Min(40),
@@ -144,19 +145,20 @@ fn footer(f: &mut Frame, v: &View, area: Rect) {
     let keys: &[(&str, &str)] = if app.help {
         &[("any key", "back")]
     } else if app.shown().is_some() {
-        &[("1-6 Tab", "pages"), ("↑↓ PgUp PgDn", "scroll"), ("Esc", "back to the shell")]
+        &[("1-6 Tab", "pages"), ("↑↓ PgUp PgDn", "scroll"), ("F4", "copy"), ("Esc", "back to the shell")]
     } else if app.running.is_some() {
-        &[("Ctrl+C", "interrupt"), ("PgUp PgDn", "scroll"), ("F2", "council"), ("F3", "mission")]
+        &[("Ctrl+C", "interrupt"), ("PgUp PgDn", "scroll"), ("F4", "copy"), ("F2", "council"), ("F3", "mission")]
     } else if app.mission.is_some() {
-        &[("F3", "mission"), ("F1", "help"), ("F2", "council"), ("??", "ask"), ("Ctrl+D", "quit")]
+        &[("F3", "mission"), ("F1", "help"), ("F4", "copy"), ("F2", "council"), ("??", "ask"), ("Ctrl+D", "quit")]
     } else {
         &[
             ("F1", "help"),
             ("??", "ask"),
-            (":mission", "delegate"),
+            (":mission :test :audit", "delegate"),
+            ("F4", "copy"),
             ("F3", "last mission"),
-            ("!", "skip the council"),
             ("F2", "council"),
+            ("!", "skip the council"),
             ("Ctrl+D", "quit"),
         ]
     };
@@ -371,8 +373,13 @@ mod tests {
         type_line(&mut a, ":mission write a note about everything that matters in this project, at length");
         everywhere(&a);
         settle(&mut a, |a| a.mission.as_ref().is_some_and(|m| m.stage == Stage::Ready));
+        // Where it opens: who does what, and why.
+        a.on_key(Key::Char('2'));
+        for part in ["METATRON create · normal", "GABRIEL plans", "RAGUEL reviews", "✓ URIEL", "AGENTS"] {
+            assert!(everywhere(&a).contains(part), "{part} is missing:\n{}", screen(&a, 150, 46));
+        }
         for (key, expected) in [
-            ('1', "archangels by skill table"),
+            ('1', "METATRON reads it as create · normal"),
             ('2', "what tests and reviews found"),
             ('3', "STEPS"),
             ('4', "MISSION-DEMO.md"),
@@ -397,6 +404,17 @@ mod tests {
         let text = everywhere(&a);
         assert!(text.contains(&format!("MISSION {name}")) && text.contains("discarded"), "{text}");
         assert!(text.contains("ARCHIVE") && !text.contains("apply to the project"), "{text}");
+
+        // An audit has other steps, and nothing to decide.
+        type_line(&mut a, "");
+        a.on_key(Key::Esc);
+        type_line(&mut a, ":audit");
+        settle(&mut a, |a| a.mission.is_none());
+        let text = everywhere(&a);
+        for part in ["● audit ━━ ● check ━━ ◆ report", "2 low problems", "confirmed by", "EXAMINED"] {
+            assert!(text.contains(part), "{part} is missing:\n{text}");
+        }
+        assert!(!text.contains("apply") && !text.contains("nobody reviewed"), "{text}");
 
         // A later session reads it back from the archive.
         let mut later = app(&state);

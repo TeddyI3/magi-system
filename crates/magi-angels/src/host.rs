@@ -4,9 +4,10 @@
 
 use crate::stand_in::StandIn;
 use crate::{Agent, Angel};
-use magi_backends::{Call, Place, Reply, Tools, Workdir};
+use magi_backends::{Call, Place, Reply, Tokens, Tools, Workdir};
 use magi_council::NodeId;
 use serde_json::Value;
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError, RwLock};
@@ -32,8 +33,12 @@ pub enum AgentEvent {
     },
     Ended {
         id: u32,
+        angel: Angel,
+        node: NodeId,
         place: Place,
         error: Option<String>,
+        /// What its calls cost.
+        tokens: Tokens,
     },
     /// The agent's CLI failed for a technical reason: SEELE's local model does its work.
     StoodIn {
@@ -55,6 +60,27 @@ pub struct Host<'a> {
     files: RwLock<()>,
     next: AtomicU32,
     stand_in: Option<StandIn>,
+    web: bool,
+}
+
+/// An agent's place of work while its turn lasts: it calls its model from here, and what
+/// the calls cost is written down.
+pub struct Desk<'d> {
+    host: &'d Host<'d>,
+    agent: &'d Agent,
+    spent: Cell<Tokens>,
+}
+
+impl Desk<'_> {
+    /// One call to the agent's model, inside the copy. If the CLI fails for a technical
+    /// reason, SEELE's local model stands in.
+    pub fn call(&self, order: &Order) -> Result<Reply, String> {
+        let reply = self.host.call(self.agent, order)?;
+        let mut spent = self.spent.get();
+        spent += reply.tokens();
+        self.spent.set(spent);
+        Ok(reply)
+    }
 }
 
 impl<'a> Host<'a> {
@@ -72,7 +98,14 @@ impl<'a> Host<'a> {
             files: RwLock::new(()),
             next: AtomicU32::new(1),
             stand_in: None,
+            web: false,
         }
+    }
+
+    /// Lets the agents search the web, where their CLI can: for requests that are research.
+    pub fn with_web(mut self, web: bool) -> Host<'a> {
+        self.web = web;
+        self
     }
 
     /// SEELE's local model, to stand in for an agent whose CLI fails.
@@ -86,7 +119,12 @@ impl<'a> Host<'a> {
     }
 
     /// Has `agent` do `job`, waiting for its turn on the files.
-    pub fn send<T>(&self, agent: &Agent, task: &str, job: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    pub fn send<T>(
+        &self,
+        agent: &Agent,
+        task: &str,
+        job: impl FnOnce(&Desk) -> Result<T, String>,
+    ) -> Result<T, String> {
         // One of the two guards is taken, and kept until the end.
         let (_alone, _beside);
         if agent.tools() == Tools::Edit {
@@ -105,14 +143,20 @@ impl<'a> Host<'a> {
             model: agent.node.backend.label(),
             task: task.to_string(),
         });
-        let out = job();
-        (self.emit)(AgentEvent::Ended { id, place: agent.node.backend.place(), error: out.as_ref().err().cloned() });
+        let desk = Desk { host: self, agent, spent: Cell::default() };
+        let out = job(&desk);
+        (self.emit)(AgentEvent::Ended {
+            id,
+            angel: agent.angel,
+            node: agent.id(),
+            place: agent.node.backend.place(),
+            error: out.as_ref().err().cloned(),
+            tokens: desk.spent.get(),
+        });
         out
     }
 
-    /// One call to the agent's model, inside the copy. To be used in a `job` of [`Host::send`].
-    /// If the CLI fails for a technical reason, SEELE's local model stands in.
-    pub fn call(&self, agent: &Agent, order: &Order) -> Result<Reply, String> {
+    fn call(&self, agent: &Agent, order: &Order) -> Result<Reply, String> {
         let first = self.call_own(agent, order);
         let (Err(error), Some(local)) = (&first, &self.stand_in) else { return first };
         if self.cancelled() || !StandIn::may_take_over(error) || agent.node.backend.label() == local.label() {
@@ -141,6 +185,7 @@ impl<'a> Host<'a> {
                 workdir: Workdir::Project(self.folder),
                 timeout: node.timeout,
                 tools: agent.tools(),
+                web: self.web,
                 cancel: Some(self.cancel),
             })
             .map_err(|e| format!("{}: {e:#}", agent.name()))
@@ -196,7 +241,7 @@ mod tests {
         let (readers, writers) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let seen = Mutex::new((0, 0, false));
         host.together(&agents, |_, a| {
-            host.send(a, "x", || {
+            host.send(a, "x", |_| {
                 let mine = if a.angel.writes() { &writers } else { &readers };
                 mine.fetch_add(1, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(20));
@@ -235,9 +280,9 @@ mod tests {
             i
         });
         assert_eq!(out, [0, 1, 2]);
-        assert!(host.send(&agent(Angel::Uriel), "x", || Ok(())).is_ok());
+        assert!(host.send(&agent(Angel::Uriel), "x", |_| Ok(())).is_ok());
         cancel.store(true, Ordering::Relaxed);
-        assert!(host.send(&agent(Angel::Uriel), "x", || Ok(())).is_err());
+        assert!(host.send(&agent(Angel::Uriel), "x", |_| Ok(())).is_err());
         assert_eq!(*events.lock().unwrap(), 2, "started and ended, once");
     }
 
@@ -256,14 +301,19 @@ mod tests {
         let spec = magi_backends::CommandSpec { argv: vec!["magi-no-such-program".into()], stdin: true, local: false };
         broken.node.backend = Backend::Cmd { name: "none".into(), spec };
         let order = Order { system: "review", user: "the diff", schema: None };
-        let reply = host.call(&broken, &order);
+        let reply = host.send(&broken, "the diff", |desk| desk.call(&order));
         let text = reply.expect("the stand-in answers").text;
         assert!(text.contains("the diff") && text.contains("You stand in"), "{text}");
         let seen = events.lock().unwrap();
         assert!(seen.iter().any(|e| matches!(e, AgentEvent::StoodIn { angel: Angel::Raguel, .. })));
+        assert!(
+            seen.iter().any(|e| matches!(e, AgentEvent::Ended { tokens, .. } if tokens.output > 0)),
+            "what the calls cost is told at the end"
+        );
         drop(seen);
 
         let alone = Host::new(Path::new("/"), 1, &cancel, &|_| {});
-        assert!(alone.call(&broken, &order).is_err(), "without a stand-in the error stays");
+        let left = alone.send(&broken, "the diff", |desk| desk.call(&order));
+        assert!(left.is_err(), "without a stand-in the error stays");
     }
 }

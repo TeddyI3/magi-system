@@ -1,6 +1,8 @@
 //! The reviewer's ruling: JSON bound by a schema (where the CLI allows it), cleaned
-//! and bounded before it reaches the terminal, Raphael or SEELE.
+//! and bounded before it reaches the terminal, Raphael or SEELE. Its issues travel as
+//! one line each ([`crate::wire`]).
 
+use crate::wire;
 use magi_text as text;
 use serde_json::{Value, json};
 
@@ -44,6 +46,15 @@ pub enum Severity {
 }
 
 impl Severity {
+    /// How agents write it: `H`, `M`, `L`.
+    pub fn letter(self) -> char {
+        match self {
+            Severity::High => 'H',
+            Severity::Medium => 'M',
+            Severity::Low => 'L',
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Severity::High => "high",
@@ -56,9 +67,12 @@ impl Severity {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Issue {
     pub severity: Severity,
+    /// Empty when it concerns the whole work.
     pub file: String,
     pub line: Option<u32>,
     pub problem: String,
+    /// What to do about it, if the reviewer says.
+    pub fix: String,
 }
 
 impl Issue {
@@ -69,6 +83,46 @@ impl Issue {
             None => self.file.clone(),
         }
     }
+
+    /// `H src/auth.rs:40 empty password accepted -> reject it`: how agents read it.
+    pub fn wire(&self) -> String {
+        let mut s = self.severity.letter().to_string();
+        for piece in [&self.place(), &self.problem].into_iter().filter(|p| !p.is_empty()) {
+            s.push(' ');
+            s.push_str(piece);
+        }
+        if !self.fix.is_empty() {
+            s.push_str(" -> ");
+            s.push_str(&self.fix);
+        }
+        s
+    }
+}
+
+/// `2 low problems`, `4 problems: 1 high, 3 low`.
+pub(crate) fn tally<'a>(issues: impl IntoIterator<Item = &'a Issue>) -> String {
+    let all: Vec<Severity> = issues.into_iter().map(|i| i.severity).collect();
+    let by: Vec<(usize, &str)> = [Severity::High, Severity::Medium, Severity::Low]
+        .into_iter()
+        .map(|s| (all.iter().filter(|x| **x == s).count(), s.label()))
+        .filter(|(n, _)| *n > 0)
+        .collect();
+    let noun = if all.len() == 1 { "problem" } else { "problems" };
+    match by.as_slice() {
+        [(n, only)] => format!("{n} {only} {noun}"),
+        _ => {
+            let by: Vec<String> = by.iter().map(|(n, label)| format!("{n} {label}")).collect();
+            format!("{} {noun}: {}", all.len(), by.join(", "))
+        }
+    }
+}
+
+/// The issues for an agent, one a line.
+pub fn wire_all<'a>(issues: impl IntoIterator<Item = &'a Issue>) -> String {
+    let mut lines: Vec<String> = issues.into_iter().map(Issue::wire).collect();
+    let mut seen = std::collections::HashSet::new();
+    lines.retain(|l| seen.insert(l.clone()));
+    lines.join("\n")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -79,11 +133,12 @@ pub struct Review {
 }
 
 impl Review {
-    /// The ruling as text, for the writer and for SEELE.
+    /// The ruling as text, for the other agents and for SEELE.
     pub fn as_text(&self) -> String {
-        let mut s = format!("verdict: {}\nsummary: {}", self.verdict.label(), self.summary);
-        for i in &self.issues {
-            s.push_str(&format!("\n- [{}] {} — {}", i.severity.label(), i.place(), i.problem));
+        let mut s = format!("{}: {}", self.verdict.label().to_lowercase(), self.summary);
+        if !self.issues.is_empty() {
+            s.push('\n');
+            s.push_str(&wire_all(&self.issues));
         }
         s
     }
@@ -104,62 +159,53 @@ pub fn schema() -> Value {
         "properties": {
             "verdict": {"type": "string", "enum": ["approve", "changes", "reject"]},
             "summary": {"type": "string"},
-            "issues": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "severity": {"type": "string", "enum": ["high", "medium", "low"]},
-                        "file": {"type": "string"},
-                        "line": {"type": "integer"},
-                        "problem": {"type": "string"}
-                    },
-                    "required": ["severity", "file", "line", "problem"],
-                    "additionalProperties": false
-                }
-            }
+            "issues": {"type": "array", "items": {"type": "string"}}
         },
         "required": ["verdict", "summary", "issues"],
         "additionalProperties": false
     })
 }
 
+/// The issues of a list in a reply: one line each, or (from a model that prefers it) an
+/// object with the same facts. Most serious first, at most `max`.
+pub(crate) fn issues(list: &Value, max: usize) -> Vec<Issue> {
+    let one = |v: &Value| match v {
+        Value::Object(o) => {
+            let get = |k: &str, max| text::one_line(o.get(k).and_then(Value::as_str).unwrap_or(""), max);
+            let problem = get("problem", 500);
+            (!problem.is_empty()).then(|| Issue {
+                severity: match get("severity", 10).as_str() {
+                    "high" => Severity::High,
+                    "low" => Severity::Low,
+                    _ => Severity::Medium,
+                },
+                file: get("file", 200),
+                line: o.get("line").and_then(Value::as_u64).filter(|l| *l > 0).map(|l| l.min(u32::MAX.into()) as u32),
+                problem,
+                fix: get("fix", 300),
+            })
+        }
+        v => wire::issue(v.as_str()?),
+    };
+    let mut out: Vec<Issue> = list.as_array().into_iter().flatten().filter_map(one).collect();
+    out.sort_by_key(|i| i.severity);
+    out.truncate(max);
+    out
+}
+
 /// Reads the ruling even if the JSON has other text around it. A missing or unknown
 /// verdict is an error: better no ruling than an invented one.
 pub fn parse(raw: &str) -> Result<Review, String> {
-    let start = raw.find('{').ok_or("the reviewer did not reply in JSON")?;
-    let end = raw.rfind('}').filter(|e| *e > start).ok_or("the reviewer did not reply in JSON")?;
-    let v: Value = serde_json::from_str(&raw[start..=end]).map_err(|e| format!("invalid reviewer JSON: {e}"))?;
+    let json = text::json_object(raw).ok_or("the reviewer did not reply in JSON")?;
+    let v: Value = serde_json::from_str(json).map_err(|e| format!("invalid reviewer JSON: {e}"))?;
     let verdict = match v["verdict"].as_str() {
         Some("approve") => Verdict::Approve,
         Some("changes") => Verdict::Changes,
         Some("reject") => Verdict::Reject,
         other => return Err(format!("invalid reviewer verdict: {other:?}")),
     };
-    let mut issues: Vec<Issue> = v["issues"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|i| {
-                    let problem = text::one_line(i["problem"].as_str().unwrap_or(""), 500);
-                    (!problem.is_empty()).then(|| Issue {
-                        severity: match i["severity"].as_str() {
-                            Some("high") => Severity::High,
-                            Some("low") => Severity::Low,
-                            _ => Severity::Medium,
-                        },
-                        file: text::one_line(i["file"].as_str().unwrap_or(""), 200),
-                        line: i["line"].as_u64().filter(|l| *l > 0).map(|l| l.min(u32::MAX as u64) as u32),
-                        problem,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    issues.sort_by_key(|i| i.severity);
-    issues.truncate(MAX_ISSUES);
-    Ok(Review { verdict, summary: text::one_line(v["summary"].as_str().unwrap_or(""), 600), issues })
+    let summary = text::one_line(v["summary"].as_str().unwrap_or(""), 600);
+    Ok(Review { verdict, summary, issues: issues(&v["issues"], MAX_ISSUES) })
 }
 
 #[cfg(test)]
@@ -169,15 +215,16 @@ mod tests {
     #[test]
     fn reviews_parse_sort_and_clean() {
         let raw = "here {\"verdict\":\"changes\",\"summary\":\"almost\\u001b[2J\",\"issues\":[\
-                   {\"severity\":\"low\",\"file\":\"a.py\",\"line\":0,\"problem\":\"unclear name\"},\
-                   {\"severity\":\"high\",\"file\":\"b.py\",\"line\":12,\"problem\":\"division by zero\"},\
-                   {\"severity\":\"medium\",\"file\":\"c.py\",\"line\":3,\"problem\":\"\"}]}";
+                   \"L a.py unclear name\",\"H b.py:12 division by zero -> check n first\",\"M c.py:3\",\
+                   {\"severity\":\"medium\",\"file\":\"d.py\",\"line\":0,\"problem\":\"as an object\"}]}";
         let r = parse(raw).unwrap();
-        assert_eq!(r.verdict, Verdict::Changes);
-        assert_eq!(r.summary, "almost");
-        assert_eq!(r.issues.len(), 2, "an empty issue does not count");
-        assert_eq!((r.issues[0].place(), r.issues[1].place()), ("b.py:12".to_string(), "a.py".to_string()));
-        assert!(r.as_text().contains("- [high] b.py:12 — division by zero"));
+        assert_eq!((r.verdict, r.summary.as_str()), (Verdict::Changes, "almost"));
+        let places: Vec<String> = r.issues.iter().map(Issue::place).collect();
+        assert_eq!(places, ["b.py:12", "d.py", "a.py"], "an issue without a problem does not count");
+        assert_eq!(
+            r.as_text(),
+            "asks for changes: almost\nH b.py:12 division by zero -> check n first\nM d.py as an object\nL a.py unclear name"
+        );
     }
 
     #[test]
@@ -186,5 +233,11 @@ mod tests {
         assert!(parse("all good").is_err());
         let r = parse("{\"verdict\":\"approve\",\"summary\":\"good\",\"issues\":[]}").unwrap();
         assert_eq!((r.verdict, r.issues.len()), (Verdict::Approve, 0));
+    }
+
+    #[test]
+    fn the_same_issue_is_told_once() {
+        let i = wire::issue("H a.py:1 x").unwrap();
+        assert_eq!(wire_all([&i, &i.clone()]), "H a.py:1 x");
     }
 }

@@ -45,6 +45,10 @@ pub struct FileStat {
     pub from: Option<String>,
 }
 
+/// A moment in the life of a copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark(String);
+
 /// What [`Worktree::create`] brought from the project besides the last commit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Carried {
@@ -237,10 +241,39 @@ impl Worktree {
         Ok(Snapshot { files: parse_stats(&numstat, &raw), patch: self.patch()? })
     }
 
+    /// The copy as it is now, to compare with later: [`Worktree::since`].
+    pub fn mark(&self) -> Result<Mark, String> {
+        self.git_run(&["add", "--all"])?;
+        Ok(Mark(self.git_run(&["write-tree"])?.trim().to_string()))
+    }
+
+    /// What changed in the copy after `mark`, as a patch to read (never to apply).
+    pub fn since(&self, mark: &Mark) -> Result<String, String> {
+        self.git_run(&["add", "--all"])?;
+        self.patch_from(&mark.0).map(|p| String::from_utf8_lossy(&p).into_owned())
+    }
+
+    /// The copy as it was before anybody worked in it.
+    pub fn start(&self) -> Mark {
+        Mark(self.base.clone())
+    }
+
+    /// Puts the copy back as it was at `mark`: what a run of the tests left behind is not
+    /// the mission's work. The ignored files (caches, builds) stay, for the next run.
+    pub fn rewind(&self, mark: &Mark) -> Result<(), String> {
+        self.git_run(&["read-tree", "--reset", &mark.0])?;
+        self.git_run(&["checkout-index", "--all", "--force"])?;
+        self.git_run(&["clean", "-d", "--force", "--quiet"]).map(|_| ())
+    }
+
     fn patch(&self) -> Result<Vec<u8>, String> {
+        self.patch_from(&self.base)
+    }
+
+    fn patch_from(&self, tree: &str) -> Result<Vec<u8>, String> {
         let mut c = self.git();
         c.args(DIFF)
-            .args(["--binary", "--full-index", "--no-color", self.base.as_str()])
+            .args(["--binary", "--full-index", "--no-color", tree])
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let mut child = c.spawn().map_err(|e| format!("git: {e}"))?;
@@ -390,6 +423,39 @@ mod tests {
 
     fn worktree_of(repo: &TempDir, parent: &TempDir) -> Worktree {
         Worktree::create(&repo.0, &parent.0.join("missions"), "test", &|_| true).unwrap().0
+    }
+
+    #[test]
+    fn a_mark_shows_what_came_after_and_brings_the_copy_back() {
+        let (repo, parent) = (repo_with(&[("a.txt", b"one\n"), (".gitignore", b"cache/\n")]), TempDir::new());
+        let wt = worktree_of(&repo, &parent);
+        let file = |name: &str| wt.path().join(name);
+        std::fs::write(file("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(file("new.txt"), "x\n").unwrap();
+        let mark = wt.mark().unwrap();
+        assert!(wt.since(&mark).unwrap().is_empty());
+
+        // The tests run: they change, delete and leave files.
+        std::fs::write(file("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::remove_file(file("new.txt")).unwrap();
+        std::fs::create_dir_all(file("out/deep")).unwrap();
+        std::fs::write(file("out/deep/report.log"), "left by the tests\n").unwrap();
+        std::fs::create_dir(file("cache")).unwrap();
+        std::fs::write(file("cache/built"), "x").unwrap();
+        let later = wt.since(&mark).unwrap();
+        assert!(later.contains("+three") && later.contains("report.log") && !later.contains("+two"), "{later}");
+        wt.rewind(&mark).unwrap();
+        assert_eq!(std::fs::read_to_string(file("a.txt")).unwrap(), "one\ntwo\n");
+        assert!(file("new.txt").exists() && !file("out").exists() && file("cache/built").exists());
+        assert!(wt.since(&mark).unwrap().is_empty());
+
+        // Back to the start, and to the work again.
+        wt.rewind(&wt.start()).unwrap();
+        assert!(std::fs::read_to_string(file("a.txt")).unwrap() == "one\n" && !file("new.txt").exists());
+        wt.rewind(&mark).unwrap();
+        let work = wt.snapshot().unwrap().text();
+        assert!(work.contains("+two") && work.contains("new.txt") && !work.contains("three"), "{work}");
+        wt.remove().unwrap();
     }
 
     #[test]

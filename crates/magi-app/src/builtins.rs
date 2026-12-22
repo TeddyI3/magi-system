@@ -1,7 +1,8 @@
 //! Built-in commands: they only count as a single command. In a compound line
 //! (`cd x && make`) the whole line goes to the shell, as `sh -c` would do.
-//! (`:mission` does not come through here: the router recognises it first, with its text whole.
-//! `:missions` does: it lists the archive, `:missions <id>` opens one.)
+//! (`:mission`, `:test`, `:audit` and `:dispatch` do not come through here: the router
+//! recognises them first, with their text whole. `:missions` does: it lists the archive,
+//! `:missions <id>` opens one.)
 
 use super::App;
 use super::view::{Ink, Row, Seg};
@@ -40,6 +41,7 @@ impl App {
             [":missions", id] => self.open_mission(id),
             [":guide"] => self.show_guide(),
             [":guide", "approve"] => self.approve_guide(),
+            [":copy" | ":copia"] => self.copy(),
             [":help" | ":aiuto" | "help"] => self.help = true,
             _ => return false,
         }
@@ -93,7 +95,7 @@ impl App {
             Seg::new(format!("{:<12}", "METATRON"), Ink::Text).bold(),
             Seg::new(format!("{:<12}", "casting"), Ink::Muted),
             Seg::new(format!("{:<22}", d.label()), Ink::Text),
-            Seg::new("gives the archangels to the nodes", Ink::Muted),
+            Seg::new("reads the request; the seats go by advantage", Ink::Muted),
         ]));
     }
 
@@ -112,6 +114,8 @@ impl App {
                 Seg::new(if fixed { "fixed in [angels]" } else { "by skill" }, Ink::Muted),
             ]));
         }
-        self.screen.say("in a mission Metatron may choose others, and fewer for small requests", Ink::Muted);
+        let text = "by skill alone: what the request is about and what is left of the plans may change it; \
+                    :dispatch <request> shows how";
+        self.screen.push(Row::one(text, Ink::Muted).note());
     }
 }

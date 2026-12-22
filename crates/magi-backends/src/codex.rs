@@ -7,12 +7,39 @@
 //!   folder and in a private temporary one (the shared /tmp, which the sandbox
 //!   would leave writable, is excluded), without network. Verified. One limit of
 //!   codex remains: commands in the sandbox can *read* files outside.
+//! - What a call never uses is switched off ([`LIGHT`]): each tool codex offers its
+//!   model is described to it at every call, and those descriptions are most of what a
+//!   short call costs (measured: 15,060 tokens before, 9,300 after). The user's MCP
+//!   servers stay out too, as claude's already do.
 
-use super::process::{Job, PrivateDir, run};
+use super::process::{Job, Output, PrivateDir, run};
 use super::{Call, Reply, Tools, fail, strings};
-use anyhow::Result;
+use anyhow::{Result, anyhow};
+use serde_json::Value;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The parts of codex that a vote, an answer or an archangel has no use for.
+const LIGHT: [&str; 13] = [
+    "--disable",
+    "plugins",
+    "--disable",
+    "apps",
+    "--disable",
+    "browser_use",
+    "--disable",
+    "computer_use",
+    "--disable",
+    "image_generation",
+    "--no-subagents",
+    "-c",
+    "mcp_servers={}",
+];
+
+/// This machine's codex does not know one of those switches (another version): from
+/// then on it is started without them.
+static PLAIN: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn effort(e: &str) -> &'static str {
     match e {
@@ -28,10 +55,16 @@ pub(super) fn argv(
     out_file: &Path,
     schema_file: Option<&Path>,
     tmp: &Path,
+    light: bool,
 ) -> Vec<String> {
     let sandbox = if call.tools == Tools::Edit { "workspace-write" } else { "read-only" };
-    let mut a =
-        strings(["codex", "exec", "--skip-git-repo-check", "--sandbox", sandbox, "--ephemeral", "--color", "never"]);
+    let mut a = strings(["codex", "exec", "--skip-git-repo-check", "--sandbox", sandbox, "--ephemeral", "--json"]);
+    if light {
+        a.extend(strings(LIGHT));
+        if !call.web {
+            a.extend(strings(["-c", "web_search=\"disabled\""]));
+        }
+    }
     if call.tools == Tools::Edit {
         a.extend(strings([
             "-c",
@@ -58,14 +91,30 @@ pub(super) fn argv(
     a
 }
 
-/// Codex prints "tokens used" followed by the total (e.g. 19,086).
-pub(super) fn tokens(stdout: &str) -> u64 {
-    stdout
-        .lines()
-        .skip_while(|l| l.trim() != "tokens used")
-        .nth(1)
-        .and_then(|l| l.trim().replace([',', '.'], "").parse::<u64>().ok())
-        .unwrap_or(0)
+/// The tokens of the whole turn and, if it failed, why: codex writes one JSON event per
+/// line. (The answer itself is in the file of `-o`.)
+fn events(stdout: &str) -> (Reply, Option<String>) {
+    let mut reply = Reply::default();
+    let mut error = None;
+    for v in stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        match v["type"].as_str() {
+            Some("turn.completed") => {
+                let n = |k: &str| v["usage"][k].as_u64().unwrap_or(0);
+                reply.input_tokens += n("input_tokens");
+                reply.cached_tokens += n("cached_input_tokens");
+                reply.output_tokens += n("output_tokens");
+            }
+            Some("turn.failed") => error = v["error"]["message"].as_str().map(String::from).or(error),
+            Some("error") => error = v["message"].as_str().map(String::from).or(error),
+            _ => {}
+        }
+    }
+    (reply, error)
+}
+
+/// Did codex refuse to start because of one of the switches of [`LIGHT`]?
+fn unknown_switch(o: &Output) -> bool {
+    !o.ok && ["Unknown feature flag", "unexpected argument"].iter().any(|m| o.stderr.contains(m))
 }
 
 pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path, dir: &PrivateDir) -> Result<Reply> {
@@ -81,18 +130,30 @@ pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path, dir: &Priva
     let prompt = format!("{}\n\n{}", call.system, call.user);
     // The writer's private temporary folder: inside the call's folder, it goes away with it.
     let tmp = dir.file("tmp");
-    let argv = argv(model, call, &out_file, schema_file.as_deref(), &tmp);
-    let mut job = Job::new(&argv, cwd, call.timeout).stdin(&prompt).cancel(call.cancel);
     if call.tools == Tools::Edit {
         std::fs::DirBuilder::new().mode(0o700).create(&tmp)?;
-        job = job.env("TMPDIR", tmp.display().to_string());
     }
-    let o = run(&job)?;
+    let ask = |light: bool| {
+        let argv = argv(model, call, &out_file, schema_file.as_deref(), &tmp, light);
+        let job = Job::new(&argv, cwd, call.timeout).stdin(&prompt).cancel(call.cancel);
+        run(&if call.tools == Tools::Edit { job.env("TMPDIR", tmp.display().to_string()) } else { job })
+    };
+    let light = !PLAIN.load(Ordering::Relaxed);
+    let mut o = ask(light)?;
+    if light && unknown_switch(&o) {
+        // It stopped before calling any model: nothing was spent.
+        PLAIN.store(true, Ordering::Relaxed);
+        o = ask(false)?;
+    }
     let text = std::fs::read_to_string(&out_file).unwrap_or_default();
+    let (usage, error) = events(&o.stdout);
     if !o.ok || text.trim().is_empty() {
-        return Err(fail("codex", &o));
+        return Err(match error {
+            Some(e) => anyhow!("codex: {}", magi_text::one_line(&magi_text::clean(&e), 300)),
+            None => fail("codex", &o),
+        });
     }
-    Ok(Reply { text: text.trim().to_string(), input_tokens: tokens(&o.stdout), ..Default::default() })
+    Ok(Reply { text: text.trim().to_string(), ..usage })
 }
 
 #[cfg(test)]
@@ -111,9 +172,10 @@ mod tests {
             workdir: Workdir::Isolated,
             timeout: Duration::from_secs(1),
             tools: Tools::None,
+            web: false,
             cancel: None,
         };
-        let a = argv(None, &call, Path::new("/x/out"), None, Path::new("/x/tmp"));
+        let a = argv(None, &call, Path::new("/x/out"), None, Path::new("/x/tmp"), true);
         assert!(a.windows(2).any(|w| w[0] == "--sandbox" && w[1] == "read-only"));
         assert!(a.contains(&"model_reasoning_effort=\"high\"".to_string()));
         assert_eq!(a.last().map(String::as_str), Some("-"));
@@ -131,9 +193,10 @@ mod tests {
             workdir: Workdir::Project(Path::new("/copy")),
             timeout: Duration::from_secs(1),
             tools: Tools::Edit,
+            web: false,
             cancel: None,
         };
-        let a = argv(None, &call, Path::new("/x/out"), None, Path::new("/x/tmp"));
+        let a = argv(None, &call, Path::new("/x/out"), None, Path::new("/x/tmp"), true);
         let pair = |k: &str, v: &str| a.windows(2).any(|w| w[0] == k && w[1] == v);
         assert!(pair("--sandbox", "workspace-write"));
         assert!(pair("-c", "sandbox_workspace_write.exclude_slash_tmp=true"), "no shared /tmp");
@@ -143,8 +206,42 @@ mod tests {
     }
 
     #[test]
-    fn token_count() {
-        assert_eq!(tokens("...\ntokens used\n19,086\n"), 19086);
-        assert_eq!(tokens("nothing"), 0);
+    fn unused_parts_are_switched_off_and_the_web_only_on_request() {
+        let call = |web| Call {
+            system: "S",
+            user: "U",
+            effort: "low",
+            schema: None,
+            workdir: Workdir::Isolated,
+            timeout: Duration::from_secs(1),
+            tools: Tools::Read,
+            web,
+            cancel: None,
+        };
+        let has = |web, light, x: &str| {
+            let (out, tmp) = (Path::new("/x/out"), Path::new("/x/tmp"));
+            argv(None, &call(web), out, None, tmp, light).iter().any(|a| a == x)
+        };
+        assert!(has(false, true, "mcp_servers={}") && has(false, true, "--no-subagents"));
+        assert!(has(false, true, "web_search=\"disabled\"") && !has(true, true, "web_search=\"disabled\""));
+        assert!(!has(false, false, "--no-subagents"), "a codex that does not know them starts all the same");
+        let o = |stderr: &str| Output { stdout: String::new(), stderr: stderr.into(), ok: false, code: Some(1) };
+        assert!(unknown_switch(&o("Error: Unknown feature flag: apps")));
+        assert!(unknown_switch(&o("error: unexpected argument '--no-subagents' found")));
+        assert!(!unknown_switch(&o("You've hit your usage limit")));
+    }
+
+    #[test]
+    fn events_carry_the_tokens_and_the_reason_of_a_failure() {
+        let done = r#"{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"error","message":"only a warning"}}
+{"type":"turn.completed","usage":{"input_tokens":9301,"cached_input_tokens":6784,"output_tokens":14}}"#;
+        let (reply, error) = events(done);
+        assert_eq!((reply.input_tokens, reply.cached_tokens, reply.output_tokens), (9301, 6784, 14));
+        assert!(error.is_none());
+        let failed = r#"{"type":"error","message":"stream lost"}
+{"type":"turn.failed","error":{"message":"usage limit reached"}}"#;
+        assert_eq!(events(failed).1.as_deref(), Some("usage limit reached"));
+        assert!(events("not json").1.is_none());
     }
 }

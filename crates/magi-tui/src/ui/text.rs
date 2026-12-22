@@ -35,7 +35,8 @@ pub(super) fn wrap(spans: Vec<Span<'static>>, width: usize, hang: usize) -> Vec<
     if width == 0 || total <= width {
         return vec![Line::from(spans)];
     }
-    let hang = if hang * 2 > width { 0 } else { hang };
+    // At least a quarter of the width is for the text.
+    let hang = if hang * 4 > width * 3 { 0 } else { hang };
     let cells: Vec<(char, Style)> =
         spans.iter().flat_map(|s| s.content.chars().map(|c| (c, s.style)).collect::<Vec<_>>()).collect();
     let mut out = Vec::new();
@@ -57,8 +58,9 @@ pub(super) fn wrap(spans: Vec<Span<'static>>, width: usize, hang: usize) -> Vec<
         }
         let cut = match last_space {
             _ if end >= cells.len() => end,
-            _ if cells[end].0 == ' ' => end,
-            Some(at) => at,
+            _ if cells[end].0 == ' ' && !splits(&cells[start..], end - start, width - hang) => end,
+            Some(at) if !splits(&cells[start..], at - start, width - hang) => at,
+            Some(_) => start + dot(&cells[start..end]).unwrap_or(0) + 1,
             None => end.max(start + 1),
         };
         let indent = if out.is_empty() { 0 } else { hang };
@@ -69,6 +71,24 @@ pub(super) fn wrap(spans: Vec<Span<'static>>, width: usize, hang: usize) -> Vec<
         }
     }
     out
+}
+
+/// The last ` · ` of a line.
+fn dot(cells: &[(char, Style)]) -> Option<usize> {
+    (1..cells.len().saturating_sub(1)).rev().find(|i| {
+        let around = |at: usize| cells[at].0 == ' ';
+        cells[*i].0 == '·' && around(i - 1) && around(i + 1)
+    })
+}
+
+/// Would a break at `cut` split what is between two dots, although it has room for itself
+/// on the next line? `+2 over CASPER · +1 good at dev` breaks after the dot.
+fn splits(cells: &[(char, Style)], cut: usize, room: usize) -> bool {
+    let Some(at) = dot(&cells[..cut]) else { return false };
+    let piece = &cells[at + 2..];
+    let end = (1..piece.len()).find(|i| piece[*i].0 == '·' && piece[i - 1].0 == ' ').map_or(piece.len(), |i| i - 1);
+    let wide: usize = piece[..end].iter().map(|(c, _)| c.width().unwrap_or(0)).sum();
+    at + 2 + end > cut && wide <= room
 }
 
 fn join(cells: &[(char, Style)], indent: usize) -> Line<'static> {
@@ -92,7 +112,7 @@ fn join(cells: &[(char, Style)], indent: usize) -> Line<'static> {
 }
 
 /// Cuts to `max` columns (not characters), with an ellipsis.
-pub(super) fn truncate(s: &str, max: usize) -> String {
+pub(crate) fn truncate(s: &str, max: usize) -> String {
     if s.width() <= max {
         return s.to_string();
     }
@@ -174,6 +194,14 @@ mod tests {
         assert_eq!(text(&row_lines(&row, 12)), ["• a bullet", "  that wraps"]);
         assert_eq!(text(&wrap(vec![Span::raw("abcdefghij kl")], 4, 0)), ["abcd", "efgh", "ij", "kl"]);
         assert_eq!(text(&wrap(vec![Span::raw("    indented code line")], 14, 0)), ["    indented", "code line"]);
+    }
+
+    #[test]
+    fn what_is_between_two_dots_stays_whole_if_it_can() {
+        let at = |s: &'static str, width, hang| text(&wrap(vec![Span::raw(s)], width, hang));
+        assert_eq!(at("+2 over CASPER · +1 good at dev", 22, 0), ["+2 over CASPER ·", "+1 good at dev"]);
+        assert_eq!(at("one · two three · four", 15, 2), ["one · two three", "  · four"]);
+        assert_eq!(at("a · one two three four", 10, 0), ["a · one", "two three", "four"], "no room for it anyway");
     }
 
     #[test]

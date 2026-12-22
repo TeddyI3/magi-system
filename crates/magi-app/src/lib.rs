@@ -6,26 +6,33 @@
 //! - [`editor`]: the command line (cursor, history)
 //! - [`view`]: rows and semantic inks
 //! - `input`: keys and submission
-//! - `builtins`: cd, export, unset, :nodes, :angels, :missions, :help
+//! - `builtins`: cd, export, unset, :nodes, :angels, :missions, :copy, :help
 //! - `deliberation`: the council's votes
 //! - `questions`: the `??` questions and their answers
 //! - `supervision`: SEELE (alarms and rulings)
-//! - [`mission`]: the missions (`:mission`, F3, `:missions`) and their archive
+//! - [`dispatch`]: Metatron's analysis of who should do what (`:dispatch`)
+//! - [`mission`]: the missions (`:mission`, `:test`, `:audit`, F3, `:missions`) and their archive
+//! - `guide`: the project's `MAGI.md`
+//! - [`copy`]: the text on screen without the rest (`:copy`, F4)
 
 mod builtins;
+pub mod copy;
 mod deliberation;
+pub mod dispatch;
 pub mod editor;
+mod guide;
 mod input;
 pub mod mission;
 mod questions;
 mod supervision;
 pub mod view;
 
+pub use copy::Plain;
 pub use editor::LineEditor;
 pub use input::Key;
 pub use mission::{AgentRun, Mission, MissionMsg, Stage, Tab};
 
-use magi_angels::{Angel, Choir};
+use magi_angels::{Angel, Casting, Choir, Course};
 use magi_backends::{Place, Reply};
 use magi_config::Config;
 use magi_council::engine::Responder;
@@ -38,7 +45,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
-use view::{Ink, LogEntry, Row, Seg};
+use view::{Ink, LogEntry, Role, Row, Seg};
 
 const MAX_LINES: usize = 5000;
 const MAX_LOG: usize = 200;
@@ -48,7 +55,8 @@ pub enum Msg {
     Shell(ShellEvent),
     Vote { case_id: u32, node: NodeId, result: Result<(Vote, Reply), String>, place: Place },
     Answer { by: Responder, question: String, context: String, result: Result<Reply, String>, place: Place },
-    Ruling { target: Target, result: Result<(Ruling, Reply), String>, place: Place },
+    Ruling { target: Target, alarms: Vec<Alarm>, result: Result<(Ruling, Reply), String>, place: Place },
+    Dispatch { request: String, result: Result<Box<Casting>, String> },
     Mission { id: u32, msg: MissionMsg },
 }
 
@@ -206,7 +214,10 @@ impl Screen {
 pub enum Mode {
     Command,
     Question,
-    Mission,
+    /// With the course, when the user names it (`:test`, `:audit`).
+    Mission(Option<Course>),
+    /// Metatron's analysis alone.
+    Dispatch,
     Bypass,
     /// The council will vote before it runs.
     Risky(Risk),
@@ -241,6 +252,8 @@ pub struct App {
     pub suggestion: Option<Suggestion>,
     /// An interactive program that wants the real terminal: the interface runs it.
     pub pending_direct: Option<String>,
+    /// A text to show by itself, for the user to copy: the interface does it.
+    pub pending_copy: Option<Plain>,
     pub quit: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -279,6 +292,7 @@ impl App {
             quit_armed: false,
             suggestion: None,
             pending_direct: None,
+            pending_copy: None,
             quit: false,
             tx,
             rx,
@@ -316,7 +330,8 @@ impl App {
     pub fn mode(&self) -> Mode {
         match magi_router::classify(self.editor.text()) {
             Intent::Ask(_) => Mode::Question,
-            Intent::Mission(_) => Mode::Mission,
+            Intent::Mission { course, .. } => Mode::Mission(course),
+            Intent::Dispatch(_) => Mode::Dispatch,
             Intent::Bypass(_) => Mode::Bypass,
             Intent::Shell { risk: Some(risk), .. } => Mode::Risky(risk),
             Intent::Shell { .. } | Intent::Empty => Mode::Command,
@@ -357,7 +372,7 @@ impl App {
         if self.screen.rows.last().is_some_and(|r| !r.segs.is_empty()) {
             self.screen.push(Row::blank());
         }
-        self.screen.push(Row::new(segs).hang(2));
+        self.screen.push(Row::new(segs).hang(2).role(Role::Typed));
     }
 
     // ── running ────────────────────────────────────────────────────────
@@ -392,7 +407,8 @@ impl App {
         self.session.last_exit = code;
         self.session.branch = magi_git::branch(&self.session.cwd);
         if code != 0 {
-            self.screen.push(Row::one(format!("✕ exit {code} · {}", magi_text::one_line(cmd, 80)), Ink::Alert));
+            let text = format!("✕ exit {code} · {}", magi_text::one_line(cmd, 80));
+            self.screen.push(Row::one(text, Ink::Alert).note());
         }
     }
 
@@ -409,9 +425,10 @@ impl App {
                     if code != 0 {
                         let prog = magi_shell::program(&r.cmd);
                         self.screen.log(vec![Seg::new(format!("{prog} → exit {code}"), Ink::Alert)]);
-                        self.screen.push(Row::one(format!("✕ exit {code} · {}", view::duration(took)), Ink::Alert));
+                        let text = format!("✕ exit {code} · {}", view::duration(took));
+                        self.screen.push(Row::one(text, Ink::Alert).note());
                     } else if slow {
-                        self.screen.push(Row::one(format!("✓ {}", view::duration(took)), Ink::Muted));
+                        self.screen.push(Row::one(format!("✓ {}", view::duration(took)), Ink::Muted).note());
                     }
                 }
                 self.session.branch = magi_git::branch(&self.session.cwd);
@@ -428,7 +445,8 @@ impl App {
                 Msg::Answer { by, question, context, result, place } => {
                     self.on_answer(by, question, context, result, place)
                 }
-                Msg::Ruling { target, result, place } => self.on_ruling(target, result, place),
+                Msg::Ruling { target, alarms, result, place } => self.on_ruling(target, alarms, result, place),
+                Msg::Dispatch { request, result } => self.on_dispatch(request, result),
                 Msg::Mission { id, msg } => self.on_mission(id, msg),
             }
         }

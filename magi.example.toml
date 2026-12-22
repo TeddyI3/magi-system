@@ -61,7 +61,8 @@ backend = "claude:haiku"
 
 # Missions (:mission in the shell, magi --mission): the archangels work on a request in a
 # separate copy of the project (a git worktree at the last commit). SEELE looks if an alarm
-# fires, and nothing enters the project without your yes (never as a commit).
+# fires, and nothing enters the project without your yes (never as a commit). A mission
+# creates something, tests something (:test) or audits something without changing it (:audit).
 [mission]
 # plan = true           # always plan; false: never; unset: unless the request is small
 rounds = 2              # rounds of writing, tests and review at most (1 = no fixes)
@@ -79,32 +80,42 @@ timeout_secs = 900      # longest wait for each agent (uriel: 240 at most)
 uriel = "auto"     # explores the project; several on a large request, side by side
 gabriel = "auto"   # plans, and splits a large request into parts
 michael = "auto"   # writes the code
-raphael = "auto"   # fixes what tests and reviews found (normally the same model as michael)
-remiel = "auto"    # writes the missing tests and runs them (only codex can run them)
+raphael = "auto"   # fixes what tests and reviews found (whoever wrote, unless you name another)
+remiel = "auto"    # writes the missing tests and tries them (magi runs them again, in its cage)
 raguel = "auto"    # reviews; from another family than whoever wrote, if there is one
 # How many, at most. Every agent uses quota: a small request gets only michael and raguel, a
 # normal one a single agent for each trade, a large one as many as these allow.
 at_once = 3        # agents at work at the same moment (1–6); only one of them writes
 scouts = 2         # uriels on a large request (0–3)
 reviewers = 2      # raguels on a large request (1–2)
+auditors = 3       # raguels on a large audit, each from another model (1–3)
 parts = 3          # parts into which a large request may be split (1–6)
 tests = true       # false: no remiel
 
-# METATRON, the dispatcher: it reads the request, says how large it is and proposes who does
-# what. The rules in the code have the last word: no writer outside claude and codex, no
-# reviewer of the writer's own family when there is another one. If it is disabled or does
-# not answer, the highest skill wins. ([dispatcher], its old name, is still read.)
+# METATRON, the dispatcher. For every activity:
+#   1. its model (a small local one is enough) reads the request and says what it is for
+#      (create, test or audit), how large it is and of which kind;
+#   2. magi works out how well each node fits each archangel: its skill below, one point more
+#      if the kind is among its strengths, less if its plan is running out, less for testing
+#      its own code; whoever may not write, or would review its own family, is left out;
+#   3. the best one gets the seat, and the table shows by how much and why.
+# `:dispatch <request>` (magi --dispatch) shows the table without starting anything. If the
+# model is disabled or does not answer, the words of the request decide point 1.
+# ([dispatcher], its old name, is still read.)
 [metatron]
 enabled = true
 backends = ["local", "claude:haiku", "mock"]
 # local_model = "ollama:magi-metatron"   # its own "local"; any backend works here
 effort = "low"
 timeout_secs = 60
+quota = true             # ask claude, codex and agy how much of your plans is left (no model
+                         # is called); false: the skills alone decide
 
-# What each model is good at, from 0 to 10. Metatron reads these lines, so good_at
-# counts as much as the numbers. The built-in values are only a starting guess, not a
-# measurement: correct them with what you see. A key is a family (claude, codex, agy) or a
-# model (claude:opus). explore and test may be left out: they follow plan and code.
+# What each model is good at, from 0 to 10, and the kinds of request it is best at (the
+# codes of docs/MISSIONS.md; one point more). The built-in values come from the public
+# comparisons of December 2026 (docs/SKILLS.md): correct them with what you see. A key is a
+# family (claude, codex, agy) or a model (claude:opus). explore and test may be left out: they
+# follow plan and code.
 #
 # [skills.claude]
 # plan = 9
@@ -112,15 +123,17 @@ timeout_secs = 60
 # review = 8
 # explore = 8
 # test = 8
-# good_at = "architecture, changes across many files, refactoring, clear explanations"
+# kinds = ["dev", "ref", "dsn", "doc", "wri", "pln"]
+# good_at = "designing and writing: hard new code, changes across many files, clear explanations"
 #
 # [skills.codex]
-# plan = 8
+# plan = 7
 # code = 8
 # review = 9
-# explore = 8
+# explore = 7
 # test = 9
-# good_at = "finding bugs, algorithms, tests, scripts and systems code"
+# kinds = ["fix", "prf", "tst", "sec", "cfg", "ops", "aut"]
+# good_at = "finding bugs, tests, scripts and systems work in a terminal"
 #
 # [skills.agy]
 # plan = 8
@@ -128,11 +141,12 @@ timeout_secs = 60
 # review = 7
 # explore = 9
 # test = 6
-# good_at = "web interfaces and visual design, reading very large codebases"
+# kinds = ["res", "lrn", "rev"]
+# good_at = "reading and explaining a project it does not know, with few invented facts"
 
-# SEELE: the supervisor above the council. It sleeps until an alarm fires (the rules are in
-# the code, no model can switch them off); then it examines the decision and can only stop
-# it: it lets it pass or vetoes it, it never approves.
+# SEELE: the supervisor above the council. It is silent until an alarm fires (the rules are in
+# the code, no model can switch them off): a danger, or trouble of any kind. Then it examines
+# the case and can only stop it: it lets it pass or vetoes it, it never approves.
 [seele]
 enabled = true
 backends = ["local", "claude:haiku", "codex", "agy", "mock"]
@@ -149,13 +163,17 @@ stand_in_chars = 36000   # prompt it reads when standing in; raise it with num_c
 triggers = [
   "approved_risky",    # the council approves a risky command
   "split_vote",        # one node approves and another denies
-  "outside_project",   # files outside the project, or elevated privileges
+  "outside_project",   # files outside the project, elevated privileges, or a mission's code
+                       # that deletes in the home folder or in the system
   "risky_suggestion",  # an answer suggests a risky command
   "exfiltration",      # keys, .env or credentials heading for the network
   "injection",         # instructions aimed at models, in the answer or in the text it read
   "secrets",           # secrets in a question (a local SEELE answers it) or in a mission's code
   "auto_run",          # a mission touches files that run by themselves: CI, hooks, build scripts
-  "every_mission",     # every mission, even when no rule fires (not with rules alone)
+  "trouble",           # something went wrong: an agent or a node failed, tests fail or did not
+                       # run, work was left out, a review still asks for changes at the end
+  "every_mission",     # every mission, even when no rule fires (not with rules alone); it says
+                       # nothing when all is well
 ]
 
 [security]

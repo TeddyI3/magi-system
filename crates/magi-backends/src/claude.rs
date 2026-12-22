@@ -76,6 +76,7 @@ pub(super) fn parse(stdout: &str, ok: bool) -> Result<Reply, String> {
     Ok(Reply {
         text: structured_or(&v, "result"),
         input_tokens: n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens"),
+        cached_tokens: n("cache_read_input_tokens"),
         output_tokens: n("output_tokens"),
         denied: v["permission_denials"].as_array().map_or(0, |d| d.len() as u32),
     })
@@ -107,6 +108,7 @@ mod tests {
             workdir: Workdir::Isolated,
             timeout: Duration::from_secs(1),
             tools: Tools::None,
+            web: false,
             cancel: None,
         };
         let a = argv(Some("haiku"), &call);
@@ -131,6 +133,7 @@ mod tests {
             workdir: Workdir::Project(dir),
             timeout: Duration::from_secs(1),
             tools,
+            web: false,
             cancel: None,
         };
         let writer = argv(None, &call(Tools::Edit));

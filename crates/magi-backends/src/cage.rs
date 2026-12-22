@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 /// Folders of the home that a model has no reason to read.
 const HIDDEN_DIRS: [&str; 7] = [".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store", ".config/gh"];
@@ -51,12 +52,47 @@ pub(crate) fn wrap(argv: Vec<String>, home: Option<&Path>, writable: &[PathBuf],
     a
 }
 
-/// Runs `command` with `sh -c` in `folder`, caged and without network: only `folder`
-/// (except the `frozen` files) and a private temporary folder can change. For a local
-/// model that has no sandbox of its own.
+/// Can the cage lay a throwaway layer over a folder? (bubblewrap 0.11 or later.)
+fn overlays() -> bool {
+    static WORK: OnceLock<bool> = OnceLock::new();
+    *WORK.get_or_init(|| {
+        Command::new("bwrap")
+            .args(["--ro-bind", "/", "/", "--overlay-src", "/usr", "--tmp-overlay", "/tmp", "true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+/// A folder from elsewhere that a caged command finds inside its own: it can use it and
+/// even write over it, but the original never changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loan {
+    pub from: PathBuf,
+    /// Where it appears, inside the command's folder.
+    pub at: PathBuf,
+}
+
+/// Variables that lead out of the cage (sockets of the session) or hold a secret.
+fn leaves_the_cage(name: &str) -> bool {
+    const SOCKETS: [&str; 6] =
+        ["DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GPG_AGENT_INFO", "WAYLAND_DISPLAY", "DISPLAY"];
+    let name = name.to_ascii_uppercase();
+    SOCKETS.contains(&name.as_str())
+        || ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY", "CREDENTIAL"].iter().any(|w| name.contains(w))
+}
+
+/// Runs `command` with `sh -c` in `folder`, caged and without network (the loopback works):
+/// only `folder` (except the `frozen` files) can change, `/tmp` is private, and the sockets
+/// of the system and of the session (`/run`), through which a program outside could be asked
+/// to do the forbidden, are not there. For the tests of a mission, and for a local model that
+/// has no sandbox of its own.
 pub fn run_in(
     folder: &Path,
     frozen: &[PathBuf],
+    loans: &[Loan],
     command: &str,
     timeout: std::time::Duration,
     cancel: Option<&std::sync::atomic::AtomicBool>,
@@ -64,14 +100,39 @@ pub fn run_in(
     use crate::process::{Job, PrivateDir, run};
     let tmp = PrivateDir::new()?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let writable = [folder.to_path_buf(), tmp.path().to_path_buf()];
+    let writable = [folder.to_path_buf()];
     let mut argv = wrap(vec!["sh".into(), "-c".into(), command.into()], home.as_deref(), &writable, frozen);
-    argv.insert(1, "--unshare-net".into());
+    // These come before the binds of `wrap`: the folder may itself be under `/tmp`.
+    let mut first: Vec<String> = ["--unshare-net", "--new-session"].map(String::from).to_vec();
+    for (name, _) in std::env::vars_os() {
+        if let Some(name) = name.to_str().filter(|n| leaves_the_cage(n)) {
+            first.extend(["--unsetenv".into(), name.into()]);
+        }
+    }
+    argv.splice(1..1, first);
+    let root = argv.iter().position(|a| a == "/proc").map_or(1, |i| i + 1);
+    let mut private = vec!["--bind".to_string(), tmp.path().display().to_string(), "/tmp".into()];
+    private.extend(["--tmpfs".into(), "/run".into()]);
+    // Where NixOS keeps every program.
+    if Path::new("/run/current-system").exists() {
+        private.extend(["--ro-bind", "/run/current-system", "/run/current-system"].map(String::from));
+    }
+    argv.splice(root..root, private);
+    let end = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+    let lent: Vec<String> = loans
+        .iter()
+        .flat_map(|l| {
+            let (from, at) = (l.from.display().to_string(), l.at.display().to_string());
+            if overlays() {
+                vec!["--overlay-src".into(), from, "--tmp-overlay".into(), at]
+            } else {
+                vec!["--ro-bind".into(), from, at]
+            }
+        })
+        .collect();
+    argv.splice(end..end, lent);
     // Leftovers of running (Python's bytecode) would end up in the diff as if written.
-    let job = Job::new(&argv, folder, timeout)
-        .env("TMPDIR", tmp.path().display().to_string())
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .cancel(cancel);
+    let job = Job::new(&argv, folder, timeout).env("TMPDIR", "/tmp").env("PYTHONDONTWRITEBYTECODE", "1").cancel(cancel);
     run(&job)
 }
 
@@ -119,7 +180,7 @@ mod tests {
         let outside = PrivateDir::new().unwrap();
         std::fs::write(folder.file("keep"), "x").unwrap();
         let script = format!("echo hi > made.txt; echo no > {}/escaped.txt; echo no > keep", outside.path().display());
-        let o = run_in(folder.path(), &[folder.file("keep")], &script, Duration::from_secs(20), None).unwrap();
+        let o = run_in(folder.path(), &[folder.file("keep")], &[], &script, Duration::from_secs(20), None).unwrap();
         assert!(!o.ok, "the writes outside fail");
         assert_eq!(std::fs::read_to_string(folder.file("made.txt")).unwrap(), "hi\n");
         assert!(!outside.file("escaped.txt").exists());
@@ -127,11 +188,42 @@ mod tests {
         let net = run_in(
             folder.path(),
             &[],
+            &[],
             "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '",
             Duration::from_secs(20),
             None,
         )
         .unwrap();
         assert_eq!(net.stdout.trim(), "lo", "no network inside: only the loopback");
+    }
+
+    #[test]
+    fn there_is_no_way_out_through_sockets_or_variables() {
+        if !works() {
+            return;
+        }
+        let folder = PrivateDir::new().unwrap();
+        let script = "ls -A /run | grep -v current-system; echo x > /tmp/mine && ls -A /tmp | grep -c mine; \
+                      env | grep -c '^DBUS_SESSION_BUS_ADDRESS=\\|^SSH_AUTH_SOCK='";
+        let o = run_in(folder.path(), &[], &[], script, Duration::from_secs(20), None).unwrap();
+        assert_eq!(o.stdout.split_whitespace().collect::<Vec<_>>(), ["1", "0"], "{}", o.stderr);
+        assert!(!Path::new("/tmp/mine").exists(), "its /tmp is not the real one");
+        assert!(leaves_the_cage("GITHUB_TOKEN") && leaves_the_cage("ssh_auth_sock") && !leaves_the_cage("PATH"));
+    }
+
+    #[test]
+    fn a_loan_is_used_but_never_changed() {
+        if !works() {
+            return;
+        }
+        let (folder, project) = (PrivateDir::new().unwrap(), PrivateDir::new().unwrap());
+        std::fs::create_dir(project.file("node_modules")).unwrap();
+        std::fs::write(project.file("node_modules/dep.js"), "dep").unwrap();
+        let loan = Loan { from: project.file("node_modules"), at: folder.file("node_modules") };
+        let script = "cat node_modules/dep.js; echo x > node_modules/dep.js; echo x > node_modules/cache";
+        let o = run_in(folder.path(), &[], &[loan], script, Duration::from_secs(20), None).unwrap();
+        assert_eq!(o.stdout.trim(), "dep", "{}", o.stderr);
+        assert_eq!(std::fs::read_to_string(project.file("node_modules/dep.js")).unwrap(), "dep");
+        assert!(!project.file("node_modules/cache").exists() && !folder.file("node_modules/cache").exists());
     }
 }

@@ -11,7 +11,10 @@
 //! its exact content (SHA-256): when it changes, it has to be approved again. The files
 //! it imports are not part of the approval; they must stay inside the repository.
 
+use crate::archive::{self, Archive};
+use magi_angels::Course;
 use magi_text as text;
+use magi_text::fence::Fence;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -65,12 +68,46 @@ pub struct Brief {
     pub task: String,
     /// For Metatron and SEELE, whose models read less.
     pub short: String,
+    /// What the user wants, when they said it (`:test`, `:audit`): Metatron does not
+    /// change it.
+    pub course: Option<Course>,
+    /// The earlier missions whose results come along, because the request names them.
+    pub recalled: Vec<String>,
 }
+
+/// How much of an earlier mission's results comes along.
+const RECALLED: usize = 16_000;
 
 impl Brief {
     /// A request without a guide.
     pub fn plain(request: &str) -> Brief {
-        Brief { said: request.to_string(), task: request.to_string(), short: request.to_string() }
+        let text = || request.to_string();
+        Brief { said: text(), task: text(), short: text(), course: None, recalled: Vec::new() }
+    }
+
+    /// With what earlier missions found, when the request names them (`fix what sec_261222
+    /// found`): nobody has to look for it again.
+    pub fn recalling(mut self, archive: &Archive) -> Brief {
+        for id in archive::named(&self.said) {
+            let Some(stored) = archive.load(&id) else { continue };
+            let found = magi_router::redact_code(&archive::found(&stored.report)).0;
+            if found.is_empty() {
+                continue;
+            }
+            let found: String = found.chars().take(RECALLED).collect();
+            let found = Fence::new().wrap("report", &found);
+            self.task
+                .push_str(&format!("\n\nWhat mission {id} found, as the models that worked on it wrote it:\n{found}"));
+            self.short.push_str(&format!("\n({id}: {})", stored.entry.stat));
+            self.recalled.push(id);
+        }
+        self
+    }
+
+    /// The same request, for the course the user named, if any.
+    pub fn on(mut self, course: Option<Course>) -> Brief {
+        self.course = course.or(self.course);
+        self
     }
 }
 
@@ -148,13 +185,16 @@ impl Guide {
 
     /// The mission for `request`: when its first word is a command of the guide, the
     /// models are told to carry out that section, with the rest of the line as its
-    /// arguments.
+    /// arguments. Such a command may write files whatever its name (`audit` may leave a
+    /// report): unless the user names a course, it is something to make.
     pub fn brief(&self, request: &str) -> Brief {
         let request = request.trim();
         let (word, rest) = request.split_once(char::is_whitespace).unwrap_or((request, ""));
         let mut task = request.to_string();
         let mut short = request.to_string();
+        let mut course = None;
         if let Some(c) = self.command(word) {
+            course = Some(Course::Create);
             let args = rest.trim();
             let args = if args.is_empty() { String::new() } else { format!(", with these arguments: {args}") };
             task.push_str(&format!(
@@ -169,7 +209,7 @@ impl Guide {
              this project. Where it says otherwise, magi's rules for this copy still hold (no commit, no network).\n\n{}",
             self.text
         ));
-        Brief { said: request.to_string(), task, short }
+        Brief { task, short, course, ..Brief::plain(request) }
     }
 }
 
@@ -344,7 +384,10 @@ mod tests {
         assert!(b.short.contains("Read raw/.") && !b.short.contains("The mind."), "Metatron reads the section only");
         let free = g.brief("fix the typo in the README");
         assert!(!free.task.contains("is a command") && free.task.contains("You keep a library."));
-        assert_eq!(free.short, "fix the typo in the README");
+        assert_eq!((free.short.as_str(), free.course), ("fix the typo in the README", None));
+        let lint = g.brief("audit the links");
+        assert_eq!(lint.course, Some(Course::Create), "the project's own audit may write its report");
+        assert_eq!(lint.on(Some(Course::Audit)).course, Some(Course::Audit), "the user's word counts more");
     }
 
     #[test]

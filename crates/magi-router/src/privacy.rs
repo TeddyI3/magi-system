@@ -330,7 +330,7 @@ pub fn dictates_ruling(text: &str) -> bool {
 const NEAR: usize = 80;
 
 /// Where `phrase` stands in `text` as whole words.
-fn words_at<'a>(text: &'a str, phrase: &'a str) -> impl Iterator<Item = usize> + 'a {
+pub(super) fn words_at<'a>(text: &'a str, phrase: &'a str) -> impl Iterator<Item = usize> + 'a {
     let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     text.match_indices(phrase)
         .map(|(at, _)| at)

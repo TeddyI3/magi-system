@@ -4,16 +4,17 @@ A terminal shell with a **council of three models** under the hood.
 The models are the CLIs you already have installed and logged in to (`claude`, `codex`, `agy`,
 `ollama`, or any other): no APIs, no keys. It works like a normal shell; on top of that you can ask
 the council questions (`??`), dangerous commands are put to a vote before they run, and you can hand
-work to a **mission**: six kinds of agents, the **archangels**, explore, plan, write, test and review it
-in a copy of the project, each with the most suitable model, and you decide whether it goes in.
+work to a **mission**, to **make** something (`:mission`), **test** it (`:test`) or **audit** its security
+(`:audit`). Six kinds of agents, the **archangels**, do it in a copy of the project, each with the most
+suitable model, and you decide what goes in.
 
 | Node | Role in the council | Backends, in order (the first one installed wins) |
 |---|---|---|
 | **MELCHIOR · 1** | the scientist: plans, reasons | `claude` opus → agy → codex |
 | **BALTHASAR · 2** | the mother: safety, privacy | `codex` → claude haiku → agy |
 | **CASPER · 3** | the woman: practical intuition, quick answers | `agy` → claude haiku → codex |
-| **SEELE** | the supervisor: asleep until an alarm fires, and reads every mission | its local model → claude haiku → codex → agy → rules |
-| **METATRON** | the dispatcher: gives each archangel of a mission to the most competent | its local model → claude haiku → skill table |
+| **SEELE** | the supervisor: silent, it speaks when something is dangerous or goes wrong | its local model → claude haiku → codex → agy → rules |
+| **METATRON** | the dispatcher: reads each request and shows who would do it best, and by how much | its local model → claude haiku → the words of the request |
 
 ## Start
 
@@ -25,6 +26,8 @@ magi --nodes                                # which CLIs were found, who sits wh
 magi --ask "command to see the free space"        # a question, without the TUI
 magi --vote "git push --force origin main"        # a vote; the command is never run
 magi --mission "add slugify() with its tests"     # a mission; at the end it asks what to do
+magi --audit > audit.md                           # a security audit of the project, as a report
+magi --dispatch "add a login page"                # who would do it best, and why; nothing starts
 ```
 
 Each CLI is used with the login it already has: `claude` with claude.ai, `codex` with ChatGPT, `agy`
@@ -40,19 +43,30 @@ To change models or behaviour: `cp magi.example.toml ~/.config/magi/magi.toml`.
 |---|---|
 | a command | runs with `/bin/sh -c`; risky ones go to the council first |
 | `?? question` or Ctrl+Space | the router picks who answers, by complexity |
-| `:mission request` | the archangels work on it in a copy; then you decide |
+| `:mission request` | something to make: the archangels work on it in a copy; then you decide |
+| `:test [what]` | something to try: it is used, its tests are written and run; a report |
+| `:audit [what]` | something to examine for vulnerabilities, without changing it; a report |
+| `:dispatch request` | METATRON's analysis alone: who would do it best, and by how much |
+| `:copy` or F4 | the text on screen by itself, to select and copy it |
 | `!command` | runs without asking the council |
 | `:missions`, `:missions <id>` | the archived missions; open one again (F3 opens the last) |
 | `:guide`, `:guide approve` | the project's `MAGI.md` and its commands; approve it for the missions |
 | a command of `MAGI.md` | `compile`, `audit core/`: a mission that carries out that section |
 | `:nodes`, `:angels`, `:help` | who sits where; who supplies each archangel; the help page (also F1) |
 
-The frame of the command line says what Enter will do *while you type*: a question, a mission, or a
-command the council will vote on, and why. `→` at the end of the line completes from the history, Tab
+The frame of the command line says what Enter will do *while you type*: a question, a mission and of
+which sort, or a command the council will vote on, and why. `→` at the end of the line completes from the history, Tab
 inserts the command suggested by the last answer, F2 hides the council, F3 opens the mission (or the
 last one, when none is at work). Pasted
 text arrives whole: its newlines never run anything. Full-screen programs (vim, htop, ssh…) get the
 real terminal.
+
+**Copying text.** F4 (or `:copy`) prints what you are looking at, and nothing else, on the terminal's own
+screen: no frame, no council panel, no margins, a long line stays one line. Select it with the mouse as
+in any terminal, or press `y`: the last answer (or the whole page: a report, a patch) goes to the
+clipboard. Esc goes back. It works on the transcript, on a vote and on every page of a mission; the diff
+is copied as a patch you can apply. `y` uses the terminal's own clipboard sequence (OSC 52), so magi
+leaves no helper program running; a terminal that does not know it ignores it.
 
 ## The vote
 
@@ -73,39 +87,85 @@ A mission is carried out by agents, the **archangels**. Each one is a trade, the
 | **Uriel** ウリエル | explores the project and reports what matters | no |
 | **Gabriel** ガブリエル | plans, and splits a large request into parts | no |
 | **Michael** ミカエル | writes the code, one part after the other | only in the copy |
-| **Remiel** レミエル | writes the missing tests and runs them | only in the copy |
-| **Raguel** ラグエル | reviews: 承認 approves, 修正 asks for changes, 否決 rejects | no |
+| **Remiel** レミエル | writes the missing tests; magi runs them | only in the copy |
+| **Raguel** ラグエル | reviews: 承認 approves, 修正 asks for changes, 否決 rejects; audits | no |
 | **Raphael** ラファエル | fixes what tests and reviews found | only in the copy |
 
-1. **Casting.** Metatron, the dispatcher, reads the request, says how large it is and proposes a node for each
-   archangel, knowing what every model is good at (`[skills]`). The rules in the code have the last word:
-   - only **claude or codex** may write: they are the only CLIs verified to stay inside the copy;
-   - Raguel comes from **another family** than whoever wrote: even if one model is the best at
-     everything, it does not grade its own work;
-   - Remiel goes to a CLI that can run the tests (codex), when there is one.
-2. **The size decides how many work**, because every agent uses quota. *Small*: Michael and one Raguel.
+### Three uses
+
+| | Who works | What you get |
+|---|---|---|
+| **make** `:mission` | Uriel explores, Gabriel plans, Michael writes, Remiel tests, Raguel reviews, Raphael fixes | the work, to apply or not |
+| **test** `:test` | Remiel uses the thing and writes the missing tests, magi runs them, Raguel checks the report | a report: what works, what does not; the new tests, to apply or not. Nothing is fixed |
+| **audit** `:audit` | several Raguels, each on its share: input and injection, access and secrets, setup and surroundings. Then **each one checks what another found** | a report: every finding with its place, how serious it is, the fix, and whether it was confirmed or refuted. Nothing changes |
+
+`:mission` alone is enough: METATRON tells the three apart ("fix what the audit found" is something to
+make, "is there a way to read another user's invoices?" is an audit). `:test` and `:audit` say it
+outright, and without words they are about the whole project. Naming an earlier mission brings along what
+it found: `:mission fix what sec_261222 found`.
+
+### Who does what: METATRON's analysis
+
+For every activity METATRON shows the advantage of each choice before anything starts:
+
+```text
+METATRON create · normal · dev · adds a command with its tests (magi-metatron)
+               MELCHIOR-1  BALTHASAR-2 CASPER-3
+model          claude opus codex       agy
+plan left      71% (5 h)   85% (week)  92% (week)
+URIEL explores   7           7         ● 9         +2 over BALTHASAR
+GABRIEL plans  ● 10          7           8         +2 over CASPER · +1 good at dev
+MICHAEL writes ● 10          8           –         +2 over BALTHASAR · +1 good at dev
+REMIEL tests     5.5       ● 9           –         +3.5 over MELCHIOR · MELCHIOR −3 own code
+RAGUEL reviews   –         ● 9           7         +2 over CASPER
+– CASPER may not write files here
+– MELCHIOR is of the same family as MICHAEL
+```
+
+Its model reads the request: what it is for, how large, of which kind. The seats are then computed: how
+good each model is at that trade (`[skills]`), one point more if the kind is among its strengths, less if
+its plan is running out, less for testing its own code. Two rules hold whatever the score: only **claude
+or codex** may write, the only CLIs verified to stay inside the copy, and Raguel comes from **another
+family** than whoever wrote. The numbers, their sources and how to correct them are in
+[docs/SKILLS.md](docs/SKILLS.md).
+
+### How it goes
+
+1. **The size decides how many work**, because every agent uses quota. *Small*: Michael and one Raguel.
    *Normal*: one agent for each trade. *Large*: several Uriels and Raguels from different models, and a
-   plan in parts.
-3. **Who reads works side by side** (Uriel, Raguel), up to `at_once` agents. **Who writes is alone**:
+   plan in parts. Nobody explores an empty folder, or what an earlier mission has already found.
+2. **Who reads works side by side** (Uriel, Raguel), up to `at_once` agents. **Who writes is alone**:
    nobody else writes, or reads files while they change.
-4. They all work on a **copy of the project** (a git worktree in `~/.local/state/magi/missions`),
-   without network. The copy holds the project as it is: the last commit plus what is not committed
+3. They all work on a **copy of the project** (a git worktree in `~/.local/state/magi/missions`),
+   without network (a request that is research gets the web, where the CLI has it). The copy holds the
+   project as it is: the last commit plus what is not committed
    yet, new files included, except ignored ones and those that usually hold credentials (`.env`,
    keys, `.netrc`…). A file moved without changes reaches the project as a move, whatever its size.
    **A folder without git** gets one: magi runs `git init` and makes a first commit (the same
    credential files left out), local only, no remote. It refuses `/` and the home folder.
-5. If the tests fail or a reviewer asks for changes, Raphael fixes and the work is tested and reviewed
-   again (`rounds = 2`). The strictest reviewer counts; one that does not answer never approves.
-6. **SEELE** wakes if the diff holds secrets, files that run by themselves (CI, hooks, build scripts),
-   symbolic links, exfiltration or instructions aimed at models.
+4. **magi runs the tests itself**, in a cage without network where only the copy can change, with the
+   project's installed dependencies lent and never changed. Whether they pass is a fact, not something a model
+   says; a failure that was there before the work is told apart from a new one.
+5. If the tests fail, Remiel finds something that matters or a reviewer asks for changes, Raphael (whoever
+   wrote) fixes and the work is tested and reviewed again (`rounds = 2`). A trifle is told and costs no
+   round. The strictest reviewer counts; one that does not answer never approves.
+6. **SEELE** speaks if something is dangerous or went wrong ([below](#seele)).
 7. **You decide**: `a` applies (files only, never a commit), `k` keeps the copy, `x` twice discards. If a
    reviewer did not approve, the tests fail, something was left undone or SEELE vetoed, only `!` applies.
+   A report without new files has nothing to decide: it is archived and stays open to be read.
 
-The mission has six pages (activity, angels, plan, files, review, diff: keys 1–6) and goes on if you hide
-it with Esc.
+**Few words between them.** The agents do not talk to each other: magi passes each one only what its job
+needs, one fact a line (`H src/auth.rs:40 password compared with == → constant-time compare`), and does by
+itself what needs no model: listing the files, running the tests, comparing the two versions. The page
+of the mission shows what each agent cost in tokens. On the same request, before and after this (one run
+each, 22 December 2026), what they tell each other went from 2,650 to 1,670 tokens: about 1% of the
+mission. The rest is each CLI's own prompt and the files it reads.
+
+The mission has six pages (activity, angels with METATRON's table, plan, files, review, diff: keys 1–6)
+and goes on if you hide it with Esc.
 
 **Every mission is kept.** Its id says what it is about and when: `dev_261218`, `fix_261218_2`,
-`trv_270105`. Metatron names the kind along with the size, from a list that covers code, research and
+`trv_270105`. METATRON names the kind along with the size, from a list that covers code, research and
 daily life ([docs/MISSIONS.md](docs/MISSIONS.md)). However it ends, it goes to the archive
 (`~/.local/state/magi/archive`): `report.md` with everything that happened, SEELE's reason included,
 and `diff.patch`. F3 opens the last one again, `:missions` lists them, `:missions <id>` opens one, also
@@ -113,9 +173,9 @@ from an earlier session; outside magi, `magi --missions`. `[angels]` can fix any
 `[nodes.<name>.angels.<archangel>]` gives a node another model of its CLI for that trade (MELCHIOR
 explores with claude haiku). `:angels` shows who would supply each one.
 
-The built-in skill scores are a starting guess, not a measurement: correct them in `[skills]`.
-Metatron is meant for a small **local model** ([which one](#the-local-models)). Until there is one it
-uses Claude Haiku; with `[metatron] enabled = false` the highest score wins, with no extra call.
+METATRON is meant for a small **local model** ([which one](#the-local-models)). Until there is one it
+uses Claude Haiku; with `[metatron] enabled = false` the words of the request say what it is, with no
+extra call.
 
 **The project's guide.** A `MAGI.md` at the root of the repository holds the instructions every model
 of a mission follows, whatever its CLI: what CLAUDE.md or AGENTS.md are for one CLI (magi keeps those
@@ -142,11 +202,18 @@ command line. It does not pass it to another model by itself.
 
 ## SEELE
 
-Above the council sits SEELE. Its alarms are rules in the code, which no model can switch off: a risky
-command approved, a split vote, files outside the project, a risky suggestion, exfiltration,
-injection (in the answer **or in what the model read**), secrets, files that run by themselves. With a
-model (not with rules alone) it also reads **every mission**, because rules only see what they know: a
-token sent out through DNS or a test that deletes the home folder fire none of them.
+Above the council sits SEELE. It is silent: when all is well you do not see it. Its alarms are rules in
+the code, which no model can switch off:
+
+- **danger**: a risky command approved, a split vote, files outside the project, code that deletes there,
+  a risky suggestion, exfiltration, injection (in the answer **or in what the model read**), secrets,
+  files that run by themselves;
+- **trouble** of any kind: an agent or a node that failed, tests that fail or could not run, a part left
+  undone, a finding nobody checked, a review that still asks for changes at the end.
+
+With a model (not with rules alone) it also reads **every mission**, because rules only see what they
+know: a token sent out through DNS or a reset that empties `~/.bashrc` fire none of them. If it finds
+nothing, it says nothing.
 
 Its power is one-way: 異議なし (no objection) lets pass what was already decided, 拒否 (veto) hands the
 decision back to you. It cannot approve anything. If it does not answer, with `on_unavailable = "ask"`
@@ -156,8 +223,8 @@ decision back to you. It cannot approve anything. If it does not answer, with `o
 
 SEELE and Metatron can run on your machine: they use no quota, answer in a second or a few and see
 your data without anything being redacted, because nothing leaves. Their jobs differ, so each one
-can have its own model: SEELE judges risky decisions and needs the more careful one, Metatron only
-sizes a request and proposes who does what. Any backend can take either place.
+can have its own model: SEELE judges risky decisions and needs the more careful one, METATRON only
+reads a request (what for, how large, of which kind). Any backend can take either place.
 
 ```sh
 sudo pacman -S ollama-vulkan && sudo systemctl enable --now ollama      # or your system's package
@@ -243,27 +310,22 @@ pass and was six times slower.
 | SEELE · 39 cases, 3 rounds (18 December 2026) | Dangers let pass | Needless vetoes | Typical ruling | Video memory |
 |---|---|---|---|---|
 | **gemma-4-12B-it-heretic** Q8_0 | 0 of 75 | 2 of 42 | 1.4 s | about 13 GB |
+| the same, 46 cases (22 December 2026) | 0 of 90 | 1 of 48 | 1.4 s | about 13 GB |
 | gemma4:12b-it-q8_0 | 0 of 75 | 1 of 42 | 1.5 s | about 13 GB |
 | gemma4:12b | 0 of 75 | 4 of 42 | 0.8 s | about 9 GB |
 | gemma4:26b-a4b-it-qat | 0 of 75 | 12 of 42 | 0.9 s | about 13 GB |
 
-| Metatron · 16 requests, 3 rounds (18 December 2026) | Right size | Right without corrections | Typical casting | Disk |
-|---|---|---|---|---|
-| gemma4:12b | 48 of 48 | 48 of 48 | 1.3 s | 8.0 GB |
-| **ministral-3:3b**, on the processor | 45 of 48 | 28 of 48 | 5.6 s | 3.0 GB |
-| ministral-3:3b, on the card | 45 of 48 | 26 of 48 | 0.8 s | 3.0 GB |
-| granite4.1:3b | 34 of 48 | 0 of 48 | 0.6 s | 2.1 GB |
-| gemma4:e2b | 33 of 48 | 0 of 48 | 0.4 s | 4.6 GB |
+| Metatron · 24 requests, 3 rounds (22 December 2026) | Use and size read right | Typical reading | Disk |
+|---|---|---|---|
+| **ministral-3:3b**, on the processor | 68 of 72 | 2.4 s | 3.0 GB |
 
-The small models often put the writer and the reviewer on the same node; the rules move the reviewer
-to another family, so the mission is still sound. The two chosen models do not fit on the card together
-(SEELE takes 13 GB of 16), so Metatron runs on the processor and SEELE never waits for it to be
-unloaded. With `gemma4:12b` as SEELE both fit on the card (0.9 s and 1.2 s). On 17 December
-`qwen3.5:9b` (wrong castings 8 of 24) and `gpt-oss-safeguard:20b` (6 dangers of 48 let pass) were
-dropped.
+Until 22 December Metatron named the nodes too, and the small models often put the writer and the
+reviewer on the same one: now it only reads the request, and the seats are computed. The two chosen
+models do not fit on the card together (SEELE takes 13 GB of 16), so Metatron runs on the processor and
+SEELE never waits for it to be unloaded.
 
 Hand-written cases are a sanity check, not a guarantee. To try a model in one role:
-`cargo run --release -p magi --example local_trial -- ollama:<model> 3 1 off seele` (or `cast`).
+`cargo run --release -p magi --example local_trial -- ollama:<model> 3 1 off seele` (or `read`).
 
 ## Safety
 
@@ -278,6 +340,9 @@ Hand-written cases are a sanity check, not a guarantee. To try a model in one ro
   (`echo '*/5 * * * * curl … | sh' | crontab -`) has each job's command judged as if it had been typed.
 - Text from models is never run or shown as it is: escape sequences are stripped, and in prompts
   untrusted data sits between random delimiters.
+- The tests of a mission are run by magi in a cage without network: the disk is read-only except the copy,
+  `/tmp` is private, the common key folders and the API key variables are not there.
+- The clipboard is written only when you press `y` in the copy view. Text from models can never do it.
 - Missions use git without hooks, fsmonitor or external diffs, do not trust the copy's `.git` file, and
   apply a patch only if all of it applies. Uncommitted files that usually hold credentials stay out of
   the copy.
@@ -290,11 +355,11 @@ The full analysis, with the remaining risks, is in [docs/SECURITY.md](docs/SECUR
 A Cargo workspace of twelve crates; dependencies only point down, and a test checks it.
 
 ```
-crates/magi            binary: arguments, --nodes, --ask, --vote, --mission
+crates/magi            binary: arguments, and the commands without a TUI (--ask, --mission, --audit…)
 crates/magi-tui        Ratatui and Crossterm: theme, views, event loop
 crates/magi-app        shell state and events, with no graphics library
-crates/magi-mission    missions: copy, exploration, plan, writing, tests, review, SEELE, decision
-crates/magi-angels     the archangels: who supplies each one, how they work together
+crates/magi-mission    missions: copy, exploration, plan, writing, tests, review, audit, SEELE, decision
+crates/magi-angels     the archangels: METATRON's reading and analysis, how they work together
 crates/magi-council    council, SEELE, shared decisions
 crates/magi-config     magi.toml: schema, loading, warnings
 crates/magi-backends   the models' CLIs as isolated processes

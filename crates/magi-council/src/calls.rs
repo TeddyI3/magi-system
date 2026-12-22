@@ -63,6 +63,7 @@ pub fn deliberate(node: &Node, case: &Case) -> Result<(Vote, Reply)> {
         workdir: node.workdir(Path::new(case.cwd)),
         timeout: node.timeout,
         tools: Tools::None,
+        web: false,
         cancel: None,
     })?;
     let vote = parse_vote(&reply.text)?;
@@ -108,6 +109,7 @@ pub fn ask(node: &Node, question: &str, context: &str, cwd: &Path) -> Result<Rep
         workdir: node.workdir(cwd),
         timeout: node.timeout,
         tools: Tools::None,
+        web: true,
         cancel: None,
     })
 }

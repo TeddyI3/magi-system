@@ -3,11 +3,13 @@
 //! interactive programs. It is the only crate that knows the graphics library.
 //!
 //! - `input`: the keyboard, in a thread of its own
+//! - `copy`: the text by itself, on the terminal's own screen, to select and copy it
 //! - `keys`: Crossterm keys → [`magi_app::Key`]
 //! - `meters`: the video memory, for the LOAD box
 //! - `theme`: palette and inks → colours
 //! - `ui`: the drawing (transcript, command line, council, vote, mission, help)
 
+mod copy;
 mod input;
 mod keys;
 mod meters;
@@ -16,8 +18,10 @@ mod ui;
 
 use anyhow::Result;
 use magi_app::App;
-use magi_app::view::{Ink, Row, Seg};
+use magi_app::view::{Ink, Role, Row, Seg};
 use magi_backends::Probe;
+use ratatui::Terminal;
+use ratatui::backend::Backend;
 use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
 use ratatui::crossterm::{execute, terminal};
 use std::io::Write;
@@ -65,11 +69,14 @@ pub fn banner(app: &mut App, s: &Startup) {
     }
     for (key, what) in [
         ("?? question", "ask the council"),
-        (":mission work", "the archangels plan, write, test and review it; you decide"),
+        (":mission work", "the archangels make it in a copy, then you decide"),
+        (":test  :audit", "try something, or look for its holes: a report"),
         ("F1", "everything else"),
     ] {
         screen.push(Row::new(vec![Seg::new(format!("{key:<16}"), Ink::Accent), Seg::new(what, Ink::Soft)]).hang(16));
     }
+    // The greeting is not something to copy.
+    screen.rows.iter_mut().for_each(|r| r.role = Role::Note);
     screen.log(vec![Seg::new("session started", Ink::Soft)]);
 }
 
@@ -104,7 +111,7 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App, stop: &AtomicB
         app.clamp_scroll(limits.transcript, limits.mission);
         // Everything already typed goes in before the next drawing.
         let mut wait = Duration::from_millis(50);
-        while app.pending_direct.is_none() && !app.quit {
+        while app.pending_direct.is_none() && app.pending_copy.is_none() && !app.quit {
             let Some(e) = keyboard.next(wait)? else { break };
             match e {
                 Event::Key(k) if k.kind == KeyEventKind::Press => {
@@ -122,10 +129,23 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App, stop: &AtomicB
         if let Some(cmd) = app.pending_direct.take() {
             keyboard.lend(|| hand_over(term, app, &cmd))?;
         }
+        if let Some(plain) = app.pending_copy.take() {
+            copy::show(&plain, &keyboard, stop)?;
+            redraw(term)?;
+        }
         if app.quit || stop.load(Ordering::Relaxed) {
             return Ok(());
         }
     }
+}
+
+/// After somebody else used the screen: it is cleared, and the next drawing starts from
+/// nothing. `Terminal::clear` would first ask the terminal where the cursor is, and one that
+/// does not answer keeps it waiting for two seconds and leaves the page half drawn.
+fn redraw<B: Backend>(term: &mut Terminal<B>) -> Result<(), B::Error> {
+    term.backend_mut().clear()?;
+    term.swap_buffers();
+    Ok(())
 }
 
 /// Hands the real terminal over to an interactive program and takes it back afterwards.
@@ -136,11 +156,27 @@ fn hand_over(term: &mut ratatui::DefaultTerminal, app: &mut App, cmd: &str) -> R
     let code = magi_shell::run_direct(&app.cfg.shell, cmd, &s.cwd, &s.env);
     execute!(std::io::stdout(), terminal::EnterAlternateScreen, EnableBracketedPaste)?;
     terminal::enable_raw_mode()?;
-    // Full redraw; if the terminal does not answer the request for the cursor
-    // position, it clears the screen by hand.
-    if term.clear().is_err() {
-        execute!(std::io::stdout(), terminal::Clear(terminal::ClearType::All))?;
-    }
+    redraw(term)?;
     app.after_direct(cmd, code);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::widgets::Paragraph;
+
+    #[test]
+    fn after_somebody_else_used_the_screen_the_whole_page_is_drawn() {
+        let mut term = Terminal::new(TestBackend::new(9, 1)).unwrap();
+        let page = |term: &mut Terminal<TestBackend>| {
+            term.draw(|f| f.render_widget(Paragraph::new("same page"), f.area())).unwrap();
+        };
+        page(&mut term);
+        redraw(&mut term).unwrap();
+        term.backend().assert_buffer_lines(["         "]);
+        page(&mut term);
+        term.backend().assert_buffer_lines(["same page"]);
+    }
 }

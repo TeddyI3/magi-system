@@ -1,0 +1,309 @@
+//! The workbench where magi runs the tests of a mission: its cage, without network (the
+//! loopback works), where only the copy can change. The dependencies installed in the
+//! project but ignored by git (`node_modules`, `.venv`…) are missing from the copy: they
+//! are lent to it for the run, without the project ever changing.
+
+use crate::trial::Outcome;
+use magi_backends::cage::{self, Loan};
+use magi_backends::process::Output;
+use magi_text as text;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+/// How long a run of the tests may take.
+const LIMIT: Duration = Duration::from_secs(600);
+/// Folders where dependencies are installed.
+const DEPENDENCIES: [&str; 4] = ["node_modules", ".venv", "venv", "vendor"];
+/// Folders lent at most (a monorepo has many).
+const MAX_LOANS: usize = 24;
+/// Lines of output kept: the telling ones, then the last ones.
+const TELLING_LINES: usize = 24;
+const LAST_LINES: usize = 6;
+
+pub(crate) struct Bench {
+    copy: PathBuf,
+    loans: Vec<Loan>,
+    works: bool,
+}
+
+impl Bench {
+    pub fn new(project: &Path, copy: &Path) -> Bench {
+        Bench { copy: copy.to_path_buf(), loans: loans(project, copy), works: cage::works() }
+    }
+
+    /// The names of the folders lent: `node_modules, web/node_modules`.
+    pub fn lent(&self) -> String {
+        let name = |l: &Loan| l.at.strip_prefix(&self.copy).unwrap_or(&l.at).display().to_string();
+        self.loans.iter().map(name).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Runs the tests in the copy. What they leave there is for the caller to undo.
+    pub fn run(&self, command: &str, cancel: &AtomicBool) -> Outcome {
+        if !self.works {
+            return Outcome::Impossible("magi runs them only in its cage, and bubblewrap does not work here".into());
+        }
+        let script = format!("{}{command}", self.prelude());
+        match cage::run_in(&self.copy, &[self.copy.join(".git")], &self.loans, &script, LIMIT, Some(cancel)) {
+            Ok(o) if o.ok => Outcome::Passed,
+            Ok(o) => match cannot_run(&o, &self.copy) {
+                Some(why) => Outcome::Impossible(why),
+                None => Outcome::Failed { lines: digest(&o), before: false },
+            },
+            Err(e) if format!("{e}").contains("no reply within") => {
+                Outcome::Impossible(format!("they did not finish in {} minutes", LIMIT.as_secs() / 60))
+            }
+            Err(e) => Outcome::Impossible(text::one_line(&format!("{e:#}"), 200)),
+        }
+    }
+
+    /// Puts the lent programs in the path, and the copy's own Python code before what the
+    /// virtual environment may have installed from the project itself.
+    fn prelude(&self) -> String {
+        let quoted = |p: PathBuf| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+        let programs: Vec<String> = self
+            .loans
+            .iter()
+            .flat_map(|l| ["bin", ".bin"].map(|b| (l.from.join(b), l.at.join(b))))
+            .filter(|(from, _)| from.is_dir())
+            .map(|(_, at)| quoted(at) + ":")
+            .collect();
+        let mut s = String::new();
+        if !programs.is_empty() {
+            s.push_str(&format!("export PATH={}\"$PATH\"\n", programs.concat()));
+        }
+        if self.loans.iter().any(|l| l.from.join("pyvenv.cfg").is_file()) {
+            s.push_str(&format!("export PYTHONPATH={}:{}\n", quoted(self.copy.clone()), quoted(self.copy.join("src"))));
+        }
+        s
+    }
+}
+
+/// The dependencies the project has and the copy lacks, down to two folders deep.
+fn loans(project: &Path, copy: &Path) -> Vec<Loan> {
+    let folders = |dir: &Path| -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .filter(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                !name.starts_with('.') && !DEPENDENCIES.contains(&&*name)
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let near = folders(copy);
+    let deep: Vec<PathBuf> = near.iter().flat_map(|d| folders(d)).collect();
+    let mut out = Vec::new();
+    for place in [copy.to_path_buf()].into_iter().chain(near).chain(deep) {
+        let Ok(rel) = place.strip_prefix(copy) else { continue };
+        for name in DEPENDENCIES {
+            let (from, at) = (project.join(rel).join(name), place.join(name));
+            let real = std::fs::symlink_metadata(&from).is_ok_and(|m| m.is_dir());
+            // The cage leaves an empty folder where the loan was.
+            let missing = std::fs::read_dir(&at).map_or(!at.exists(), |mut d| d.next().is_none());
+            if real && missing && out.len() < MAX_LOANS {
+                out.push(Loan { from, at });
+            }
+        }
+    }
+    out
+}
+
+/// The usual way to run the tests of a project, if its files tell.
+pub(crate) fn usual(copy: &Path) -> Option<&'static str> {
+    let has = |f: &str| copy.join(f).is_file();
+    let says = |f: &str, what: &str| std::fs::read_to_string(copy.join(f)).is_ok_and(|t| t.contains(what));
+    if has("Cargo.toml") {
+        Some("cargo test --offline --quiet")
+    } else if says("package.json", "\"test\":") && !says("package.json", "no test specified") {
+        Some(match () {
+            _ if has("pnpm-lock.yaml") => "pnpm test",
+            _ if has("yarn.lock") => "yarn test",
+            _ if has("bun.lock") || has("bun.lockb") => "bun run test",
+            _ => "npm test",
+        })
+    } else if has("pytest.ini") || has("conftest.py") || says("pyproject.toml", "pytest") {
+        Some("python3 -m pytest -q")
+    } else if has("go.mod") {
+        Some("go test ./...")
+    } else if says("Makefile", "\ntest:") {
+        Some("make test")
+    } else {
+        None
+    }
+}
+
+/// The output as clean lines, without the empty ones.
+fn lines(o: &Output) -> Vec<String> {
+    let all = text::clean(&format!("{}\n{}", o.stdout, o.stderr));
+    all.lines().map(|l| text::one_line(l, 180)).filter(|l| !l.is_empty()).collect()
+}
+
+/// Why the tests could not even start, if the output shows it: that is a fault of this
+/// machine or of the project's setup, not of the work.
+fn cannot_run(o: &Output, copy: &Path) -> Option<String> {
+    const NO_TESTS: [&str; 5] =
+        ["no tests ran", "no test files found", "no tests found", "no test specified", "no tests to run"];
+    const OUTSIDE: [&str; 6] = [
+        "could not resolve host",
+        "name resolution",
+        "network is unreachable",
+        "--offline was specified",
+        "run without the `--offline`",
+        "read-only file system",
+    ];
+    // As they are written: `ModuleNotFoundError` hides one of them.
+    const CODES: [&str; 3] = ["EAI_AGAIN", "ENOTFOUND", "EROFS"];
+    let lines = lines(o);
+    if o.code == Some(127) {
+        let why = lines.iter().rev().find(|l| l.contains("not found")).cloned();
+        return Some(why.unwrap_or_else(|| "the command does not exist here".into()));
+    }
+    // `ModuleNotFoundError: No module named 'x'`, `Cannot find module 'x'`: missing here, or
+    // a mistake in the work when x belongs to the project.
+    let foreign = |l: &str| {
+        let after = ["No module named ", "Cannot find module ", "Cannot find package "].iter().find_map(|m| {
+            let rest = l.split_once(m)?.1;
+            let name = rest.trim_start_matches(['\'', '"']).split(['\'', '"', ' ', ';']).next()?;
+            (!name.is_empty()).then(|| name.to_string())
+        });
+        after.is_some_and(|name| {
+            let top = name.split(['.', '/']).next().unwrap_or("");
+            let own = |p: &str| copy.join(p).exists() || copy.join(format!("{p}.py")).exists();
+            !name.starts_with(['.', '/']) && !own(top) && !own(&format!("src/{top}"))
+        })
+    };
+    lines
+        .iter()
+        .find(|l| {
+            let low = l.to_lowercase();
+            NO_TESTS.iter().chain(&OUTSIDE).any(|w| low.contains(w))
+                || CODES.iter().any(|c| l.contains(c))
+                || foreign(l)
+        })
+        .cloned()
+}
+
+/// The lines of a failed run that say what is wrong: few, because every agent that reads
+/// them pays for them.
+fn digest(o: &Output) -> Vec<String> {
+    const TELLING: [&str; 14] = [
+        "error",
+        "fail",
+        "panicked",
+        "assert",
+        "expected",
+        "received",
+        "actual",
+        "exception",
+        "not ok",
+        "left:",
+        "right:",
+        "✗",
+        "✖",
+        "×",
+    ];
+    let lines = lines(o);
+    let telling = |l: &String| {
+        let low = l.to_lowercase();
+        TELLING.iter().any(|w| low.contains(w))
+    };
+    let mut keep: BTreeSet<usize> =
+        lines.iter().enumerate().filter(|(_, l)| telling(l)).map(|(i, _)| i).take(TELLING_LINES).collect();
+    keep.extend(lines.len().saturating_sub(LAST_LINES)..lines.len());
+    let mut out: Vec<String> = keep.into_iter().map(|i| lines[i].clone()).collect();
+    out.dedup();
+    out
+}
+
+/// Do the tests fail now only as they already did? Times and line numbers aside.
+pub(crate) fn same_failure(now: &Outcome, before: &Outcome) -> bool {
+    let (Outcome::Failed { lines: now, .. }, Outcome::Failed { lines: before, .. }) = (now, before) else {
+        return false;
+    };
+    let plain = |l: &String| l.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+    let before: BTreeSet<String> = before.iter().map(plain).collect();
+    now.iter().map(plain).all(|l| before.contains(&l))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::TempDir;
+
+    fn output(stdout: &str, code: i32) -> Output {
+        Output { stdout: stdout.into(), stderr: String::new(), ok: code == 0, code: Some(code) }
+    }
+
+    #[test]
+    fn dependencies_are_lent_and_the_project_never_changes() {
+        let (project, copy) = (TempDir::new(), TempDir::new());
+        for d in ["node_modules/.bin", "web/node_modules", ".venv/bin"] {
+            std::fs::create_dir_all(project.0.join(d)).unwrap();
+        }
+        std::fs::write(project.0.join("node_modules/dep.js"), "dep").unwrap();
+        std::fs::write(project.0.join(".venv/pyvenv.cfg"), "").unwrap();
+        std::fs::create_dir(copy.0.join("web")).unwrap();
+        let bench = Bench::new(&project.0, &copy.0);
+        assert_eq!(bench.lent(), "node_modules, .venv, web/node_modules");
+        assert!(bench.prelude().contains("/.venv/bin'") && bench.prelude().contains("PYTHONPATH="));
+        if !bench.works {
+            return;
+        }
+        let stop = AtomicBool::new(false);
+        let test = "grep -q dep node_modules/dep.js && echo x > node_modules/made && echo x > left.log";
+        assert_eq!(bench.run(test, &stop), Outcome::Passed);
+        assert!(!project.0.join("node_modules/made").exists() && copy.0.join("left.log").exists());
+        assert_eq!(Bench::new(&project.0, &copy.0).loans.len(), 3, "the empty folders it left are lent again");
+        let failed = bench.run("echo 'expected 2'; echo 'fine'; exit 1", &stop);
+        assert_eq!(failed, Outcome::Failed { lines: vec!["expected 2".into(), "fine".into()], before: false });
+        let missing = bench.run("no-such-runner-magi --all", &stop);
+        assert!(matches!(&missing, Outcome::Impossible(why) if why.contains("no-such-runner-magi")), "{missing:?}");
+    }
+
+    #[test]
+    fn a_missing_dependency_is_not_a_fault_of_the_work() {
+        let copy = TempDir::new();
+        std::fs::create_dir(copy.0.join("shop")).unwrap();
+        let why = |text: &str| cannot_run(&output(text, 1), &copy.0);
+        assert!(why("ModuleNotFoundError: No module named 'requests'").is_some());
+        assert!(why("ModuleNotFoundError: No module named 'shop.cart'").is_none(), "its own code: a real mistake");
+        assert!(why("Error: Cannot find module 'express'").is_some());
+        assert!(why("Error: Cannot find module './cart'").is_none());
+        assert!(why("no tests ran in 0.01s").is_some());
+        assert!(why("Error: getaddrinfo ENOTFOUND api.example.net").is_some());
+        assert!(why("AssertionError: 1 != 2").is_none());
+    }
+
+    #[test]
+    fn only_the_telling_lines_are_kept() {
+        let noise = "compiling part\n".repeat(200);
+        let o = output(&format!("{noise}test a ... FAILED\n  left: 1\n right: 2\n{noise}1 passed; 1 failed"), 101);
+        let kept = digest(&o);
+        assert!(kept.len() <= TELLING_LINES + LAST_LINES && kept[0] == "test a ... FAILED", "{kept:?}");
+        assert_eq!((kept[1].as_str(), kept.last().map(String::as_str)), ("left: 1", Some("1 passed; 1 failed")));
+        let was = |text: &str| Outcome::Failed { lines: vec![text.into()], before: false };
+        assert!(same_failure(&was("test a FAILED in 3 s"), &was("test a FAILED in 12 s")));
+        assert!(!same_failure(&was("test b FAILED"), &was("test a FAILED")));
+        assert!(!same_failure(&was("x"), &Outcome::Passed));
+    }
+
+    #[test]
+    fn the_usual_command_comes_from_the_files() {
+        let copy = TempDir::new();
+        assert_eq!(usual(&copy.0), None);
+        std::fs::write(copy.0.join("package.json"), r#"{"scripts":{"test":"echo \"Error: no test specified\""}}"#)
+            .unwrap();
+        assert_eq!(usual(&copy.0), None, "npm's placeholder is not a test");
+        std::fs::write(copy.0.join("package.json"), r#"{"scripts":{"test":"vitest run"}}"#).unwrap();
+        assert_eq!(usual(&copy.0), Some("npm test"));
+        std::fs::write(copy.0.join("Cargo.toml"), "").unwrap();
+        assert!(usual(&copy.0).is_some_and(|c| c.starts_with("cargo test")));
+    }
+}

@@ -1,5 +1,6 @@
 //! SEELE in the app: it wakes on alarms, rules in a thread, and its ruling can
-//! only stop things (a veto hands the decision back to the user).
+//! only stop things (a veto hands the decision back to the user). It is silent: while it
+//! looks, its lamp says so; it speaks up only to object.
 
 use super::view::{Ink, Row, Seg};
 use super::{App, Lamp, Msg, Target, Watch};
@@ -38,7 +39,7 @@ impl App {
                 git_status: &git,
             };
             let result = seele::review(&s, &r).map_err(|e| format!("{e:#}"));
-            let _ = tx.send(Msg::Ruling { target: Target::Case(id), result, place: s.backend.place() });
+            let _ = tx.send(Msg::Ruling { target: Target::Case(id), alarms, result, place: s.backend.place() });
         });
     }
 
@@ -53,7 +54,6 @@ impl App {
         let id = self.supervisor.next_review;
         self.supervisor.next_review += 1;
         self.alarm_log(&alarms);
-        self.screen.push(Row::one(format!("SEELE wakes: {}", seele::describe(&alarms)), Ink::Seele).gutter(Ink::Seele));
         self.supervisor.lamp = Lamp::Reviewing;
         let s = self.supervisor.seele.clone();
         let tx = self.tx.clone();
@@ -72,17 +72,28 @@ impl App {
                 git_status: &git,
             };
             let result = seele::review(&s, &r).map_err(|e| format!("{e:#}"));
-            let _ = tx.send(Msg::Ruling { target: Target::Answer(id), result, place: s.backend.place() });
+            let _ = tx.send(Msg::Ruling { target: Target::Answer(id), alarms, result, place: s.backend.place() });
         });
         id
     }
 
-    pub(super) fn on_ruling(&mut self, target: Target, result: Result<(Ruling, Reply), String>, place: Place) {
+    pub(super) fn on_ruling(
+        &mut self,
+        target: Target,
+        alarms: Vec<Alarm>,
+        result: Result<(Ruling, Reply), String>,
+        place: Place,
+    ) {
         let ruling = result.map(|(ruling, _)| {
             self.usage.count(place);
             ruling
         });
+        let mute = ruling.is_err();
         let ruling = seele::settle(&self.supervisor.seele, ruling);
+        if mute && !ruling.is_veto() {
+            // Let through by the settings, not by SEELE: the user must know.
+            self.screen.push(Row::one(format!("◆ {}", ruling.reason()), Ink::Accent).note());
+        }
         self.supervisor.lamp = if ruling.is_veto() { Lamp::Vetoed } else { Lamp::Passed };
         if ruling.is_veto() {
             self.supervisor.vetoes += 1;
@@ -93,45 +104,38 @@ impl App {
             Seg::new(format!("{} {}", ruling.kanji(), ruling.label()), ink),
         ]);
         match target {
-            Target::Case(id) => self.ruling_on_case(id, ruling),
-            Target::Answer(id) => self.ruling_on_answer(id, ruling),
+            Target::Case(id) => self.ruling_on_case(id, alarms, ruling),
+            Target::Answer(id) => self.ruling_on_answer(id, &alarms, ruling),
         }
     }
 
-    fn ruling_on_case(&mut self, id: u32, ruling: Ruling) {
+    fn ruling_on_case(&mut self, id: u32, alarms: Vec<Alarm>, ruling: Ruling) {
         let Some(d) = self.deliberation.as_mut().filter(|d| d.id == id) else { return };
-        let alarms = match &d.seele {
-            Watch::Reviewing(a) | Watch::Ruled(a, _) => a.clone(),
-            Watch::Quiet => Vec::new(),
-        };
         d.seele = Watch::Ruled(alarms, ruling.clone());
         let outcome = d.outcome.unwrap_or(Outcome::Conditional);
         // SEELE never approves: at most it lets pass what the council approved.
         if engine::runs_automatically(outcome, Some(&ruling)) {
             let (cmd, quorum) = (d.cmd.clone(), d.risk.class.quorum());
             self.deliberation = None;
-            self.screen
-                .say(format!("◆ council: 承認 approved ({quorum}) · SEELE 異議なし: {}", ruling.reason()), Ink::Good);
+            let text = format!("◆ council: 承認 approved ({quorum}) · SEELE 異議なし: {}", ruling.reason());
+            self.screen.push(Row::one(text, Ink::Good).note());
             self.execute(cmd);
         }
     }
 
-    fn ruling_on_answer(&mut self, id: u32, ruling: Ruling) {
+    fn ruling_on_answer(&mut self, id: u32, alarms: &[Alarm], ruling: Ruling) {
         let held = self.suggestion.as_ref().is_some_and(|s| s.held == Some(id));
-        if ruling.is_veto() {
-            if held {
-                self.suggestion = None;
-            }
-            let tail = if held { " · suggestion withdrawn" } else { "" };
-            self.screen
-                .push(Row::one(format!("SEELE 拒否 veto: {}{tail}", ruling.reason()), Ink::Seele).gutter(Ink::Seele));
-        } else {
+        if !ruling.is_veto() {
             if held && let Some(s) = self.suggestion.as_mut() {
                 s.held = None;
             }
-            self.screen.push(
-                Row::one(format!("SEELE 異議なし no objection: {}", ruling.reason()), Ink::Muted).gutter(Ink::Seele),
-            );
+            return;
         }
+        if held {
+            self.suggestion = None;
+        }
+        let tail = if held { " · suggestion withdrawn" } else { "" };
+        let text = format!("SEELE 拒否 veto: {}{tail} ({})", ruling.reason(), seele::describe(alarms));
+        self.screen.push(Row::one(text, Ink::Seele).gutter(Ink::Seele).note());
     }
 }

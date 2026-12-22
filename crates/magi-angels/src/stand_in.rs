@@ -95,6 +95,7 @@ impl StandIn {
                     workdir: Workdir::Project(folder),
                     timeout,
                     tools: Tools::None,
+                    web: false,
                     cancel: Some(cancel),
                 })
                 .map_err(|e| format!("{e:#}"))
@@ -115,6 +116,7 @@ impl StandIn {
                 );
                 let mut second = ask(&system, &user, Some(schema))?;
                 second.input_tokens += first.input_tokens;
+                second.cached_tokens += first.cached_tokens;
                 second.output_tokens += first.output_tokens;
                 Ok(second)
             }
@@ -284,7 +286,7 @@ fn apply(folder: &Path, reply: &str, cancel: &AtomicBool) -> Done {
     let frozen = [folder.join(".git")];
     for cmd in commands.iter().take(MAX_RUNS) {
         let line = magi_text::one_line(cmd, 200);
-        let outcome = match cage::run_in(folder, &frozen, cmd, RUN_TIMEOUT, Some(cancel)) {
+        let outcome = match cage::run_in(folder, &frozen, &[], cmd, RUN_TIMEOUT, Some(cancel)) {
             Ok(o) => {
                 let out = format!("{}{}", o.stdout, o.stderr);
                 let tail: String =

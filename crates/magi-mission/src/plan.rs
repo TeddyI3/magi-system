@@ -2,6 +2,7 @@
 //! terminal, Michael or the reviewers. A large request may be split into parts, each one
 //! written by a Michael of its own, one after the other.
 
+use crate::wire;
 use magi_text as text;
 use serde_json::{Value, json};
 
@@ -10,17 +11,16 @@ const MAX_ITEMS: usize = 12;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Part {
     pub title: String,
+    /// `src/auth.rs login(): reject an empty password`
     pub steps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plan {
-    /// The approach, in two or three sentences.
+    /// The approach, in one or two sentences.
     pub approach: String,
     /// At least one, in the order in which they must be written.
     pub parts: Vec<Part>,
-    /// Files to create or change.
-    pub files: Vec<String>,
     /// What could go wrong, or what the user should decide.
     pub risks: Vec<String>,
 }
@@ -30,6 +30,18 @@ impl Plan {
         self.parts.iter().map(|p| p.steps.len()).sum()
     }
 
+    /// The files the steps name, in order.
+    pub fn files(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for path in self.parts.iter().flat_map(|p| &p.steps).map(|s| wire::place(s).0) {
+            if !path.is_empty() && !out.contains(&path) {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    /// The whole plan.
     pub fn as_text(&self) -> String {
         let mut s = format!("Approach: {}", self.approach);
         let mut n = 0;
@@ -42,13 +54,16 @@ impl Plan {
                 s.push_str(&format!("\n{n}. {step}"));
             }
         }
-        if !self.files.is_empty() {
-            s.push_str(&format!("\nFiles: {}", self.files.join(", ")));
-        }
         for r in &self.risks {
             s.push_str(&format!("\nRisk: {r}"));
         }
         s
+    }
+
+    /// What the writer of part `i` needs: the approach, its own steps, the risks.
+    pub fn part_text(&self, i: usize) -> String {
+        let own: Vec<Part> = self.parts.get(i).cloned().into_iter().collect();
+        Plan { approach: self.approach.clone(), parts: own, risks: self.risks.clone() }.as_text()
     }
 }
 
@@ -67,10 +82,9 @@ pub fn schema() -> Value {
                     "additionalProperties": false
                 }
             },
-            "files": list,
             "risks": list
         },
-        "required": ["approach", "parts", "files", "risks"],
+        "required": ["approach", "parts", "risks"],
         "additionalProperties": false
     })
 }
@@ -79,15 +93,10 @@ pub fn schema() -> Value {
 pub fn parse(raw: &str, max_parts: u8) -> Result<Plan, String> {
     let json = text::json_object(raw).ok_or("the planner did not reply in JSON")?;
     let v: Value = serde_json::from_str(json).map_err(|e| format!("invalid planner JSON: {e}"))?;
-    let list = |v: &Value, max: usize| -> Vec<String> {
-        let items = v.as_array().map(Vec::as_slice).unwrap_or_default();
-        let lines = items.iter().filter_map(|x| x.as_str()).map(|x| text::one_line(x, max));
-        lines.filter(|x| !x.is_empty()).take(MAX_ITEMS).collect()
-    };
     let mut parts: Vec<Part> = Vec::new();
     for p in v["parts"].as_array().map(Vec::as_slice).unwrap_or_default() {
-        let part =
-            Part { title: text::one_line(p["title"].as_str().unwrap_or(""), 120), steps: list(&p["steps"], 400) };
+        let title = text::one_line(p["title"].as_str().unwrap_or(""), 120);
+        let part = Part { title, steps: wire::records(&p["steps"], MAX_ITEMS, 400) };
         if part.steps.is_empty() {
             continue;
         }
@@ -97,12 +106,8 @@ pub fn parse(raw: &str, max_parts: u8) -> Result<Plan, String> {
             None => parts.push(part),
         }
     }
-    let plan = Plan {
-        approach: text::one_line(v["approach"].as_str().unwrap_or(""), 800),
-        parts,
-        files: list(&v["files"], 200),
-        risks: list(&v["risks"], 300),
-    };
+    let approach = text::one_line(v["approach"].as_str().unwrap_or(""), 800);
+    let plan = Plan { approach, parts, risks: wire::records(&v["risks"], MAX_ITEMS, 300) };
     if plan.parts.is_empty() && plan.approach.is_empty() { Err("the plan is empty".into()) } else { Ok(plan) }
 }
 
@@ -110,9 +115,9 @@ pub fn parse(raw: &str, max_parts: u8) -> Result<Plan, String> {
 mod tests {
     use super::*;
 
-    const RAW: &str = "{\"approach\":\"small\\u001b[2J steps\",\"parts\":[{\"title\":\"core\",\"steps\":[\"add f\",\"\"]},\
-        {\"title\":\"empty\",\"steps\":[]},{\"title\":\"page\",\"steps\":[\"show f\"]},{\"title\":\"docs\",\"steps\":[\"tell f\"]}],\
-        \"files\":[\"a.py\"],\"risks\":[]}";
+    const RAW: &str = "{\"approach\":\"small\\u001b[2J steps\",\"parts\":[{\"title\":\"core\",\"steps\":[\"a.py add f\",\"\"]},\
+        {\"title\":\"empty\",\"steps\":[]},{\"title\":\"page\",\"steps\":[\"b.py:3 show f\"]},{\"title\":\"docs\",\"steps\":[\"tell f\"]}],\
+        \"risks\":[\"f may be slow\"]}";
 
     #[test]
     fn plans_parse_clean_and_read_well() {
@@ -120,9 +125,12 @@ mod tests {
         assert_eq!((p.parts.len(), p.steps()), (3, 3), "a part without steps is not a part");
         assert_eq!(
             p.as_text(),
-            "Approach: small steps\nPart 1: core\n1. add f\nPart 2: page\n2. show f\nPart 3: docs\n3. tell f\nFiles: a.py"
+            "Approach: small steps\nPart 1: core\n1. a.py add f\nPart 2: page\n2. b.py:3 show f\nPart 3: docs\n\
+             3. tell f\nRisk: f may be slow"
         );
-        assert!(parse("{\"approach\":\"\",\"parts\":[],\"files\":[],\"risks\":[]}", 3).is_err());
+        assert_eq!(p.files(), ["a.py", "b.py"]);
+        assert_eq!(p.part_text(1), "Approach: small steps\n1. b.py:3 show f\nRisk: f may be slow", "its own part only");
+        assert!(parse("{\"approach\":\"\",\"parts\":[],\"risks\":[]}", 3).is_err());
     }
 
     #[test]

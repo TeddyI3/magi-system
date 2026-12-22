@@ -11,7 +11,7 @@ pub mod clean;
 pub mod fence;
 pub mod ids;
 
-pub use clean::{clean, one_line, truncate};
+pub use clean::{clean, one_line, plain, truncate};
 
 /// The JSON object inside a reply that may have other text around it.
 pub fn json_object(text: &str) -> Option<&str> {

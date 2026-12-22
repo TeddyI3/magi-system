@@ -125,7 +125,10 @@ fn node(f: &mut Frame, v: &View, id: NodeId, area: Rect) {
         },
         NodeState::Thinking => at_work("THINKING"),
         NodeState::Voting => at_work("VOTING"),
-        NodeState::Playing(angel) => at_work(&angel.doing().to_uppercase()),
+        NodeState::Playing(angel) => {
+            let verb = v.app.mission.as_ref().map_or(angel.doing(), |m| m.verb(angel));
+            at_work(&verb.to_uppercase())
+        }
         NodeState::Voted(x) => Line::styled(format!("{} {}", x.kanji(), x.label()), bold(verdict_color(x))),
         NodeState::Error => Line::styled("✕ ERROR", bold(RED)),
     };
@@ -154,7 +157,7 @@ fn done(m: &Mission, id: NodeId) -> Option<(String, Color)> {
         return Some(if a.error.is_some() {
             (format!("✕ {}", a.angel.name()), RED)
         } else {
-            (format!("✓ {}", super::mission::did(a.angel).to_uppercase()), TEAL)
+            (format!("✓ {}", super::mission::did(m, a.angel).to_uppercase()), TEAL)
         });
     }
     (!m.angels_of(id).is_empty()).then(|| ("○ WAITING".into(), DIM))

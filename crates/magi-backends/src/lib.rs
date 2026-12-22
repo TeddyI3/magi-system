@@ -8,6 +8,8 @@
 //! - `cmd:<name>`      → any other CLI, defined in `[commands.<name>]`
 //! - `mock`            → fixed rules, no model
 //!
+//! [`quota`] asks the same CLIs how much of the user's plans is left (no model called).
+//!
 //! Normally a model only answers ([`Tools::None`]). In missions the planner and the
 //! reviewer read the files of the working copy ([`Tools::Read`]) and the writer
 //! changes them ([`Tools::Edit`]): only claude and codex, the CLIs that stay inside
@@ -24,6 +26,7 @@ mod custom;
 mod ollama;
 pub mod probe;
 pub mod process;
+pub mod quota;
 pub mod spec;
 
 pub use probe::Probe;
@@ -48,10 +51,63 @@ pub enum Place {
 #[derive(Debug, Default, Clone)]
 pub struct Reply {
     pub text: String,
+    /// Everything the model read, over all the turns of the call.
     pub input_tokens: u64,
+    /// The part of them it had already read (a cache: far lighter on the plan).
+    pub cached_tokens: u64,
     pub output_tokens: u64,
     /// Actions the CLI denied to the model (outside the folder, git files…).
     pub denied: u32,
+}
+
+/// What one or more calls cost.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Tokens {
+    pub input: u64,
+    /// The part of `input` read from a cache.
+    pub cached: u64,
+    pub output: u64,
+}
+
+impl Tokens {
+    pub fn is_zero(&self) -> bool {
+        *self == Tokens::default()
+    }
+
+    /// `12.3k in (9.1k cached) · 850 out`
+    pub fn label(&self) -> String {
+        let cached = if self.cached > 0 { format!(" ({} cached)", round(self.cached)) } else { String::new() };
+        format!("{} in{cached} · {} out", round(self.input), round(self.output))
+    }
+
+    /// `12.3k→850`, where there is no room for more.
+    pub fn short(&self) -> String {
+        format!("{}→{}", round(self.input), round(self.output))
+    }
+}
+
+/// `850`, `12.3k`, `340k`, `1.2M`.
+fn round(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..100_000 => format!("{:.1}k", n as f64 / 1e3),
+        100_000..1_000_000 => format!("{}k", n / 1_000),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
+impl std::ops::AddAssign for Tokens {
+    fn add_assign(&mut self, other: Tokens) {
+        self.input += other.input;
+        self.cached += other.cached;
+        self.output += other.output;
+    }
+}
+
+impl Reply {
+    pub fn tokens(&self) -> Tokens {
+        Tokens { input: self.input_tokens, cached: self.cached_tokens, output: self.output_tokens }
+    }
 }
 
 /// Where the CLI runs.
@@ -93,6 +149,8 @@ pub struct Call<'a> {
     pub workdir: Workdir<'a>,
     pub timeout: Duration,
     pub tools: Tools,
+    /// May it search the web? (codex; the other CLIs decide by themselves or cannot.)
+    pub web: bool,
     /// If it becomes true, the CLI is stopped.
     pub cancel: Option<&'a AtomicBool>,
 }
@@ -289,6 +347,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn tokens_add_up_and_read_well() {
+        let mut t =
+            Reply { input_tokens: 9_301, cached_tokens: 6_784, output_tokens: 14, ..Default::default() }.tokens();
+        assert_eq!(t.label(), "9.3k in (6.8k cached) · 14 out");
+        t += Tokens { input: 400_000, cached: 0, output: 1_500 };
+        assert_eq!(t.label(), "409k in (6.8k cached) · 1.5k out");
+        assert!(!t.is_zero() && Tokens::default().is_zero());
+    }
+
+    #[test]
     fn think_blocks_are_removed() {
         assert_eq!(strip_think("<think>hmm</think>hello"), "hello");
         assert_eq!(strip_think("a<think>x</think>b<think>y</think>c"), "abc");
@@ -304,7 +372,8 @@ mod tests {
 
     #[test]
     fn errors_are_one_clean_line() {
-        let o = Output { stdout: String::new(), stderr: "line 1\n\x1b[31mfinal error\x1b[0m\n\n".into(), ok: false };
+        let stderr = "line 1\n\x1b[31mfinal error\x1b[0m\n\n".into();
+        let o = Output { stdout: String::new(), stderr, ok: false, code: Some(1) };
         assert_eq!(fail("x", &o).to_string(), "x: final error");
     }
 
@@ -326,6 +395,7 @@ mod tests {
             workdir: Workdir::Project(Path::new("/tmp")),
             timeout: Duration::from_secs(1),
             tools: Tools::Edit,
+            web: false,
             cancel: None,
         };
         let refused = Backend::Agy { model: None }.complete(&call).unwrap_err().to_string();

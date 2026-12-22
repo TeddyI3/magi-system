@@ -1,44 +1,58 @@
 //! Missions: the archangels ([`magi_angels`]) work on a request in a separate copy of the
 //! project, and nothing enters the project without the user's yes. Used by the TUI
-//! (`:mission`) and by `magi --mission`.
+//! (`:mission`, `:test`, `:audit`) and by `magi --mission`, `--test`, `--audit`.
 //!
 //! 1. [`prepare`]: a copy of the project (git worktree) at the last commit, outside the project;
-//! 2. casting: Metatron says how large the request is and which node supplies each
-//!    archangel ([`magi_angels::casting`]);
-//! 3. Uriel explores: one or more scouts read the copy side by side;
-//! 4. Gabriel designs the solution, and splits a large one into parts;
-//! 5. Michael writes, one part after the other: only he changes the copy meanwhile;
-//! 6. Remiel writes the missing tests and runs them;
-//! 7. Raguel reviews: one or two reviewers, side by side, read-only, from another family;
-//! 8. Raphael fixes what tests and reviews found, then 6 and 7 again (up to `rounds`);
-//! 9. SEELE wakes if the diff holds secrets, files that run by themselves, links…;
-//! 10. the user decides: apply (files only, no commit), keep the copy, discard.
+//! 2. METATRON reads the request and gives out the archangels, showing the advantage of
+//!    each choice ([`magi_angels::cast`]; alone: [`dispatch`]);
+//! 3. to **create** something:
+//!    - Uriel explores: one or more scouts read the copy side by side;
+//!    - Gabriel designs the solution, and splits a large one into parts;
+//!    - Michael writes, one part after the other: only he changes the copy meanwhile;
+//!    - Remiel writes the missing tests, and magi runs them;
+//!    - Raguel reviews: one or two reviewers, side by side, read-only, from another family;
+//!    - Raphael fixes what tests and reviews found, then tests and reviews again;
+//! 4. to **test** something: Remiel tries it, magi runs the tests, Raguel checks the report;
+//! 5. to **audit** something: the Raguels examine it side by side, then each checks what
+//!    another found;
+//! 6. SEELE is silent unless something is dangerous or went wrong, whatever it is;
+//! 7. the user decides: apply (files only, no commit), keep the copy, discard.
 //!
 //! - [`archive`]: every mission stays readable once it is over (`dev_261218`)
+//! - [`record`]: what a mission was, told in Markdown part by part
 //! - `flow`: the course of a mission
-//! - [`scout`], [`plan`], [`trial`], [`review`]: what Uriel, Gabriel, Remiel and Raguel reply
+//! - [`scout`], [`plan`], [`trial`], [`review`], [`audit`]: what each archangel replies
+//! - `wire`: the few words they use among themselves
+//! - `bench`: where magi runs the tests
 //! - [`diff`]: added lines, excerpts and statistics
 //! - `prompts`: the texts for the archangels
 //! - `mock`: the archangels without models, for the demo and the tests
 
 pub mod archive;
+pub mod audit;
+mod bench;
 pub mod diff;
 mod flow;
 pub mod guide;
 mod mock;
 pub mod plan;
 mod prompts;
+pub mod record;
 pub mod review;
 pub mod scout;
 pub mod trial;
+mod wire;
 
+pub use audit::Audit;
 pub use guide::{Brief, Guide};
-pub use magi_angels::{Agent, AgentEvent, Angel, Casting, Choir, Crew, Kind};
+pub use magi_angels::{Agent, AgentEvent, Analysis, Angel, Casting, Choir, Course, Crew, Kind};
 pub use magi_git::{Carried, FileStat, Snapshot, Worktree};
 pub use plan::{Part, Plan};
 pub use review::{Issue, Review, Severity, Verdict};
 pub use scout::Finding;
-pub use trial::Trial;
+pub use trial::{Outcome, Trial};
+
+pub use magi_backends::Tokens;
 
 use magi_backends::Place;
 use magi_config::Config;
@@ -135,6 +149,28 @@ fn project_files(paths: &[String]) -> String {
     format!("{} files: {}", paths.len(), top.join(", "))
 }
 
+/// The project's files for whoever has to read them: the paths when they are few, or how
+/// many each folder holds. It saves the agent a turn to list them.
+fn tree(paths: &[String]) -> String {
+    const PATHS: usize = 120;
+    const FOLDERS: usize = 40;
+    let first = project_files(paths);
+    if paths.len() <= PATHS {
+        return format!("{first}\n{}", paths.iter().map(|p| text::one_line(p, 200)).collect::<Vec<_>>().join("\n"));
+    }
+    let mut folders: BTreeMap<String, usize> = BTreeMap::new();
+    for p in paths {
+        // Two levels are enough to know where to look.
+        let mut parts: Vec<&str> = p.split('/').collect();
+        parts.pop();
+        *folders.entry(parts.into_iter().take(2).collect::<Vec<_>>().join("/")).or_default() += 1;
+    }
+    let mut folders: Vec<(String, usize)> = folders.into_iter().collect();
+    folders.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let list = folders.iter().take(FOLDERS).map(|(f, n)| format!("{}/ {n}", text::one_line(f, 80)));
+    format!("{first}\n{}", list.collect::<Vec<_>>().join("\n"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Casting,
@@ -144,6 +180,10 @@ pub enum Phase {
     Testing,
     Reviewing,
     Fixing,
+    /// The auditors examine the project, each its share.
+    Auditing,
+    /// Each auditor checks what another found.
+    Checking,
     Supervising,
 }
 
@@ -173,8 +213,11 @@ pub enum Event {
         summary: String,
         denied: u32,
     },
+    /// magi runs the tests with this command.
+    Running(String),
     Tested {
-        by: NodeId,
+        /// Who reported on them; `None` when magi only ran the same tests again.
+        by: Option<NodeId>,
         round: u8,
         trial: Trial,
     },
@@ -193,6 +236,14 @@ pub enum Event {
         by: NodeId,
         round: u8,
         error: String,
+    },
+    /// An auditor finished its share.
+    Audited(audit::Report),
+    /// An auditor checked what others found.
+    Checked {
+        by: NodeId,
+        findings: usize,
+        refuted: usize,
     },
     /// SEELE wakes on these alarms.
     Alarms(Vec<Alarm>),
@@ -226,6 +277,7 @@ impl Said {
 /// [`run`], apart: a report outlives its copy, in the archive and on screen.
 #[derive(Debug)]
 pub struct Report {
+    pub course: Course,
     pub crew: Crew,
     pub findings: Vec<Finding>,
     pub plan: Option<Plan>,
@@ -236,8 +288,12 @@ pub struct Report {
     pub reviews: Vec<(NodeId, Review)>,
     /// The last report on the tests.
     pub trial: Option<Trial>,
+    /// What the auditors found.
+    pub audit: Option<Audit>,
     /// What did not go all the way (a part not written, a failed fix, no reviewer).
     pub problems: Vec<String>,
+    /// Everything that went wrong on the way, `problems` included: what wakes SEELE.
+    pub troubles: Vec<String>,
     pub alarms: Vec<Alarm>,
     pub ruling: Option<Ruling>,
     /// Rounds done.
@@ -245,6 +301,30 @@ pub struct Report {
 }
 
 impl Report {
+    fn new(course: Course, crew: Crew, snapshot: Snapshot) -> Report {
+        Report {
+            course,
+            crew,
+            findings: Vec::new(),
+            plan: None,
+            snapshot,
+            said: Vec::new(),
+            reviews: Vec::new(),
+            trial: None,
+            audit: None,
+            problems: Vec::new(),
+            troubles: Vec::new(),
+            alarms: Vec::new(),
+            ruling: None,
+            rounds: 0,
+        }
+    }
+
+    /// Is there anything to bring into the project? A test or an audit may be a report only.
+    pub fn has_work(&self) -> bool {
+        !self.snapshot.is_empty()
+    }
+
     /// What the reviewers decide together: the strictest one counts.
     pub fn verdict(&self) -> Option<Verdict> {
         review::strictest(self.reviews.iter().map(|(_, r)| r))
@@ -264,12 +344,12 @@ impl Report {
     pub fn objection(&self) -> Option<&'static str> {
         if self.ruling.as_ref().is_some_and(Ruling::is_veto) {
             Some("SEELE vetoed it")
-        } else if self.reviews.is_empty() {
-            Some("nobody reviewed it")
-        } else if self.verdict() != Some(Verdict::Approve) {
+        } else if self.verdict().is_some_and(|v| v != Verdict::Approve) {
             Some("a reviewer did not approve it")
         } else if self.tests_fail() {
-            Some("the tests fail")
+            Some("the tests found something wrong")
+        } else if self.reviews.is_empty() {
+            Some("nobody reviewed it")
         } else if !self.problems.is_empty() {
             Some("the work is not complete")
         } else {
@@ -277,12 +357,27 @@ impl Report {
         }
     }
 
-    /// `3 files · +120 −4`
+    /// `3 files · +120 −4`; for a test and an audit first what they found.
     pub fn stat(&self) -> String {
         let n = self.snapshot.files.len();
         let files = if n == 1 { "file" } else { "files" };
-        format!("{n} {files} · +{} −{}", self.snapshot.added(), self.snapshot.removed())
+        let work = format!("{n} {files} · +{} −{}", self.snapshot.added(), self.snapshot.removed());
+        let result = match self.course {
+            Course::Create => return work,
+            Course::Test => self.trial.as_ref().map(|t| match t.found.as_slice() {
+                [] => t.label().to_string(),
+                found => format!("{} · {}", t.label(), review::tally(found)),
+            }),
+            Course::Audit => self.audit.as_ref().map(Audit::headline),
+        };
+        let work = self.has_work().then_some(work);
+        result.into_iter().chain(work).collect::<Vec<_>>().join(" · ")
     }
+}
+
+/// Who would do what for a request, and why, without doing it: no copy, no agent at work.
+pub fn dispatch(brief: &Brief, cwd: &Path, team: &Team, cancel: &AtomicBool) -> Result<Casting, String> {
+    flow::dispatch(brief, &magi_git::files(cwd), team, cancel)
 }
 
 /// Runs the mission. Blocking: the TUI calls it from a thread. Returns the report
@@ -296,22 +391,7 @@ pub fn run(
     emit: &(dyn Fn(Event) + Sync),
 ) -> Result<(Report, Worktree), String> {
     match flow::run(brief, &worktree, team, cancel, emit) {
-        Ok(d) => Ok((
-            Report {
-                crew: d.crew,
-                findings: d.findings,
-                plan: d.plan,
-                snapshot: d.snapshot,
-                said: d.said,
-                reviews: d.reviews,
-                trial: d.trial,
-                problems: d.problems,
-                alarms: d.alarms,
-                ruling: d.ruling,
-                rounds: d.rounds,
-            },
-            worktree,
-        )),
+        Ok(report) => Ok((report, worktree)),
         Err(e) => {
             let e = if cancel.load(Ordering::Relaxed) { CANCELLED.to_string() } else { e };
             match worktree.remove() {
@@ -323,7 +403,7 @@ pub fn run(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use magi_backends::Backend;
     use magi_config::{Seat, SeeleConfig};
@@ -332,10 +412,10 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    struct TempDir(PathBuf);
+    pub(crate) struct TempDir(pub PathBuf);
 
     impl TempDir {
-        fn new() -> TempDir {
+        pub fn new() -> TempDir {
             let p = std::env::temp_dir().join(format!("magi-mission-test-{}", text::ids::random_hex()));
             std::fs::create_dir(&p).unwrap();
             TempDir(p)
@@ -392,36 +472,47 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_demo_mission_writes_gets_reviewed_fixes_and_waits_for_the_user() {
+    /// Runs a mission of the demo and tells which archangels were sent, in order.
+    fn demo(brief: &Brief) -> (Report, Worktree, Vec<Event>, Vec<Angel>, TempDir, TempDir) {
+        demo_with(brief, &demo_team())
+    }
+
+    fn demo_with(brief: &Brief, team: &Team) -> (Report, Worktree, Vec<Event>, Vec<Angel>, TempDir, TempDir) {
         let (project, state) = (repo(), TempDir::new());
         let prepared = prepare(&project.0, &state.0).unwrap();
         assert!(prepared.carried.paths.is_empty());
         let events = Mutex::new(Vec::new());
-        let cancel = AtomicBool::new(false);
-        let (report, worktree) = run(&Brief::plain("write a note"), prepared.worktree, &demo_team(), &cancel, &|e| {
-            events.lock().unwrap().push(e)
-        })
-        .unwrap();
-
-        assert_eq!(report.rounds, 2, "the demo reviewer asks for a change, then approves");
-        assert!(report.clean_approval() && report.alarms.is_empty() && report.ruling.is_none());
-        assert_eq!(report.snapshot.files[0].path, mock::FILE);
+        let emit = |e| events.lock().unwrap().push(e);
+        let (report, worktree) = run(brief, prepared.worktree, team, &AtomicBool::new(false), &emit).unwrap();
         let events = events.into_inner().unwrap();
+        let sent: Vec<Angel> = events
+            .iter()
+            .filter_map(|e| if let Event::Agent(AgentEvent::Started { angel, .. }) = e { Some(*angel) } else { None })
+            .collect();
+        let ended = events.iter().filter(|e| matches!(e, Event::Agent(AgentEvent::Ended { error: None, .. }))).count();
+        assert_eq!(ended, sent.len());
+        (report, worktree, events, sent, project, state)
+    }
+
+    #[test]
+    fn a_demo_mission_writes_gets_reviewed_fixes_and_waits_for_the_user() {
+        let (report, worktree, events, sent, project, _state) = demo(&Brief::plain("write a note"));
+        assert_eq!(report.rounds, 2, "the demo reviewer asks for a change, then approves");
+        assert_eq!(report.snapshot.files[0].path, mock::FILE);
         let verdicts: Vec<Verdict> = events
             .iter()
             .filter_map(|e| if let Event::Reviewed { review, .. } = e { Some(review.verdict) } else { None })
             .collect();
         assert_eq!(verdicts, [Verdict::Changes, Verdict::Approve]);
-        let sent: Vec<Angel> = events
-            .iter()
-            .filter_map(|e| if let Event::Agent(AgentEvent::Started { angel, .. }) = e { Some(*angel) } else { None })
-            .collect();
         use Angel::*;
-        assert_eq!(sent, [Uriel, Gabriel, Michael, Remiel, Raguel, Raphael, Remiel, Raguel], "each in its turn");
-        let ended = events.iter().filter(|e| matches!(e, Event::Agent(AgentEvent::Ended { error: None, .. }))).count();
-        assert_eq!(ended, sent.len());
+        assert_eq!(sent, [Uriel, Gabriel, Michael, Remiel, Raguel, Raphael, Raguel], "each in its turn");
         assert_eq!((report.findings.len(), report.said.len()), (1, 2));
+        let runs = events.iter().filter(|e| matches!(e, Event::Running(_))).count();
+        assert_eq!(runs, 2, "after the fix magi runs the same tests again, without asking anybody");
+        if magi_backends::cage::works() {
+            assert_eq!(report.trial.as_ref().map(Trial::label), Some("tests pass"));
+            assert!(report.clean_approval() && report.alarms.is_empty() && report.ruling.is_none());
+        }
         assert!(!project.0.join(mock::FILE).exists(), "nothing enters the project by itself");
 
         worktree.apply(&report.snapshot).unwrap();
@@ -430,6 +521,46 @@ mod tests {
         let copy = worktree.path().to_path_buf();
         worktree.remove().unwrap();
         assert!(!copy.exists());
+    }
+
+    #[test]
+    fn a_test_and_an_audit_end_in_a_report() {
+        let (report, worktree, _, sent, ..) = demo(&Brief::plain("the export").on(Some(Course::Test)));
+        assert_eq!(sent, [Angel::Remiel, Angel::Raguel], "nobody writes the thing it tests");
+        assert!(!report.has_work() && report.trial.is_some() && report.verdict() == Some(Verdict::Approve));
+        worktree.remove().unwrap();
+
+        let (report, worktree, events, sent, ..) = demo(&Brief::plain("audit the login"));
+        assert_eq!(sent, [Angel::Raguel; 4], "two auditors, then each checks the other");
+        let phases: Vec<Phase> =
+            events.iter().filter_map(|e| if let Event::Phase(p, _) = e { Some(*p) } else { None }).collect();
+        assert_eq!(phases, [Phase::Casting, Phase::Auditing, Phase::Checking]);
+        let audit = report.audit.as_ref().unwrap();
+        assert!(audit.found.iter().all(|f| f.check.as_ref().is_some_and(|c| c.by != f.by)), "never by itself");
+        assert_eq!(report.stat(), "2 low problems · 2 confirmed");
+        assert!(!report.has_work() && report.alarms.is_empty(), "a good audit does not wake SEELE");
+        worktree.remove().unwrap();
+    }
+
+    #[test]
+    fn findings_that_nobody_else_checked_wake_seele() {
+        let mut team = demo_team();
+        team.cfg.angels.auditors = 1;
+        let (report, worktree, _, sent, ..) = demo_with(&Brief::plain("audit the login"), &team);
+        assert_eq!(sent, [Angel::Raguel], "nobody to check the only auditor");
+        assert_eq!(report.troubles, ["1 problem checked by nobody else"]);
+        assert_eq!(report.alarms[0].trigger, magi_config::Trigger::Trouble);
+        worktree.remove().unwrap();
+    }
+
+    #[test]
+    fn who_would_do_what_is_told_without_doing_it() {
+        let project = repo();
+        let c = dispatch(&Brief::plain("write a note"), &project.0, &demo_team(), &AtomicBool::new(false)).unwrap();
+        assert_eq!((c.reading.course, c.crew.michael.is_some()), (Course::Create, true));
+        assert!(c.analysis.lines(80).iter().any(|l| l.starts_with("MICHAEL")), "{:#?}", c.analysis.lines(80));
+        let worktrees = std::fs::read_dir(project.0.join(".git")).unwrap().flatten();
+        assert!(worktrees.into_iter().all(|e| e.file_name() != "worktrees"), "no copy was made");
     }
 
     #[test]
@@ -492,7 +623,10 @@ mod tests {
         let mut t = demo_team();
         let mut casting = Choir::demo();
         casting.metatron = magi_angels::Metatron {
-            backend: acting(&state, "cat >/dev/null; echo '{\"size\":\"large\",\"reason\":\"x\"}'"),
+            backend: acting(
+                &state,
+                "cat >/dev/null; echo '{\"course\":\"create\",\"size\":\"large\",\"kind\":\"dev\",\"reason\":\"x\"}'",
+            ),
             effort: "low".into(),
             timeout: Duration::from_secs(5),
         };
@@ -522,6 +656,37 @@ mod tests {
         assert_eq!(judged([yes, no]), (2, bad, Some("a reviewer did not approve it")));
         assert_eq!(judged([yes, "no idea"]), (1, good, None), "one valid ruling is enough");
         assert_eq!(judged(["", "no idea"]), (0, None, Some("nobody reviewed it")));
+    }
+
+    #[test]
+    fn whatever_goes_wrong_wakes_seele() {
+        let (project, state) = (repo(), TempDir::new());
+        let wt = prepare(&project.0, &state.0).unwrap().worktree;
+        let mut t = demo_team();
+        t.nodes[2].backend = acting(&state, "cat >/dev/null; echo no idea");
+        t.cfg.angels.uriel = Seat::Casper;
+        for seat in [
+            &mut t.cfg.angels.gabriel,
+            &mut t.cfg.angels.michael,
+            &mut t.cfg.angels.raphael,
+            &mut t.cfg.angels.remiel,
+            &mut t.cfg.angels.raguel,
+        ] {
+            *seat = Seat::Melchior;
+        }
+        let (report, worktree) = run(&Brief::plain("write a note"), wt, &t, &AtomicBool::new(false), &|_| {}).unwrap();
+        assert!(report.troubles[0].starts_with("nobody explored the code"), "{:?}", report.troubles);
+        assert_eq!(report.alarms.first().map(|a| a.trigger), Some(magi_config::Trigger::Trouble));
+        assert!(report.ruling.as_ref().is_some_and(|r| !r.is_veto()), "a scout that fails does not spoil the work");
+        assert_eq!(report.verdict(), Some(Verdict::Approve));
+        worktree.remove().unwrap();
+    }
+
+    #[test]
+    fn large_projects_are_told_by_folder() {
+        let many: Vec<String> = (0..200).map(|i| format!("src/ui/{}/f{i}.rs", i % 3)).collect();
+        assert!(tree(&many).ends_with("src/ui/ 200"), "{}", tree(&many));
+        assert_eq!(tree(&many[..2]).lines().count(), 3, "a few files are named one by one");
     }
 
     #[test]

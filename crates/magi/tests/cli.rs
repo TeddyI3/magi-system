@@ -34,6 +34,8 @@ backends = ["mock"]
 backends = ["mock"]
 [seele]
 backends = ["mock"]
+[metatron]
+enabled = false
 "#;
 
 #[test]
@@ -161,7 +163,52 @@ fn a_mission_applies_only_when_asked() {
     assert!(stdout(&applied).contains("applied"), "{}", stdout(&applied));
     assert!(std::fs::read_to_string(repo.file("MISSION-DEMO.md")).unwrap().contains("write a note"));
     let progress = String::from_utf8_lossy(&applied.stderr);
-    assert!(progress.contains("ASKS FOR CHANGES") && progress.contains("APPROVES"), "{progress}");
+    for part in ["METATRON reads it as create", "MICHAEL writes", "asks for changes", "approves", "archived as "] {
+        assert!(progress.contains(part), "{part} is missing:\n{progress}");
+    }
+}
+
+#[test]
+fn a_test_and_an_audit_print_their_report_and_leave_nothing_behind() {
+    let (home, repo) = (PrivateDir::new().unwrap(), git_repo());
+    let config = home.file("magi.toml");
+    std::fs::write(&config, ALL_MOCK).unwrap();
+    // Without quotes and without words, and nobody asks what to do with a report.
+    for (args, kind, page) in
+        [(&["--audit"][..], "sec_", "## Audit"), (&["--test", "the", "export"], "tst_", "## Tests")]
+    {
+        let out = magi_answering(home.path(), repo.path(), &config, args, "");
+        let (text, progress) = (stdout(&out), String::from_utf8_lossy(&out.stderr).into_owned());
+        assert!(out.status.success() && text.starts_with(page), "{text}\n{progress}");
+        assert!(progress.contains(&format!("archived as {kind}")) && !progress.contains("discard"), "{progress}");
+        assert!(
+            !text.contains("SEELE") && !progress.contains("SEELE"),
+            "silent when nothing is wrong:\n{text}{progress}"
+        );
+    }
+    let state = home.file(".local/state/magi");
+    assert_eq!(std::fs::read_dir(state.join("missions")).map(|d| d.count()).unwrap_or(0), 0, "no copy is left");
+    let list = stdout(&magi(home.path(), repo.path(), Some(&config), &["--missions"]));
+    assert!(list.contains("the export") && list.contains("Audit the security of the whole project"), "{list}");
+}
+
+#[test]
+fn dispatch_only_tells_who_would_do_what() {
+    let (home, repo) = (PrivateDir::new().unwrap(), git_repo());
+    std::fs::write(home.file("magi.toml"), ALL_MOCK).unwrap();
+    let out = magi(home.path(), repo.path(), Some(&home.file("magi.toml")), &["--dispatch", "add", "a", "note"]);
+    let text = stdout(&out);
+    for part in ["METATRON create · normal · dev (words only)", "MELCHIOR-1", "MICHAEL writes", "● "] {
+        assert!(text.contains(part), "{part} is missing:\n{text}");
+    }
+    assert!(!home.file(".local/state/magi").exists(), "nothing starts, nothing is kept");
+}
+
+#[test]
+fn an_unknown_option_starts_nothing() {
+    let home = PrivateDir::new().unwrap();
+    let out = magi(home.path(), home.path(), None, &["--misson", "x"]);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("unknown option --misson"));
 }
 
 /// A fake `claude` that replies as when the safety filters stop the turn.
@@ -195,44 +242,103 @@ fn a_safety_refusal_is_explained_and_leaves_nothing_behind() {
     assert_eq!(copies, 0, "the copy was removed");
 }
 
-/// `script` gives magi a terminal of its own; killing it closes that terminal, like the
-/// window of an emulator.
-#[test]
-fn closing_the_terminal_ends_magi() {
-    if Command::new("script").arg("--version").output().is_err() {
-        eprintln!("script is not installed: skipped");
-        return;
+/// magi in a terminal of its own (`script` makes one), as in the window of an emulator.
+struct Terminal {
+    script: std::process::Child,
+    home: PrivateDir,
+}
+
+impl Terminal {
+    /// `None` when `script` is not installed.
+    fn open() -> Option<Terminal> {
+        if Command::new("script").arg("--version").output().is_err() {
+            eprintln!("script is not installed: skipped");
+            return None;
+        }
+        let home = PrivateDir::new().unwrap();
+        std::fs::write(home.file("magi.toml"), ALL_MOCK).unwrap();
+        let (pid, magi) = (home.file("pid"), env!("CARGO_BIN_EXE_magi"));
+        let inside = format!("stty rows 40 cols 120; echo $$ > {}; exec {magi}", pid.display());
+        let script = Command::new("script")
+            .args(["-qfec", &inside, "/dev/null"])
+            .current_dir(home.path())
+            .env("HOME", home.path())
+            .env("SHELL", "/bin/sh")
+            .env("TERM", "xterm-256color")
+            .env("MAGI_CONFIG", home.file("magi.toml"))
+            .env_remove("XDG_STATE_HOME")
+            .stdin(Stdio::piped())
+            .stdout(std::fs::File::create(home.file("screen")).unwrap())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let t = Terminal { script, home };
+        t.wait("magi starts", |t| t.name() == "magi");
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert_eq!(t.name(), "magi", "it is running, not gone by itself");
+        Some(t)
     }
-    let home = PrivateDir::new().unwrap();
-    std::fs::write(home.file("magi.toml"), ALL_MOCK).unwrap();
-    let pid_file = home.file("pid");
-    let inside = format!("echo $$ > {}; exec {}", pid_file.display(), env!("CARGO_BIN_EXE_magi"));
-    let mut terminal = Command::new("script")
-        .args(["-qfec", &inside, "/dev/null"])
-        .current_dir(home.path())
-        .env("HOME", home.path())
-        .env("SHELL", "/bin/sh")
-        .env("TERM", "xterm-256color")
-        .env("MAGI_CONFIG", home.file("magi.toml"))
-        .env_remove("XDG_STATE_HOME")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let wait = |what: &str, done: &dyn Fn() -> bool| {
+
+    /// The program that runs in it.
+    fn name(&self) -> String {
+        let pid = std::fs::read_to_string(self.home.file("pid")).unwrap_or_default();
+        std::fs::read_to_string(format!("/proc/{}/comm", pid.trim())).unwrap_or_default().trim().to_string()
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.script.stdin.as_mut().unwrap().write_all(keys.as_bytes()).unwrap();
+    }
+
+    /// Everything written to the terminal so far.
+    fn written(&self) -> String {
+        String::from_utf8_lossy(&std::fs::read(self.home.file("screen")).unwrap_or_default()).into_owned()
+    }
+
+    fn wait(&self, what: &str, done: impl Fn(&Terminal) -> bool) {
         let start = std::time::Instant::now();
-        while !done() {
-            assert!(start.elapsed().as_secs() < 10, "time is up: {what}");
+        while !done(self) {
+            assert!(start.elapsed().as_secs() < 10, "time is up: {what}\n{:?}", self.written());
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-    };
-    let pid = || std::fs::read_to_string(&pid_file).unwrap_or_default().trim().to_string();
-    let name = || std::fs::read_to_string(format!("/proc/{}/comm", pid())).unwrap_or_default();
-    wait("magi starts", &|| name().trim() == "magi");
-    std::thread::sleep(std::time::Duration::from_millis(700));
-    assert_eq!(name().trim(), "magi", "it is running, not gone by itself");
-    terminal.kill().unwrap();
-    terminal.wait().unwrap();
-    wait("magi leaves with its terminal", &|| name().trim() != "magi");
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.script.kill();
+        let _ = self.script.wait();
+    }
+}
+
+/// Killing `script` closes its terminal.
+#[test]
+fn closing_the_terminal_ends_magi() {
+    let Some(mut t) = Terminal::open() else { return };
+    t.script.kill().unwrap();
+    t.script.wait().unwrap();
+    t.wait("magi leaves with its terminal", |t| t.name() != "magi");
+}
+
+/// The text alone goes to the terminal's own screen; the clipboard only when asked.
+#[test]
+fn the_text_is_shown_alone_to_be_copied() {
+    const LEAVE: &str = "\x1b[?1049l";
+    const ENTER: &str = "\x1b[?1049h";
+    let Some(mut t) = Terminal::open() else { return };
+    let long = "x".repeat(150);
+    t.keys(&format!("printf 'one {long}\\ntwo\\n'\r"));
+    t.wait("the command ran", |t| t.written().contains("two"));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    t.keys(":copy\r");
+    t.wait("the copy view", |t| t.written().contains("select with the mouse"));
+    let shown = t.written().rsplit_once(LEAVE).expect("magi left its screen").1.to_string();
+    assert!(shown.contains(&format!("\r\none {long}\r\ntwo\r\n")), "whole lines, no margins:\n{shown:?}");
+    assert!(!shown.contains('│') && !shown.contains("\x1b]52"), "no frame, and the clipboard is untouched:\n{shown:?}");
+    t.keys("y");
+    // "one xxx…\ntwo" in base64: it ends in `\ntwo`.
+    t.wait("the clipboard", |t| t.written().contains("\x1b]52;c;b25l") && t.written().contains("is in the clipboard"));
+    t.keys("\x1b");
+    t.wait("back to magi", |t| t.written().rsplit_once(LEAVE).is_some_and(|(_, after)| after.contains(ENTER)));
+    t.keys("exit\r");
+    t.wait("magi leaves", |t| t.name() != "magi");
 }

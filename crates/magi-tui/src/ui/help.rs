@@ -10,49 +10,77 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 const TYPE: &[(&str, &str)] = &[
-    ("any command", "runs as in a normal shell; risky ones go to the council first"),
-    ("?? question", "asks the council: the router picks who answers (also Ctrl+Space)"),
-    (":mission work", "the archangels explore, plan, write, test and review it in a copy; you decide"),
-    (":missions [id]", "the archived missions; with an id, opens one again (dev_261218)"),
-    (":guide [approve]", "the project's MAGI.md: its commands (type one to start a mission), approve it"),
+    ("any command", "runs as usual; the risky ones go to the council"),
+    ("?? question", "asks the council (also Ctrl+Space)"),
+    (":mission work", "makes it in a copy of the project; you decide"),
+    (":test [what]", "tries it and runs the tests: a report"),
+    (":audit [what]", "looks for holes, checks each one: a report"),
+    (":dispatch work", "who would do it best, and why; starts nothing"),
+    (":missions [id]", "every mission so far; with an id, opens one"),
+    (":guide [approve]", "the project's MAGI.md and its commands"),
+    (":copy", "the text on screen alone, to select and copy"),
     ("!command", "runs without asking the council"),
-    (":nodes  :angels", "which model sits where, and who supplies each archangel"),
-    ("cd, export, unset, clear, exit", "handled by the shell itself"),
+    (":nodes  :angels", "who sits where, and who does which job"),
+    ("cd export unset clear", "handled by the shell itself"),
 ];
 
+/// The least obvious ones first: a small window cuts the end.
 const KEYS: &[(&str, &str)] = &[
-    ("Tab", "inserts the suggested command"),
-    ("→", "at the end of the line: completes from the history"),
-    ("↑ ↓", "history"),
-    ("PgUp PgDn", "scroll the transcript"),
-    ("Ctrl+A Ctrl+E", "start and end of the line"),
-    ("Ctrl+W Ctrl+U Ctrl+K", "delete a word, the line, the rest of the line"),
-    ("Ctrl+L", "clear"),
-    ("Ctrl+C", "interrupt the command"),
+    ("F4", "copy the text on screen"),
+    ("F3", "the mission, or the last one"),
     ("F2", "show or hide the council"),
-    ("F3", "open the mission, or the last one when none is at work"),
+    ("Tab", "take the suggested command"),
+    ("→", "complete from the history"),
+    ("↑ ↓", "history"),
+    ("PgUp PgDn", "scroll"),
+    ("Ctrl+C", "interrupt the command"),
+    ("Ctrl+L", "clear the screen"),
+    ("Ctrl+A Ctrl+E", "start and end of the line"),
+    ("Ctrl+W Ctrl+U Ctrl+K", "cut a word, the line, its rest"),
     ("Ctrl+D", "quit"),
 ];
+
+/// Room for the names of the keys and of the commands.
+const NAMES: usize = 24;
+
+/// From this width on the keys take two columns.
+const WIDE: usize = 116;
+
+fn item(name: &str, what: &str) -> Vec<Span<'static>> {
+    let pad = NAMES.saturating_sub(name.chars().count()).max(2);
+    vec![
+        Span::styled(format!("  {name}"), bold(TEXT)),
+        Span::raw(" ".repeat(pad)),
+        Span::styled(what.to_string(), fg(SOFT)),
+    ]
+}
 
 pub(super) fn draw(f: &mut Frame, area: Rect) {
     let [title, _, body] =
         Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(1)]).areas(area);
     let version = Span::styled(format!("MAGI {}", env!("CARGO_PKG_VERSION")), fg(DIM));
     f.render_widget(Paragraph::new(page_title("助言", "HELP".into(), vec![version], title.width)), title);
-    let mut lines = Vec::new();
-    for (name, items) in [("WHAT YOU TYPE", TYPE), ("KEYS", KEYS)] {
-        lines.push(section(name, "", body.width));
-        for (k, what) in items {
-            let pad = 24usize.saturating_sub(k.chars().count()).max(2);
-            let spans = vec![
-                Span::styled(format!("  {k}"), bold(TEXT)),
-                Span::raw(" ".repeat(pad)),
-                Span::styled(what.to_string(), fg(SOFT)),
-            ];
-            lines.extend(wrap(spans, body.width as usize, 26));
-        }
-        lines.push(Line::raw(""));
+    let width = body.width as usize;
+    let mut lines = vec![section("WHAT YOU TYPE", "", body.width)];
+    for (name, what) in TYPE {
+        lines.extend(wrap(item(name, what), width, NAMES + 2));
     }
+    lines.extend([Line::raw(""), section("KEYS", "", body.width)]);
+    if width >= WIDE {
+        let half = KEYS.len().div_ceil(2);
+        for (i, (name, what)) in KEYS[..half].iter().enumerate() {
+            let mut line = item(name, what);
+            if let Some((name, what)) = KEYS.get(half + i) {
+                let used: usize = line.iter().map(|s| s.width()).sum();
+                line.push(Span::raw(" ".repeat((width / 2).saturating_sub(used))));
+                line.extend(item(name, what));
+            }
+            lines.push(Line::from(line));
+        }
+    } else {
+        KEYS.iter().for_each(|(name, what)| lines.extend(wrap(item(name, what), width, NAMES + 2)));
+    }
+    lines.push(Line::raw(""));
     lines.push(Line::styled("Configuration: ~/.config/magi/magi.toml (see magi.example.toml)", fg(DIM)));
     f.render_widget(Paragraph::new(lines), body);
 }

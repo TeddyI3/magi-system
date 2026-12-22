@@ -117,15 +117,23 @@ pub struct Vote {
     pub confidence: f32,
 }
 
+/// How the reason of a vote begins when its node did not answer.
+const UNREACHABLE: &str = "node unreachable: ";
+
 impl Vote {
     /// The vote of a node that did not answer: it never approves.
     pub fn unreachable(error: &str) -> Vote {
         Vote {
             verdict: Verdict::Conditional,
-            reason: format!("node unreachable: {}", magi_text::one_line(error, 200)),
+            reason: format!("{UNREACHABLE}{}", magi_text::one_line(error, 200)),
             safer: None,
             confidence: 0.0,
         }
+    }
+
+    /// Did a model give this vote?
+    pub fn answered(&self) -> bool {
+        !self.reason.starts_with(UNREACHABLE)
     }
 }
 
@@ -181,6 +189,7 @@ mod tests {
     fn unreachable_nodes_never_approve() {
         let u = Vote::unreachable("timeout");
         assert_eq!(u.verdict, Verdict::Conditional);
+        assert!(!u.answered() && v(Verdict::Approve).answered());
         assert_eq!(
             decide(&[v(Verdict::Approve), v(Verdict::Approve), u], RiskClass::Irreversible),
             Outcome::Conditional

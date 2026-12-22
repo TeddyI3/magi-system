@@ -1,10 +1,12 @@
 //! The command line. Its frame says what Enter will do, as you type: a plain
-//! command, a question, a mission, or a command the council will vote on.
+//! command, a question, a mission (and of which sort), or a command the council will
+//! vote on.
 
 use super::View;
 use super::text::{ends, fit, skip_width, spans, truncate};
 use super::widgets::{badge, spinner};
 use crate::theme::*;
+use magi_angels::Course;
 use magi_app::view::duration;
 use magi_app::{App, Mode};
 use ratatui::Frame;
@@ -57,7 +59,7 @@ pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) {
     let room = (inner.width as usize).saturating_sub(prefix + 1);
     let skip = typed.saturating_sub(room);
     if shown.is_empty() && app.running.is_none() {
-        line.push(Span::styled(truncate("a command, ?? a question, :mission some work", room), fg(DIM)));
+        line.push(Span::styled(truncate("a command, ?? a question, :mission :test :audit some work", room), fg(DIM)));
     } else {
         line.push(Span::styled(skip_width(&shown, skip), fg(TEXT)));
         if let Some(ghost) = app.editor.ghost() {
@@ -78,7 +80,16 @@ fn frame(v: &View) -> (ratatui::style::Color, Option<String>) {
     match app.mode() {
         Mode::Command => (RULE, None),
         Mode::Question => (VIOLET, Some("question for the council".into())),
-        Mode::Mission => (AMBER, Some("mission · plan, write, review, then you decide".into())),
+        Mode::Mission(None) => (AMBER, Some("mission · the archangels do it in a copy, then you decide".into())),
+        Mode::Mission(Some(course)) => (
+            AMBER,
+            Some(match course {
+                Course::Create => "mission · something to make, in a copy; then you decide".into(),
+                Course::Test => "test · it is tried and the tests run: a report, nothing is fixed".into(),
+                Course::Audit => "audit · the holes, each checked by another model: a report".into(),
+            }),
+        ),
+        Mode::Dispatch => (TEXT, Some("METATRON · who would do it best, and why; nothing starts".into())),
         Mode::Bypass => (RED, Some("runs without asking the council".into())),
         Mode::Risky(r) => {
             (RED, Some(format!("the council will vote · {}: {}", r.class.label().to_lowercase(), r.reasons.join("; "))))

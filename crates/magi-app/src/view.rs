@@ -49,10 +49,26 @@ impl Seg {
     }
 }
 
+/// What a row is, for whoever wants the text without the rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    /// The output of a command, an answer, a list that was asked for.
+    #[default]
+    Content,
+    /// A line typed by the user: here a new block begins.
+    Typed,
+    /// A remark of magi: who is speaking, how many tokens, how long it took.
+    Note,
+}
+
 /// A row of the transcript or of the log.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     pub segs: Vec<Seg>,
+    pub role: Role,
+    /// The whole text that begins with this row, as it was written (the Markdown of an
+    /// answer): what is copied in its place.
+    pub source: Option<Box<str>>,
     /// A coloured bar on the left edge: who is speaking, or how it went.
     pub gutter: Option<Ink>,
     /// Indentation of the lines after the first, when the row wraps.
@@ -81,6 +97,20 @@ impl Row {
 
     pub fn hang(mut self, columns: u16) -> Row {
         self.hang = columns;
+        self
+    }
+
+    pub fn role(mut self, role: Role) -> Row {
+        self.role = role;
+        self
+    }
+
+    pub fn note(self) -> Row {
+        self.role(Role::Note)
+    }
+
+    pub fn source(mut self, text: String) -> Row {
+        self.source = Some(text.into());
         self
     }
 

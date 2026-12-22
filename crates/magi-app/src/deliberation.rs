@@ -2,7 +2,7 @@
 //! (outcome, safer proposal, alarms) comes from [`engine::conclude`]. A command
 //! runs by itself only if it is approved and SEELE does not veto it.
 
-use super::view::{Ink, Seg};
+use super::view::{Ink, Row, Seg};
 use super::{App, Deliberation, Key, Msg, NodeState, Watch};
 use magi_backends::{Place, Reply};
 use magi_council::{self as council, Case, NodeId, Outcome, Vote, engine};
@@ -86,7 +86,7 @@ impl App {
         }
         if engine::runs_automatically(c.outcome, None) {
             self.deliberation = None;
-            self.screen.say(format!("◆ council: 承認 approved ({quorum}) · {summary}"), Ink::Good);
+            self.screen.push(Row::one(format!("◆ council: 承認 approved ({quorum}) · {summary}"), Ink::Good).note());
             self.execute(cmd);
         }
     }
@@ -110,7 +110,7 @@ impl App {
             Key::Char('y' | '!') if decided => {
                 let cmd = d.cmd.clone();
                 self.screen.log(vec![Seg::new("overridden by the user", Ink::Alert)]);
-                self.screen.say("◆ council overridden: running on your responsibility", Ink::Alert);
+                self.screen.push(Row::one("◆ council overridden: running on your responsibility", Ink::Alert).note());
                 self.close_deliberation();
                 self.execute(cmd);
             }

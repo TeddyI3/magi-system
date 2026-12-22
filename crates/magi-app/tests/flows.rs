@@ -1,7 +1,7 @@
 //! The whole app without a terminal and without models: simulated keys, council
 //! and SEELE in demo mode. Possible because the app does not depend on the interface.
 
-use magi_angels::{Angel, Choir};
+use magi_angels::{Angel, Choir, Course};
 use magi_app::{App, Key, Mode, NodeState, Stage, Tab};
 use magi_backends::Backend;
 use magi_backends::process::PrivateDir;
@@ -168,7 +168,7 @@ fn a_mission_waits_for_the_user_and_then_applies() {
     assert_eq!(m.round, 2, "the demo reviewer asks for a change, the writer fixes it");
     assert!(m.timeline.iter().any(|e| e.row.text().contains("asks for changes")));
     assert_eq!(m.tab, Tab::Review, "the page follows the mission");
-    assert!(m.at_work().next().is_none() && m.agents.len() == 8, "two rounds of agents, all back");
+    assert!(m.at_work().next().is_none() && m.agents.len() == 7, "two rounds of agents, all back");
     assert!(m.agents.iter().any(|a| a.angel == Angel::Raphael), "Raphael fixed what Raguel found");
     assert!(!m.diff.is_empty());
     assert!(!project.file("MISSION-DEMO.md").exists(), "nothing in the project before the yes");
@@ -179,6 +179,95 @@ fn a_mission_waits_for_the_user_and_then_applies() {
     assert!(note.contains("write a test note") && note.contains("Revised"));
     assert!(screen_text(&app).contains("applied"));
     settle(&mut app, |_| copies(state.path()) == 0);
+}
+
+#[test]
+fn a_test_and_an_audit_end_in_their_report() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    for (line, kind, page) in [(":audit", "sec_", "## Audit"), (":test the export", "tst_", "## Tests")] {
+        type_line(&mut app, line);
+        settle(&mut app, |a| a.mission.is_none());
+        let m = app.shown().expect("it stays open to be read");
+        assert_eq!((m.closed.as_deref(), m.tab), (Some("report"), Tab::Review), "nothing to decide");
+        assert!(m.name.as_deref().is_some_and(|n| n.starts_with(kind)), "{:?}", m.name);
+        assert!(m.page().starts_with(page), "{}", m.page());
+        app.on_key(Key::Esc);
+        assert!(app.shown().is_none());
+    }
+    assert!(screen_text(&app).contains(": report · 2 low problems · 2 confirmed · F3 to read it"));
+    assert_eq!(archived(state.path()).len(), 2);
+    settle(&mut app, |_| copies(state.path()) == 0);
+
+    // What it found can be fixed by naming it: nobody has to look for it again.
+    let audit = archived(state.path()).into_iter().find(|n| n.starts_with("sec_")).unwrap();
+    type_line(&mut app, &format!(":mission fix what {audit} found"));
+    settle(&mut app, ready);
+    let m = app.mission.as_mut().unwrap();
+    m.tab = Tab::Activity;
+    assert!(m.page().contains(&format!("what {audit} found comes along")), "{}", m.page());
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
+}
+
+#[test]
+fn metatron_tells_who_would_do_what_without_starting_anything() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    type_line(&mut app, ":dispatch write a test note");
+    settle(&mut app, |a| !a.editor.is_empty());
+    let text = screen_text(&app);
+    for part in ["METATRON create · normal", "MELCHIOR-1", "GABRIEL plans", "MICHAEL writes", "RAGUEL reviews", "● "]
+    {
+        assert!(text.contains(part), "{part} is missing:\n{text}");
+    }
+    assert!(app.mission.is_none() && copies(state.path()) == 0 && archived(state.path()).is_empty());
+    assert_eq!(app.editor.text(), ":mission write a test note", "Enter starts it");
+    app.on_key(Key::Enter);
+    assert!(app.mission.is_some());
+    settle(&mut app, ready);
+    let m = app.mission.as_mut().unwrap();
+    m.tab = Tab::Angels;
+    let page = m.page();
+    assert!(page.contains("## Casting") && page.contains("MICHAEL writes") && page.contains("## Agents"), "{page}");
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
+}
+
+#[test]
+fn what_is_on_screen_can_be_copied_without_the_rest() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = demo_app();
+    app.on_key(Key::F(4));
+    assert!(app.pending_copy.is_none(), "nothing to copy yet");
+    type_line(&mut app, "printf 'one\\ntwo\\n'; exit 3");
+    settle(&mut app, |a| a.running.is_none());
+    type_line(&mut app, ":copy");
+    let plain = app.pending_copy.take().unwrap();
+    assert_eq!((plain.pick.as_str(), plain.what), ("one\ntwo", "the last output"), "no exit code, no prompt");
+    assert!(plain.text.ends_with("exit 3\none\ntwo"), "{}", plain.text);
+
+    type_line(&mut app, "?? command to see the date");
+    settle(&mut app, |a| a.suggestion.is_some());
+    app.on_key(Key::F(4));
+    let plain = app.pending_copy.take().unwrap();
+    assert!(plain.what == "the last answer" && !plain.pick.contains("MELCHIOR-1 · "), "{plain:?}");
+
+    type_line(&mut app, "git push --force origin main");
+    settle(&mut app, |a| a.deliberation.as_ref().is_some_and(|d| d.outcome.is_some()));
+    app.on_key(Key::F(4));
+    let text = app.pending_copy.take().unwrap().text;
+    assert!(text.starts_with("git push --force origin main\n") && text.contains("BALTHASAR-2 "), "{text}");
+
+    let mut app = mission_app(state.path(), project.path());
+    type_line(&mut app, ":mission write a note");
+    settle(&mut app, ready);
+    app.on_key(Key::Char('6'));
+    app.on_key(Key::F(4));
+    let patch = app.pending_copy.take().unwrap().pick;
+    assert!(patch.starts_with("diff --git a/MISSION-DEMO.md") && patch.contains("\n+# Mission (demo)"), "{patch}");
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
 }
 
 #[test]
@@ -312,7 +401,9 @@ fn the_command_line_knows_what_enter_will_do() {
     };
     assert!(matches!(mode("ls -la"), Mode::Command));
     assert!(matches!(mode("?? why"), Mode::Question));
-    assert!(matches!(mode(":mission x"), Mode::Mission));
+    assert!(matches!(mode(":mission x"), Mode::Mission(None)));
+    assert!(matches!(mode(":audit"), Mode::Mission(Some(Course::Audit))));
+    assert!(matches!(mode(":dispatch x"), Mode::Dispatch));
     assert!(matches!(mode("!rm -rf x"), Mode::Bypass));
     assert!(matches!(mode("rm -rf x"), Mode::Risky(_)));
 }

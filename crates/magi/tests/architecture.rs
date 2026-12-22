@@ -3,7 +3,7 @@
 //! the graphics library stays inside the interface. Adding a crate means giving it
 //! a layer here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// The layer of each crate: higher = closer to the user.
@@ -70,6 +70,54 @@ fn dependencies_only_point_down() {
             assert!(theirs < own, "{name} (layer {own}) cannot depend on {dep} (layer {theirs})");
         }
     }
+}
+
+/// The internal dependencies with the arrows that a longer path already implies left out.
+fn reduced() -> BTreeSet<(String, String)> {
+    let graph: BTreeMap<String, Vec<String>> = manifests()
+        .into_iter()
+        .map(|(name, deps)| (name, deps.into_iter().filter(|d| layer(d).is_some()).collect()))
+        .collect();
+    let reaches = |from: &str, to: &str, skip: &str| {
+        let mut stack: Vec<&str> = graph[from].iter().map(String::as_str).filter(|d| *d != skip).collect();
+        let mut seen = BTreeSet::new();
+        while let Some(next) = stack.pop() {
+            if next == to {
+                return true;
+            }
+            if seen.insert(next) {
+                stack.extend(graph[next].iter().map(String::as_str));
+            }
+        }
+        false
+    };
+    let mut out = BTreeSet::new();
+    for (name, deps) in &graph {
+        for dep in deps.iter().filter(|d| !reaches(name, d, d)) {
+            out.insert((name.clone(), dep.clone()));
+        }
+    }
+    out
+}
+
+/// The arrows of the Mermaid graph in `docs/ARCHITECTURE.md`, by crate name.
+fn drawn() -> BTreeSet<(String, String)> {
+    let path = crates_dir().parent().unwrap().join("docs/ARCHITECTURE.md");
+    let text = std::fs::read_to_string(path).unwrap();
+    let block = text.split("```mermaid").nth(1).expect("no mermaid graph").split("```").next().unwrap();
+    let crate_of = |node: &str| {
+        let id = node.trim().split('[').next().unwrap().trim();
+        if id == "magi" { id.to_string() } else { format!("magi-{id}") }
+    };
+    block.lines().filter_map(|line| line.split_once("-->")).map(|(from, to)| (crate_of(from), crate_of(to))).collect()
+}
+
+#[test]
+fn the_graph_in_the_docs_matches_the_manifests() {
+    let (code, docs) = (reduced(), drawn());
+    let missing: Vec<_> = code.difference(&docs).collect();
+    let extra: Vec<_> = docs.difference(&code).collect();
+    assert!(missing.is_empty() && extra.is_empty(), "docs/ARCHITECTURE.md: missing {missing:?}, extra {extra:?}");
 }
 
 #[test]
