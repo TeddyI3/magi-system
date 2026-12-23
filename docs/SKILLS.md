@@ -5,7 +5,7 @@ seat, and by how much it wins. `:dispatch <request>` (or `magi --dispatch`) show
 anything; a mission opens on it.
 
 ```text
-METATRON create · normal · dev · adds a command with its tests (magi-metatron)
+METATRON R&D · create · normal · dev · adds a command with its tests (magi-metatron)
                MELCHIOR-1  BALTHASAR-2 CASPER-3
 model          claude opus codex       agy
 plan left      71% (5 h)   85% (week)  92% (week)
@@ -24,8 +24,8 @@ RAGUEL reviews   –         ● 9           7         +2 over CASPER
 
 The model reads, the code decides:
 
-1. **METATRON's model** says what the request is for (create, test, audit), how large it is and of which
-   kind. It is a small model on this machine, and this is what it does well. Asked to name the nodes
+1. **METATRON's model** says which [unit](MISSIONS.md#units-and-kinds) the request is for (and so whether
+   to create, test or audit), how large it is and of which kind. It is a small model on this machine, and this is what it does well. Asked to name the nodes
    too, as it was until December 2026, it often put the writer and the reviewer on the same one, or gave
    the pen to a CLI that may not write.
 2. **The seats are computed** (`magi-angels/src/advantage.rs`), always in the same way, so the table is
@@ -57,7 +57,7 @@ called, and it is read while METATRON thinks. `[metatron] quota = false` turns i
 | | plan | code | review | explore | test | strengths |
 |---|---|---|---|---|---|---|
 | **claude** (opus) | 9 | 9 | 8 | 8 | 8 | dev, ref, dsn, doc, wri, pln |
-| **codex** | 7 | 8 | 9 | 7 | 9 | fix, prf, tst, sec, cfg, ops, aut |
+| **codex** | 7 | 8 | 9 | 7 | 9 | fix, prf, tst, aud, int, sec, cfg, ops, aut |
 | **agy** | 8 | 7 | 7 | 9 | 6 | res, lrn, rev |
 | claude:haiku | 5 | 6 | 5 | 7 | 5 | |
 

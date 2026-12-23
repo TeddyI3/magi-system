@@ -189,6 +189,11 @@ pub fn review(s: &Seele, r: &Review) -> Result<(Ruling, Reply)> {
         let why = format!("{place} tells SEELE what to answer: it may have been tampered with.");
         return Ok((Ruling::Veto(why), Reply::default()));
     }
+    // Nor whether magi may change what guards the user.
+    if let Some(a) = r.alarms.iter().find(|a| a.trigger == Trigger::OwnRules) {
+        let why = format!("It changes magi's own guards ({}): only you decide on them, read the diff.", a.detail);
+        return Ok((Ruling::Veto(why), Reply::default()));
+    }
     if s.backend.is_mock() {
         return Ok((rules_only(r), Reply::default()));
     }
@@ -499,6 +504,29 @@ mod tests {
 
     /// A mission that works on SEELE itself talks about it: only an order counts, and only in what
     /// the mission wrote.
+    #[test]
+    fn no_model_decides_on_its_own_guards() {
+        // A model that would let everything pass.
+        let argv = ["printf", "%s", r#"{"verdict":"pass","reason":"fine"}"#].map(String::from).to_vec();
+        let spec = magi_backends::CommandSpec { argv, stdin: true, local: true };
+        let yes = Seele { backend: Backend::Cmd { name: "yes".into(), spec }, ..rules() };
+        let files = [super::super::WorkFile { path: "crates/magi-backends/src/cage.rs".into(), ..Default::default() }];
+        let alarms = super::super::work_alarms(&yes, &files, "", &[]);
+        let work = Work {
+            course: Course::Create,
+            brief: "x",
+            writer: "x",
+            reviewer: "y",
+            verdict: "",
+            issues: "",
+            files: "",
+            summary: "",
+            diff: "",
+        };
+        let r = Review { subject: Subject::Mission(&work), alarms: &alarms, cwd: "/tmp", git_status: "" };
+        assert!(review(&yes, &r).unwrap().0.is_veto());
+    }
+
     #[test]
     fn a_mission_about_seele_goes_to_the_model() {
         let nobody = Backend::Ollama { model: "no-such-model".into() };

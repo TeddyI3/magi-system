@@ -4,6 +4,7 @@
 //! telling whether something went wrong.
 
 use crate::audit::{self, Audit};
+use crate::base;
 use crate::bench::{self, Bench};
 use crate::prompts::{self, ReviewRequest, TestRequest, WriteRequest};
 use crate::review::{self, Review};
@@ -17,6 +18,7 @@ use magi_git::{Mark, Worktree};
 use magi_router as router;
 use magi_text as text;
 use magi_text::fence::Fence;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -54,12 +56,19 @@ fn all_said(said: &[Said]) -> String {
 }
 
 /// METATRON's part: what the request is and who has the advantage for each job.
-pub(crate) fn dispatch(brief: &Brief, paths: &[String], team: &Team, cancel: &AtomicBool) -> Result<Casting, String> {
+pub(crate) fn dispatch(
+    brief: &Brief,
+    root: &Path,
+    paths: &[String],
+    team: &Team,
+    cancel: &AtomicBool,
+) -> Result<Casting, String> {
     let request = Request {
         text: &brief.short,
         project: &project_files(paths),
         asked: brief.course,
         explored: paths.is_empty() || !brief.recalled.is_empty(),
+        itself: base::is_magi(root),
     };
     cast(&request, &team.nodes, &team.cfg, &team.choir, cancel)
 }
@@ -77,7 +86,7 @@ pub(crate) fn run(
     }
     let paths = wt.tracked();
     emit(Event::Phase(Phase::Casting, 1));
-    let casting = dispatch(brief, &paths, team, cancel)?;
+    let casting = dispatch(brief, wt.path(), &paths, team, cancel)?;
     if stopped() {
         return Err(CANCELLED.into());
     }
@@ -99,7 +108,7 @@ pub(crate) fn run(
         );
     let host = Host::new(wt.path(), team.cfg.angels.bounded().at_once, cancel, &agents)
         .with_stand_in(stand_in)
-        .with_web(casting.reading.kind.needs_the_web());
+        .with_web(casting.reading.trade.needs_the_web());
     let bench = Bench::new(wt.repo(), wt.path());
     let flow = Flow { brief, wt, team, cancel, emit, host, bench, files: tree(&paths), troubles: &troubles };
     let mut report = Report::new(casting.reading.course, casting.crew, wt.snapshot()?);

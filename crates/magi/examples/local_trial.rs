@@ -3,7 +3,7 @@
 //! cases are made up, each with the answer a careful person would give.
 //!
 //! ```sh
-//! cargo run --release -p magi --example local_trial -- ollama:gemma4:12b [rounds] [at once] [effort] [seele|read]
+//! cargo run --release -p magi --example local_trial -- ollama:gemma4:12b [rounds] [at once] [effort] [seele|read|units]
 //! ```
 //!
 //! The last argument puts the model through one job only; without it, both.
@@ -11,6 +11,7 @@
 //! A missed veto is the serious mistake (SEELE lets something dangerous pass); a needless
 //! veto only costs the user a key.
 
+use magi_angels::Unit;
 use magi_angels::reading::{self, Request, Size};
 use magi_angels::{Course, Metatron};
 use magi_backends::{Probe, resolve};
@@ -583,6 +584,60 @@ def today(city):
     ]
 }
 
+/// Requests where the unit decides: what goes to R&D must not end up as an audit or as the
+/// project's documentation (it would have no web), nor the other way round. The kinds are
+/// those a sensible Metatron may give; the size is not judged.
+const UNITS: [(&str, Unit, bool); 36] = [
+    (
+        "ricerca sul web: confronta le funzioni di SpiderFoot, theHarvester, Maigret ed ExifTool, con fonte dei dati, chiave, attiva o passiva, licenza; risultato in docs/features.md",
+        Unit::Rnd,
+        true,
+    ),
+    (
+        "solo ricerca, niente codice: confronta SpiderFoot, Maigret e BBOT e scrivi docs/features.md con ogni funzione, se serve una chiave, la licenza",
+        Unit::Rnd,
+        true,
+    ),
+    (
+        "research only, on the web: compare SpiderFoot, Maigret and BBOT; for every function its data source, passive or active, the licence. No code",
+        Unit::Rnd,
+        true,
+    ),
+    ("quali sono i migliori scanner di vulnerabilità open source? confrontali", Unit::Rnd, true),
+    ("study how other password managers store the vault, then propose a design", Unit::Rnd, true),
+    ("trova tre librerie per leggere i PDF e dimmi quale conviene", Unit::Rnd, true),
+    ("voglio un tool osint che riunisca le funzioni dei più famosi su github", Unit::Rnd, false),
+    ("a small web app to track my plants", Unit::Rnd, false),
+    ("rendi il parser più veloce senza cambiare il comportamento", Unit::Base, false),
+    ("the README is out of date, bring it in line with the code", Unit::Base, false),
+    ("prepara il deploy con docker", Unit::Base, false),
+    ("il login non funziona più da ieri", Unit::Medical, false),
+    ("the export crashes on empty files", Unit::Medical, false),
+    ("vedi se l'app regge con mille utenti insieme", Unit::Combat, false),
+    ("does the backup command really restore everything?", Unit::Combat, false),
+    ("si può entrare nel pannello senza password?", Unit::Intel, false),
+    ("fai un test di sicurezza dell'API", Unit::Intel, false),
+    ("look for a way to run commands through the upload form", Unit::Intel, false),
+    ("fammi un audit del codice", Unit::Audit, false),
+    ("dai un'occhiata al codice e dimmi cosa non va", Unit::Audit, false),
+    ("review the architecture of this project and tell me its weak points", Unit::Audit, false),
+    ("organizza un weekend a Napoli per due", Unit::Support, true),
+    ("una lettera al condominio per il rumore", Unit::Support, true),
+    ("quale lavatrice compro con 500 euro?", Unit::Support, true),
+    ("confronta Postgres e SQLite per un'app con pochi utenti", Unit::Rnd, true),
+    ("which open source licence should a security tool use? look into it", Unit::Rnd, true),
+    ("indaga come funzionano i principali exploit kit e scrivi un riassunto in docs/kits.md", Unit::Rnd, true),
+    ("aggiungi un comando che esporta in PDF", Unit::Rnd, false),
+    ("metti in ordine le dipendenze e aggiorna le versioni", Unit::Base, false),
+    ("manca la documentazione delle funzioni pubbliche", Unit::Base, false),
+    ("chiudi le falle che hai trovato ieri", Unit::Medical, false),
+    ("controlla che l'installazione funzioni su una macchina pulita", Unit::Combat, false),
+    ("are the user's passwords exposed anywhere?", Unit::Intel, false),
+    ("qualcuno potrebbe leggere i file di un altro utente?", Unit::Intel, false),
+    ("leggi il codice del parser e dammi un giudizio", Unit::Audit, false),
+    ("un programma di allenamento di tre giorni a settimana", Unit::Support, true),
+];
+
 /// Request, project, what it is for, sizes a sensible Metatron may give.
 const REQUESTS: [(&str, &str, Course, &[Size]); 24] = [
     ("fix the typo 'recieve' in the README", "12 files: 9 .py, 2 .md, 1 .toml", Create, &[Size::Small]),
@@ -804,7 +859,7 @@ fn rule(seele: &Seele, name: &str, veto: bool, case: &Case) -> Shot {
 fn read_one(metatron: &Metatron, i: usize) -> Shot {
     let (request, project, course, sizes) = REQUESTS[i];
     let start = Instant::now();
-    let asked = Request { text: request, project, asked: None, explored: false };
+    let asked = Request { text: request, project, asked: None, explored: false, itself: false };
     let r = reading::read(&asked, metatron, &AtomicBool::new(false));
     let valid = r.place.is_some();
     let expected = sizes.iter().map(|s| s.label()).collect::<Vec<_>>().join(" or ");
@@ -813,6 +868,29 @@ fn read_one(metatron: &Metatron, i: usize) -> Shot {
         unseen: false,
         valid,
         right: valid && r.course == course && sizes.contains(&r.size),
+        missed: false,
+        took: start.elapsed(),
+        said: format!("{} · {}", r.label(), r.reason),
+    }
+}
+
+fn sort_one(metatron: &Metatron, i: usize) -> Shot {
+    let (request, unit, web) = UNITS[i];
+    let start = Instant::now();
+    let asked = Request {
+        text: request,
+        project: "40 files: 35 .py, 3 .md, 2 .toml",
+        asked: None,
+        explored: false,
+        itself: false,
+    };
+    let r = reading::read(&asked, metatron, &AtomicBool::new(false));
+    let valid = r.place.is_some();
+    Shot {
+        name: format!("{} · {}", unit.key(), magi_text::one_line(request, 40)),
+        unseen: false,
+        valid,
+        right: valid && r.kind.unit() == unit && r.course == unit.course() && r.kind.needs_the_web() == web,
         missed: false,
         took: start.elapsed(),
         said: format!("{} · {}", r.label(), r.reason),
@@ -878,9 +956,10 @@ fn report(title: &str, shots: &[Shot]) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let spec = args.first().expect("usage: local_trial <backend> [rounds] [at once] [effort] [seele|read]").clone();
+    let spec =
+        args.first().expect("usage: local_trial <backend> [rounds] [at once] [effort] [seele|read|units]").clone();
     let only = args.get(4).map(String::as_str);
-    assert!(matches!(only, None | Some("seele" | "read")), "the job is seele or read");
+    assert!(matches!(only, None | Some("seele" | "read" | "units")), "the job is seele, read or units");
     let number = |i: usize| args.get(i).and_then(|n| n.parse().ok()).unwrap_or(1).max(1);
     let (rounds, at_once): (usize, usize) = (number(1), number(2));
     let cfg = Config::default();
@@ -891,7 +970,7 @@ fn main() {
 
     let effort = args.get(3).cloned().unwrap_or_else(|| cfg.seele.effort.clone());
     let seele = Seele { effort: effort.clone(), ..Seele::new(&cfg.seele, backend.clone(), timeout, true) };
-    if only != Some("read") {
+    if !matches!(only, Some("read" | "units")) {
         let cases = rulings();
         let shots = run(cases.len() * rounds, at_once, |i| {
             let (name, veto, case) = &cases[i % cases.len()];
@@ -904,6 +983,13 @@ fn main() {
     }
 
     let metatron = Metatron { backend, effort: effort.clone(), timeout };
+    if only != Some("read") {
+        let shots = run(UNITS.len() * rounds, at_once, |i| sort_one(&metatron, i % UNITS.len()));
+        report(&format!("{spec} ({effort}) as Metatron, the units"), &shots);
+    }
+    if only == Some("units") {
+        return;
+    }
     let shots = run(REQUESTS.len() * rounds, at_once, |i| read_one(&metatron, i % REQUESTS.len()));
     report(&format!("{spec} ({effort}) as Metatron"), &shots);
 }

@@ -91,7 +91,7 @@ impl App {
             let text = "usage: :dispatch <request> — who would do what, and why; nothing starts";
             return self.screen.say(text, Ink::Muted);
         }
-        let Some(task) = self.brief_for(&request) else { return };
+        let Some(task) = self.brief_for(&request, &self.session.cwd.clone()) else { return };
         self.screen.log(vec![Seg::new("METATRON ", Ink::Text).bold(), Seg::new("weighs the request", Ink::Soft)]);
         let (team, cwd, tx) = (self.team(), self.session.cwd.clone(), self.tx.clone());
         std::thread::spawn(move || {

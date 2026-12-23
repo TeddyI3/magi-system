@@ -216,6 +216,8 @@ pub enum Mode {
     Question,
     /// With the course, when the user names it (`:test`, `:audit`).
     Mission(Option<Course>),
+    /// A mission on magi itself.
+    Base,
     /// Metatron's analysis alone.
     Dispatch,
     Bypass,
@@ -331,6 +333,7 @@ impl App {
         match magi_router::classify(self.editor.text()) {
             Intent::Ask(_) => Mode::Question,
             Intent::Mission { course, .. } => Mode::Mission(course),
+            Intent::Base(_) => Mode::Base,
             Intent::Dispatch(_) => Mode::Dispatch,
             Intent::Bypass(_) => Mode::Bypass,
             Intent::Shell { risk: Some(risk), .. } => Mode::Risky(risk),

@@ -4,6 +4,7 @@
 use crate::App;
 use crate::view::{Ink, Row, Seg};
 use magi_mission::guide::{self, Brief, Guide};
+use std::path::Path;
 
 fn first_word(line: &str) -> &str {
     line.split_whitespace().next().unwrap_or_default()
@@ -12,8 +13,8 @@ fn first_word(line: &str) -> &str {
 impl App {
     /// What the mission is asked: with the project's guide, and with what the missions it
     /// names have found. `None` (and a message) when it cannot start.
-    pub(super) fn brief_for(&mut self, request: &str) -> Option<Brief> {
-        let brief = self.guided(request)?;
+    pub(super) fn brief_for(&mut self, request: &str, cwd: &Path) -> Option<Brief> {
+        let brief = self.guided(request, cwd)?;
         Some(match self.archive() {
             Some(a) => brief.recalling(&a),
             None => brief,
@@ -22,8 +23,8 @@ impl App {
 
     /// With the project's guide once the user has approved it. `None` (and a message) when
     /// the request is a command of a guide not approved yet.
-    fn guided(&mut self, request: &str) -> Option<Brief> {
-        match Guide::find(&self.session.cwd) {
+    fn guided(&mut self, request: &str, cwd: &Path) -> Option<Brief> {
+        match Guide::find(cwd) {
             None => Some(Brief::plain(request)),
             Some(Err(e)) => {
                 self.screen.say(format!("◆ {}: {e} — the mission runs without it", guide::FILE), Ink::Accent);

@@ -15,6 +15,7 @@ const TYPE: &[(&str, &str)] = &[
     (":mission work", "makes it in a copy of the project; you decide"),
     (":test [what]", "tries it and runs the tests: a report"),
     (":audit [what]", "looks for holes, checks each one: a report"),
+    (":base [work]", "magi works on itself; alone, learns from its errors"),
     (":dispatch work", "who would do it best, and why; starts nothing"),
     (":missions [id]", "every mission so far; with an id, opens one"),
     (":guide [approve]", "the project's MAGI.md and its commands"),

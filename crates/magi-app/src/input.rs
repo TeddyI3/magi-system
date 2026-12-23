@@ -146,6 +146,10 @@ impl App {
                 self.echo(&line);
                 self.start_mission(brief, course);
             }
+            Intent::Base(request) => {
+                self.echo(&line);
+                self.start_base(request);
+            }
             Intent::Dispatch(request) => {
                 self.echo(&line);
                 self.dispatch(request);

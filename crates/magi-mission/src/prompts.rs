@@ -33,6 +33,12 @@ fn rules(a: &Agent) -> String {
     )
 }
 
+/// A written answer can be the work itself. The reply only summarizes it.
+const DELIVER: &str = "The user can apply only file changes in this folder. If asked for a plan, text, comparison or \
+     answer, write it in full in a file here. Use the file the request or project suggests, otherwise choose a clear \
+     name for a new one. If the request allows leaving everything unchanged and no change is needed, or if no change \
+     here can meet the request, change nothing and say why. Never create a file just to show a change.";
+
 const SUMMARY: &str = "When you are done reply with at most 5 short lines in English: what you did, how to try it, \
      what is left open. No list of files and no code: magi shows the diff.";
 
@@ -104,7 +110,7 @@ pub(crate) fn write_system(a: &Agent, tester: bool) -> String {
     format!(
         "{persona}\n\
          You carry out a request. A reviewer from another model family checks your work. {rules}\n\
-         {tests}\n{SUMMARY} {rule}",
+         {DELIVER}\n{tests}\n{SUMMARY} {rule}",
         persona = persona(a.angel),
         rules = rules(a),
         rule = fence::RULE
@@ -434,6 +440,18 @@ mod tests {
         assert!(test_system(&tester, Course::Create, "").contains("Try them yourself first"));
         let lent = test_system(&tester, Course::Create, "node_modules");
         assert!(lent.contains("(node_modules)") && !lent.contains("Try them yourself"), "it would only waste turns");
+    }
+
+    #[test]
+    fn a_written_answer_goes_in_a_file_and_no_change_is_still_allowed() {
+        for a in [claude(Angel::Michael), codex(Angel::Michael)] {
+            for tester in [false, true] {
+                let system = write_system(&a, tester);
+                assert!(system.contains("answer, write it in full in a file here"), "{system}");
+                assert!(system.contains("no change is needed") && system.contains("change nothing and say why"));
+                assert!(system.contains("Never create a file just to show a change"), "{system}");
+            }
+        }
     }
 
     #[test]

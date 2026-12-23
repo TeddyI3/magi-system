@@ -22,6 +22,7 @@
 //! - [`record`]: what a mission was, told in Markdown part by part
 //! - `flow`: the course of a mission
 //! - [`scout`], [`plan`], [`trial`], [`review`], [`audit`]: what each archangel replies
+//! - [`base`]: the missions on magi itself, and what its mistakes teach
 //! - `wire`: the few words they use among themselves
 //! - `bench`: where magi runs the tests
 //! - [`diff`]: added lines, excerpts and statistics
@@ -30,6 +31,7 @@
 
 pub mod archive;
 pub mod audit;
+pub mod base;
 mod bench;
 pub mod diff;
 mod flow;
@@ -377,7 +379,8 @@ impl Report {
 
 /// Who would do what for a request, and why, without doing it: no copy, no agent at work.
 pub fn dispatch(brief: &Brief, cwd: &Path, team: &Team, cancel: &AtomicBool) -> Result<Casting, String> {
-    flow::dispatch(brief, &magi_git::files(cwd), team, cancel)
+    let root = magi_git::toplevel(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    flow::dispatch(brief, &root, &magi_git::files(cwd), team, cancel)
 }
 
 /// Runs the mission. Blocking: the TUI calls it from a thread. Returns the report

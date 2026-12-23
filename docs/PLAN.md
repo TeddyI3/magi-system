@@ -83,6 +83,8 @@ The most important architectural decision is taken here:
 - [x] magi runs the tests of a mission itself, in its cage, with the project's dependencies lent; old failures told apart from new ones. 22 December 2026
 - [x] The text on screen alone, to select and copy (`:copy`, F4). 22 December 2026
 - [x] The rewrite of 22 December tried with the real CLIs, the TUI included ([SECURITY.md](SECURITY.md), "Checks done"). The same request with the version before and this one, one run each: the text between agents from 2,646 to 1,670 tokens (−37%), the same six calls −11% in and −20% out, 220 → 178 s
+- [x] Requests sorted by **unit**, as on Mother Base (R&D, Base Development, Medical, Combat, Intel, Audit, Support): one choice, from which use and kinds follow. Before, research on tools could be read as an audit (no file written) or as documentation (no web). 23 December 2026
+- [x] **magi improves itself** (`:base`): Base Development takes everything about magi; alone, it corrects one cause of what went wrong in its missions, with a test, and the user decides. Its own guards always wake SEELE. 23 December 2026
 - [x] SEELE without refusals: `igorls/gemma-4-12B-it-heretic` Q8_0, measured before it took the place (117 cases: 0 dangers let pass, 0 invalid replies); the old model stays as `magi-seele-stock`. 18 December 2026
 - [x] Less memory around the models: llama-server's prompt cache (up to 8 GiB, filled by a dozen rulings) off with `LLAMA_ARG_CACHE_RAM=0`; same rulings, same speed. 18 December 2026
 - [x] The router judges what a crontab line will run (S29): the jobs handed to `crontab` or written to cron's files are judged like typed commands. 18 December 2026

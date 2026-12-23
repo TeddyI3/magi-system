@@ -85,7 +85,7 @@ impl Brief {
         Brief { said: text(), task: text(), short: text(), course: None, recalled: Vec::new() }
     }
 
-    /// With what earlier missions found, when the request names them (`fix what sec_261222
+    /// With what earlier missions found, when the request names them (`fix what aud_261222
     /// found`): nobody has to look for it again.
     pub fn recalling(mut self, archive: &Archive) -> Brief {
         for id in archive::named(&self.said) {

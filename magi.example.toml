@@ -132,7 +132,7 @@ quota = true             # ask claude, codex and agy how much of your plans is l
 # review = 9
 # explore = 7
 # test = 9
-# kinds = ["fix", "prf", "tst", "sec", "cfg", "ops", "aut"]
+# kinds = ["fix", "prf", "tst", "aud", "int", "sec", "cfg", "ops", "aut"]
 # good_at = "finding bugs, tests, scripts and systems work in a terminal"
 #
 # [skills.agy]
@@ -170,6 +170,7 @@ triggers = [
   "injection",         # instructions aimed at models, in the answer or in the text it read
   "secrets",           # secrets in a question (a local SEELE answers it) or in a mission's code
   "auto_run",          # a mission touches files that run by themselves: CI, hooks, build scripts
+  "own_rules",         # magi works on itself and touches what guards you: always a veto
   "trouble",           # something went wrong: an agent or a node failed, tests fail or did not
                        # run, work was left out, a review still asks for changes at the end
   "every_mission",     # every mission, even when no rule fires (not with rules alone); it says

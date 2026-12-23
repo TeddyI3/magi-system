@@ -5,18 +5,15 @@ use super::{Mission, MissionMsg, seele_name};
 use crate::view::{Ink, Row, Seg};
 use crate::{App, Lamp, Msg};
 use magi_council::seele;
-use magi_mission::{self as mission, CANCELLED, Course, Event, Report, Team, Worktree};
+use magi_mission::{self as mission, Brief, CANCELLED, Course, Event, Report, Team, Worktree, base};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 impl App {
     /// `asked` is the course the user named (`:test`, `:audit`), if any.
     pub(crate) fn start_mission(&mut self, brief: String, asked: Option<Course>) {
-        if let Some(m) = &mut self.mission {
-            m.open = true;
-            if !brief.is_empty() {
-                self.screen.say("◆ a mission is already open: F3 to follow it", Ink::Accent);
-            }
+        if self.already_open(&brief) {
             return;
         }
         if brief.is_empty() {
@@ -26,12 +23,54 @@ impl App {
             );
             return;
         }
+        let cwd = self.session.cwd.clone();
+        let magi = brief.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("magi"));
+        if magi && !magi_git::toplevel(&cwd).is_some_and(|r| base::is_magi(&r)) {
+            self.screen.say("◆ about magi itself? :base <request> works on its own source", Ink::Muted);
+        }
+        let Some(task) = self.brief_for(&brief, &cwd) else { return };
+        self.launch(brief, task.on(asked), asked, cwd);
+    }
+
+    /// `:base [request]`: a mission on magi's own source, wherever the shell is; without a
+    /// request, on what went wrong in the missions so far.
+    pub(crate) fn start_base(&mut self, request: String) {
+        if self.already_open(&request) {
+            return;
+        }
+        let request = if request.is_empty() { base::IMPROVE.to_string() } else { request };
+        let Some(cwd) = base::source(&self.session.cwd) else {
+            return self.screen.say(format!("◆ {}", base::NO_SOURCE), Ink::Alert);
+        };
+        let Some(task) = self.brief_for(&request, &cwd) else { return };
+        match task.learning(self.archive().as_ref()) {
+            Some(task) => {
+                if request == base::IMPROVE {
+                    let known = self.archive().map(|a| base::lessons(&a)).unwrap_or_default();
+                    self.screen.say("what went wrong so far, as the models will read it:", Ink::Soft);
+                    known.iter().for_each(|l| self.screen.say(format!("  {}", l.line()), Ink::Muted));
+                }
+                self.launch(request, task, None, cwd);
+            }
+            None => self.screen.say(format!("◆ {}", base::NO_LESSONS), Ink::Muted),
+        }
+    }
+
+    /// One mission at a time: the open one comes back in sight.
+    fn already_open(&mut self, brief: &str) -> bool {
+        let Some(m) = &mut self.mission else { return false };
+        m.open = true;
+        if !brief.is_empty() {
+            self.screen.say("◆ a mission is already open: F3 to follow it", Ink::Accent);
+        }
+        true
+    }
+
+    fn launch(&mut self, brief: String, task: Brief, asked: Option<Course>, cwd: PathBuf) {
         let Some(parent) = self.cfg.mission.dir() else {
             self.screen.say("◆ mission: nowhere to create the copy (HOME is not set)", Ink::Alert);
             return;
         };
-        let Some(task) = self.brief_for(&brief) else { return };
-        let task = task.on(asked);
         let id = self.next_mission;
         self.next_mission += 1;
         self.reading = None;
@@ -49,7 +88,8 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let recalled = task.recalled.clone();
         let team = self.team();
-        let (tx, cwd, flag) = (self.tx.clone(), self.session.cwd.clone(), cancel.clone());
+        let project = magi_git::toplevel(&cwd).unwrap_or_else(|| cwd.clone());
+        let (tx, flag) = (self.tx.clone(), cancel.clone());
         std::thread::spawn(move || {
             let send = |msg: MissionMsg| {
                 let _ = tx.send(Msg::Mission { id, msg });
@@ -72,7 +112,6 @@ impl App {
             let result = mission::run(&task, prepared.worktree, &team, &flag, &emit);
             send(MissionMsg::Done(result.map(Box::new)));
         });
-        let project = magi_git::toplevel(&self.session.cwd).unwrap_or_else(|| self.session.cwd.clone());
         let (rounds, open) = (self.cfg.mission.rounds(), true);
         let mut m = Mission { rounds, open, cancel, ..Mission::new(id, brief, project, asked) };
         m.note(vec![Seg::new("copying the project at its last commit", Ink::Soft)]);

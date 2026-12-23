@@ -89,6 +89,7 @@ fn frame(v: &View) -> (ratatui::style::Color, Option<String>) {
                 Course::Audit => "audit · the holes, each checked by another model: a report".into(),
             }),
         ),
+        Mode::Base => (AMBER, Some("Base Development · magi works on itself, in a copy; then you decide".into())),
         Mode::Dispatch => (TEXT, Some("METATRON · who would do it best, and why; nothing starts".into())),
         Mode::Bypass => (RED, Some("runs without asking the council".into())),
         Mode::Risky(r) => {

@@ -1,10 +1,11 @@
 //! What a mission is about. Its id begins with the kind's code (`dev_261218`), so the
 //! archive reads like a diary: development, a bug fixed, a trip planned.
 //!
-//! Metatron names the kind together with the size; without Metatron, or when it names
-//! none, [`Kind::guess`] looks for telling words in the request. The kinds cover the
+//! Every kind belongs to one [`Unit`]. Metatron names the kind together with the unit;
+//! without Metatron, or when it names none, [`Kind::guess`] looks for telling words in the request. The kinds cover the
 //! work on a project and the errands of daily life alike.
 
+use crate::Unit;
 use magi_config::Config;
 
 /// The kinds, in the order Metatron reads them: software, knowledge, daily life.
@@ -15,12 +16,15 @@ pub enum Kind {
     Ref,
     Prf,
     Tst,
+    Aud,
+    Int,
     Doc,
     Sec,
     Cfg,
     Ops,
     Dat,
     Aut,
+    Mag,
     Dsn,
     Res,
     Rnd,
@@ -46,9 +50,9 @@ pub enum Kind {
 use Kind::*;
 
 impl Kind {
-    pub const ALL: [Kind; 31] = [
-        Dev, Fix, Ref, Prf, Tst, Doc, Sec, Cfg, Ops, Dat, Aut, Dsn, Res, Rnd, Lrn, Rev, Wri, Pln, Trv, Buy, Fin, Hom,
-        Hlt, Fod, Adm, Evt, Job, Car, Crt, Org, Fun,
+    pub const ALL: [Kind; 34] = [
+        Dev, Fix, Ref, Prf, Tst, Aud, Int, Doc, Sec, Cfg, Ops, Dat, Aut, Mag, Dsn, Res, Rnd, Lrn, Rev, Wri, Pln, Trv,
+        Buy, Fin, Hom, Hlt, Fod, Adm, Evt, Job, Car, Crt, Org, Fun,
     ];
 
     /// The three lowercase letters that begin the id.
@@ -59,12 +63,15 @@ impl Kind {
             Ref => "ref",
             Prf => "prf",
             Tst => "tst",
+            Aud => "aud",
+            Int => "int",
             Doc => "doc",
             Sec => "sec",
             Cfg => "cfg",
             Ops => "ops",
             Dat => "dat",
             Aut => "aut",
+            Mag => "mag",
             Dsn => "dsn",
             Res => "res",
             Rnd => "rnd",
@@ -96,12 +103,15 @@ impl Kind {
             Ref => "refactoring: same behaviour, better code",
             Prf => "performance: profiling, speed-ups",
             Tst => "tests only",
-            Doc => "documentation only",
-            Sec => "security: audits, hardening",
+            Aud => "audit: a project gone over, its defects reported",
+            Int => "security test: a way in is looked for, nothing is changed",
+            Doc => "documentation of the project",
+            Sec => "security: holes closed, hardening",
             Cfg => "configuration, build, packaging, CI",
             Ops => "operations: servers, deploys, system upkeep",
             Dat => "data: analysis, cleaning, conversion, spreadsheets",
             Aut => "automation: scripts for repetitive chores",
+            Mag => "magi itself: its development, its improvement",
             Dsn => "design: UI, UX, mockups, visuals",
             Res => "research only: study, compare, investigate",
             Rnd => "research and development: investigate, then build",
@@ -109,7 +119,7 @@ impl Kind {
             Rev => "review of something that exists: code, text, a contract",
             Wri => "writing: emails, letters, posts",
             Pln => "planning: agendas, schedules, goals",
-            Trv => "travel: trips, itineraries, bookings",
+            Trv => "travel: trips, weekends away, itineraries, bookings",
             Buy => "shopping: comparisons, purchases, prices",
             Fin => "money: budget, bills, taxes",
             Hom => "home: repairs, furniture, appliances",
@@ -120,20 +130,52 @@ impl Kind {
             Job => "work and career: CV, job search, meetings",
             Car => "vehicles: car, bike, maintenance",
             Crt => "creative: music, video, photography, art",
-            Org => "organizing: files, photos, backups, digital cleanup",
+            Org => "tidying up files, photos, folders (not trips or events)",
             Fun => "leisure: games, books, films",
+        }
+    }
+
+    /// The unit it belongs to.
+    pub fn unit(self) -> Unit {
+        match self {
+            Dev | Dsn | Res | Rnd | Lrn => Unit::Rnd,
+            Ref | Prf | Doc | Cfg | Ops | Dat | Aut | Mag => Unit::Base,
+            Fix | Sec => Unit::Medical,
+            Tst => Unit::Combat,
+            Int => Unit::Intel,
+            Aud | Rev => Unit::Audit,
+            Wri | Pln | Trv | Buy | Fin | Hom | Hlt | Fod | Adm | Evt | Job | Car | Crt | Org | Fun => Unit::Support,
         }
     }
 
     /// Is the answer outside the project? Work on software is not: there the agents stay
     /// without the web, so nothing they read in the files can send them looking for it.
     pub fn needs_the_web(self) -> bool {
-        !matches!(self, Dev | Fix | Ref | Prf | Tst | Doc | Sec | Cfg | Ops | Dat | Aut | Dsn | Rev | Org)
+        !matches!(
+            self,
+            Dev | Fix | Ref | Prf | Tst | Aud | Int | Doc | Sec | Cfg | Ops | Dat | Aut | Mag | Dsn | Rev | Org
+        )
     }
 
     pub fn from_code(code: &str) -> Option<Kind> {
         let code = code.trim().to_ascii_lowercase();
         Kind::ALL.into_iter().find(|k| k.code() == code)
+    }
+
+    /// Research, when the request opens by asking for it (`confronta…`, `solo ricerca:…`),
+    /// whatever a model makes of what is compared. Looking for holes is not research.
+    pub fn sure(request: &str) -> Option<Kind> {
+        const BEFORE: [&str; 8] = ["please", "only", "just", "solo", "una", "a", "fai", "fammi"];
+        const STUDYING: [&str; 6] = ["compare", "study", "confronta", "confrontami", "studia", "studiami"];
+        const SEARCHING: [&str; 2] = ["research", "ricerca"];
+        let text = request.to_lowercase();
+        let first = text.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty() && !BEFORE.contains(w))?;
+        let kind = Kind::guess(&text);
+        let holes = KEYWORDS[..2]
+            .iter()
+            .any(|(_, stems)| text.split(|c: char| !c.is_alphanumeric()).any(|w| stems.iter().any(|s| matches(w, s))));
+        let said = STUDYING.contains(&first) || (SEARCHING.contains(&first) && !holes);
+        (said && matches!(kind, Res | Rnd)).then_some(kind)
     }
 
     /// The kind that the words of a request suggest; development when nothing does.
@@ -202,8 +244,10 @@ pub fn warnings(cfg: &Config) -> Vec<String> {
 
 /// Telling stems for each kind, most specific first: the first kind with a match wins.
 /// A stem ending in `=` is a whole word (`post=` is not `postgres`), plurals included.
-const KEYWORDS: [(Kind, &[&str]); 30] = [
-    (Sec, &["secur", "vulnerab", "audit", "harden", "exploit", "sicurezz", "vulnerabil"]),
+const KEYWORDS: [(Kind, &[&str]); 32] = [
+    (Aud, &["audit"]),
+    (Int, &["pentest", "exploit", "vulnerab", "secur", "sicurezz", "falle=", "falla=", "holes"]),
+    (Sec, &["harden", "blinda"]),
     (
         Fix,
         &[
@@ -291,6 +335,21 @@ mod tests {
     }
 
     #[test]
+    fn a_request_that_opens_with_research_is_research() {
+        for (request, kind) in [
+            ("ricerca sul web: confronta tre programmi", Some(Res)),
+            ("solo ricerca, niente codice: confronta e scrivi docs/features.md", Some(Rnd)),
+            ("study how others store the vault, then propose a design", Some(Res)),
+            ("compare three vulnerability scanners", Some(Res)),
+            ("ricerca vulnerabilità nel login", None),
+            ("add a command that compares two files", None),
+            ("indaga perché il login è lento", None),
+        ] {
+            assert_eq!(Kind::sure(request), kind, "{request}");
+        }
+    }
+
+    #[test]
     fn the_words_of_a_request_suggest_a_kind() {
         for (request, kind) in [
             ("add a slugify function to utils", Dev),
@@ -303,7 +362,7 @@ mod tests {
             ("organizza un viaggio a Lisbona a maggio", Trv),
             ("plan my meals for the week", Fod),
             ("prepara il budget di gennaio", Fin),
-            ("check the security of the sandbox", Sec),
+            ("check the security of the sandbox", Int),
             ("rifattorizza il modulo casting", Ref),
             ("vorrei che seele sia un modello locale obliterato", Dev),
             ("scrivi una funzione che legge il CSV", Dat),

@@ -9,11 +9,11 @@ use magi_angels::{AgentEvent, Casting};
 use magi_app::Mission;
 use magi_mission::archive::Archive;
 use magi_mission::guide::{self, Brief, Guide};
-use magi_mission::{Course, Event, Report, Team, Worktree};
+use magi_mission::{Course, Event, Report, Team, Worktree, base};
 use magi_router as router;
 use magi_text as text;
 use std::io::BufRead;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -118,10 +118,37 @@ pub fn mission(request: &str, asked: Option<Course>, team: &Team, cancel: &Atomi
     if request.is_empty() {
         bail!("usage: magi --mission \"request\"");
     }
-    let parent = team.cfg.mission.dir().ok_or_else(|| anyhow!("nowhere to create the copy: HOME is not set"))?;
     let cwd = std::env::current_dir()?;
     let archive = team.cfg.mission.archive_dir().map(Archive::new);
     let task = brief_for(&request, &cwd, archive.as_ref())?.on(asked);
+    carry_out(request, task, asked, cwd, team, cancel)
+}
+
+/// `magi --base [request]`: a mission on magi's own source; without a request, on what
+/// went wrong in the missions so far.
+pub fn base(request: &str, team: &Team, cancel: &AtomicBool) -> Result<()> {
+    let request = if request.is_empty() { base::IMPROVE } else { request };
+    let cwd = base::source(&std::env::current_dir()?).ok_or_else(|| anyhow!(base::NO_SOURCE))?;
+    let archive = team.cfg.mission.archive_dir().map(Archive::new);
+    let task = brief_for(request, &cwd, archive.as_ref())?;
+    let task = task.learning(archive.as_ref()).ok_or_else(|| anyhow!(base::NO_LESSONS))?;
+    if request == base::IMPROVE {
+        eprintln!("what went wrong so far, as the models will read it:");
+        archive.iter().flat_map(base::lessons).for_each(|l| eprintln!("  {}", l.line()));
+    }
+    carry_out(request.to_string(), task, None, cwd, team, cancel)
+}
+
+fn carry_out(
+    request: String,
+    task: Brief,
+    asked: Option<Course>,
+    cwd: PathBuf,
+    team: &Team,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let parent = team.cfg.mission.dir().ok_or_else(|| anyhow!("nowhere to create the copy: HOME is not set"))?;
+    let archive = team.cfg.mission.archive_dir().map(Archive::new);
     let prepared = magi_mission::prepare(&cwd, &parent).map_err(|e| anyhow!(e))?;
     let project = magi_git::toplevel(&cwd).unwrap_or(cwd);
     let mut m = Mission::new(0, request, project, asked);

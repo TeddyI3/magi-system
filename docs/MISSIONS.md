@@ -10,8 +10,11 @@
 
 After `:mission`, METATRON says which of the three it is. `:test` and `:audit` say it outright, and without
 words they are about the whole project. A test or an audit never fixes anything. Once you have read the
-report, ask for a mission that names it: `:mission fix the high ones of sec_261222`. What an archived
+report, ask for a mission that names it: `:mission fix the high ones of aud_261222`. What an archived
 mission found (audit, tests, reviews) comes along, so nobody has to look for it again.
+
+`:base <request>` (`magi --base`) is a mission on magi's own source, from any folder; without words it starts
+from what went wrong in the archived missions.
 
 `:dispatch <request>` (`magi --dispatch`) shows who would do what, and by how much each one wins, without
 starting anything: see [SKILLS.md](SKILLS.md).
@@ -26,58 +29,36 @@ dev_261218_2    the second development mission of that day
 trv_270105      a trip planned on 5 January 2027
 ```
 
-The first three letters are the **kind**. Metatron names it together with the size of the request; when
+The first three letters are the **kind**. Metatron names it together with the unit and the size; when
 Metatron does not answer, or names no kind it knows, the code guesses it from the words of the request
 (English and Italian) and falls back to `dev`. Research that also builds something is `rnd`, research
 alone is `res`. The kinds are defined in one place, `magi-angels/src/kind.rs`.
 
-## Kinds
+## Units and kinds
 
-### Software
+METATRON sorts a request as a recruit is sorted on Mother Base: first the **unit**, and from the unit
+follow what is done with it and the kinds it can be. A request never gets a use and a kind that
+contradict each other.
 
-| code | kind |
-|---|---|
-| `dev` | development: new features, new code |
-| `fix` | bug fixing |
-| `ref` | refactoring: same behaviour, better code |
-| `prf` | performance: profiling, speed-ups |
-| `tst` | tests only |
-| `doc` | documentation only |
-| `sec` | security: audits, hardening |
-| `cfg` | configuration, build, packaging, CI |
-| `ops` | operations: servers, deploys, system upkeep |
-| `dat` | data: analysis, cleaning, conversion, spreadsheets |
-| `aut` | automation: scripts for repetitive chores |
-| `dsn` | design: UI, UX, mockups, visuals |
+| Unit | What it takes | What it does | Kinds |
+|---|---|---|---|
+| **R&D** | studies what is outside, designs, makes something new | create | `dev` new code · `dsn` design · `res` research only · `rnd` research, then build · `lrn` learning |
+| **Base Development** | looks after the project that is there; everything about magi itself | create; on magi, any | `mag` magi itself · `ref` refactoring · `prf` performance · `doc` documentation · `cfg` configuration, build, CI · `ops` servers, deploys · `dat` data · `aut` automation |
+| **Medical** | repairs | create | `fix` bugs · `sec` holes closed, hardening |
+| **Combat** | tries it in the field | test | `tst` tests |
+| **Intel** | looks for a way in: security tests | audit | `int` security test |
+| **Audit** | goes over what exists and judges it | audit | `aud` audit · `rev` review of code, a text, a contract |
+| **Support** | everyday life | create | `wri` writing · `pln` planning · `trv` travel · `buy` shopping · `fin` money · `hom` home · `hlt` health · `fod` food · `adm` paperwork · `evt` events · `job` work · `car` vehicles · `crt` creative · `org` tidying up · `fun` leisure |
 
-### Knowledge
-
-| code | kind |
-|---|---|
-| `res` | research only: study, compare, investigate |
-| `rnd` | research and development: investigate, then build |
-| `lrn` | learning: explanations, study plans, exercises |
-| `rev` | review of something that exists: code, text, a contract |
-
-### Daily life
-
-| code | kind |
-|---|---|
-| `wri` | writing: emails, letters, posts |
-| `pln` | planning: agendas, schedules, goals |
-| `trv` | travel: trips, itineraries, bookings |
-| `buy` | shopping: comparisons, purchases, prices |
-| `fin` | money: budget, bills, taxes |
-| `hom` | home: repairs, furniture, appliances |
-| `hlt` | health and fitness: training, diet, appointments |
-| `fod` | food: recipes, meal plans |
-| `adm` | paperwork: forms, bureaucracy |
-| `evt` | events: parties, gifts, celebrations |
-| `job` | work and career: CV, job search, meetings |
-| `car` | vehicles: car, bike, maintenance |
-| `crt` | creative: music, video, photography, art |
-| `org` | organizing: files, photos, backups, digital cleanup |
-| `fun` | leisure: games, books, films |
+- Words that leave no doubt come before the model: a request that opens with "fix…" or "add…" is made; one
+  that opens with "compare…", "ricerca…" or "confronta…" is R&D.
+- In magi's own source every mission is `mag`, whatever is done: `Base Development · audit · normal · mag (aud)`.
+  The kind in brackets still weighs in the analysis and gives research its web.
+- Elsewhere `:audit` is always `aud`. Intel and Audit work in the same way: several auditors read the code, each
+  finding is checked by another, nothing is attacked.
+- **The web** is given to research (`res`, `rnd`, `lrn`) and to Support (not `org`), never to work on the
+  project.
+- Missions archived before 23 December 2026 keep their id: an old audit is a `sec_…`.
 
 A mission always works in a copy of a git project: a daily-life mission (`trv`, `fod`, `fin`…) writes
 documents there, an itinerary or a budget, which you apply, keep or discard like code.

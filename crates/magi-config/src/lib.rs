@@ -404,6 +404,9 @@ pub enum Trigger {
     Secrets,
     /// A mission touches files that run code by themselves: CI, hooks, build scripts.
     AutoRun,
+    /// A mission on magi itself changes the files that guard the user: SEELE, the cages, the
+    /// judgement of commands. Always vetoed: no model decides on its own guards.
+    OwnRules,
     /// Something went wrong, whatever it is: an agent or a node that failed, tests that
     /// fail or did not run, work left out, a review that still asks for changes at the end.
     Trouble,
@@ -414,7 +417,7 @@ pub enum Trigger {
 }
 
 impl Trigger {
-    pub const ALL: [Trigger; 10] = [
+    pub const ALL: [Trigger; 11] = [
         Trigger::ApprovedRisky,
         Trigger::SplitVote,
         Trigger::OutsideProject,
@@ -423,6 +426,7 @@ impl Trigger {
         Trigger::Injection,
         Trigger::Secrets,
         Trigger::AutoRun,
+        Trigger::OwnRules,
         Trigger::Trouble,
         Trigger::EveryMission,
     ];
@@ -439,6 +443,7 @@ impl Trigger {
             Trigger::Injection => "prompt injection",
             Trigger::Secrets => "secrets",
             Trigger::AutoRun => "files that run by themselves",
+            Trigger::OwnRules => "magi's own guards",
             Trigger::Trouble => "trouble",
             Trigger::EveryMission => "every mission",
         }
@@ -485,7 +490,7 @@ fn default_skill(key: &str, family: &str) -> Skill {
         ),
         (_, "codex") => s(
             [7, 8, 9, 7, 9],
-            &["fix", "prf", "tst", "sec", "cfg", "ops", "aut"],
+            &["fix", "prf", "tst", "aud", "int", "sec", "cfg", "ops", "aut"],
             "finding bugs, tests, scripts and systems work in a terminal",
         ),
         (_, "agy") => s(

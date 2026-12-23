@@ -7,7 +7,7 @@
 
 mod mission;
 
-pub use mission::{dispatch, mission};
+pub use mission::{base, dispatch, mission};
 
 use anyhow::{Result, anyhow, bail};
 use magi_angels::Choir;

@@ -163,7 +163,8 @@ fn a_mission_applies_only_when_asked() {
     assert!(stdout(&applied).contains("applied"), "{}", stdout(&applied));
     assert!(std::fs::read_to_string(repo.file("MISSION-DEMO.md")).unwrap().contains("write a note"));
     let progress = String::from_utf8_lossy(&applied.stderr);
-    for part in ["METATRON reads it as create", "MICHAEL writes", "asks for changes", "approves", "archived as "] {
+    for part in ["METATRON reads it as R&D · create", "MICHAEL writes", "asks for changes", "approves", "archived as "]
+    {
         assert!(progress.contains(part), "{part} is missing:\n{progress}");
     }
 }
@@ -175,7 +176,7 @@ fn a_test_and_an_audit_print_their_report_and_leave_nothing_behind() {
     std::fs::write(&config, ALL_MOCK).unwrap();
     // Without quotes and without words, and nobody asks what to do with a report.
     for (args, kind, page) in
-        [(&["--audit"][..], "sec_", "## Audit"), (&["--test", "the", "export"], "tst_", "## Tests")]
+        [(&["--audit"][..], "aud_", "## Audit"), (&["--test", "the", "export"], "tst_", "## Tests")]
     {
         let out = magi_answering(home.path(), repo.path(), &config, args, "");
         let (text, progress) = (stdout(&out), String::from_utf8_lossy(&out.stderr).into_owned());
@@ -198,7 +199,7 @@ fn dispatch_only_tells_who_would_do_what() {
     std::fs::write(home.file("magi.toml"), ALL_MOCK).unwrap();
     let out = magi(home.path(), repo.path(), Some(&home.file("magi.toml")), &["--dispatch", "add", "a", "note"]);
     let text = stdout(&out);
-    for part in ["METATRON create · normal · dev (words only)", "MELCHIOR-1", "MICHAEL writes", "● "] {
+    for part in ["METATRON R&D · create · normal · dev (words only)", "MELCHIOR-1", "MICHAEL writes", "● "] {
         assert!(text.contains(part), "{part} is missing:\n{text}");
     }
     assert!(!home.file(".local/state/magi").exists(), "nothing starts, nothing is kept");

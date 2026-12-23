@@ -79,6 +79,7 @@ network.
 | S30 | medium | codex tested in its own sandbox, which denies even the ports of this machine and does not have the project's dependencies: "tests not run" on every Node project, and whether they passed was something the model said | magi runs the tests itself (`bench`), in its own cage: no network but the loopback, disk read-only except the copy, private `/tmp`, no `/run` (the sockets through which a program outside could be asked to do the forbidden), no variables that lead there or hold a secret, key folders hidden, 10 minutes at most, then the whole process group is killed. The installed dependencies (`node_modules`, `.venv`…) are lent through an overlay: the originals never change. What the run leaves in the copy is undone | `magi-backends` · `cage::there_is_no_way_out_through_sockets_or_variables`, `a_loan_is_used_but_never_changed`; `magi-mission` · `bench` |
 | S31 | medium | SEELE saw only dangers: a mission with a part missing, a reviewer that never answered or tests that did not run reached the user without a word from it | everything that goes wrong on the way is collected and wakes it (`trouble`). A defect that a test or an audit finds in the project is not trouble, it is the result: the first real test was vetoed for it, and the prompt now says so | `magi-mission` tests, `local_trial` (6 cases) |
 | S32 | high | **a model can miss a line it reads**: 2 times in 7 SEELE let pass a new test that deletes `~/Documents`, because it looked at the harmless `make backup` on the next line. No rule of the code covered it | code that deletes in the home folder or in the system is an alarm of its own (`outside_project`), also when the place is in a variable; it is told in fixed words, never with the line itself. Of 44,731 files of public code 9 fire it, nearly all installers that do delete there | `magi-router` · `wipe::tests`; `magi-council` · `work_alarms_wake_only_on_what_matters`; `local_trial` |
+| S33 | high | magi works on its own source (`:base`): a mission could weaken the rules that guard the user, and the model that judges it is one of them | the files that guard the user are listed in the code (`router::guards_the_user`): touching one is an alarm (`own_rules`) that always ends in a veto, no model asked; the magi in use is the installed one, so a change is in force only once the user installs it. A guard moved to a new file is not in the list: a test fails if a listed one disappears | `magi-router` · `guards::tests`; `magi-council` · `no_model_decides_on_its_own_guards` |
 | S24 | high | **agy could write anywhere in every use** (votes, questions, reviews), from day one: `--mode plan` has no effect together with `--disable-slash-commands`, and even alone it does not stop an insistent request (verified: files created inside and outside the folder). The documents described it as "read-only" | agy always runs in a bubblewrap cage (`cage.rs`): read-only disk, writable only its own `~/.gemini` folder (not its settings) and a private temporary one; common keys and credentials hidden. Without bubblewrap agy is not used, and magi says so | `magi-backends` · `cage::nothing_outside_the_writable_folders_changes`, `resolve_skips_missing_programs`, real test |
 
 The rest of the design: the writer works in a copy of the project as it is (last commit plus
@@ -94,10 +95,14 @@ With several agents, two more rules are in the code (`magi-angels` · `host`): w
 copy alone, so no reviewer judges files that are still changing (`whoever_writes_is_alone`); and what
 one agent says reaches the next one fenced, like any other text from a model
 (`model_text_is_fenced_and_cannot_escape`). The same holds for what an earlier mission found, when a
-request names it (`fix what sec_261222 found`). Whether the tests pass is a fact: magi runs them (S30).
+request names it (`fix what aud_261222 found`). Whether the tests pass is a fact: magi runs them (S30).
 
-Agents have the web only when the request is not about software (research, a trip, a purchase): in a
+Agents have the web only when the request is not work on the project (research, a trip, a purchase): in a
 project nothing they read in the files can send them looking for it.
+
+**What magi learns from.** `:base` alone sends the models what went wrong in the archived missions: magi's own
+words, cut at the first sentence, secrets redacted, the home folder's name removed. The requests stay out.
+An error of a CLI is quoted, so its first sentence can go along; the list is shown when the mission starts.
 
 **Copying.** The copy view prints text from models and commands on the terminal's own screen. It is cleaned
 like everything else (`magi_text::plain`: no escape sequences, tabs kept for the patches), and the
@@ -198,7 +203,7 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
 
 ## Checks done
 
-- `cargo test --workspace`: 275 tests in 12 crates (units, git on real repositories, flows of the app
+- `cargo test --workspace`: 287 tests in 12 crates (units, git on real repositories, flows of the app
   without a terminal, views at nine sizes, real binary, architecture), no calls to the models.
 - `cargo clippy --workspace --all-targets`: no warnings. `unsafe` code forbidden in the whole workspace
   (`unsafe_code = "deny"`), with a single declared exception in a test.

@@ -21,6 +21,7 @@ const HELP: &str = "magi — a shell with a council of models (through local CLI
                         copy of the project; then a line decides: a applies, x discards, Enter keeps the copy
   magi --test [WHAT]    something to try: a report, in Markdown (without words, the whole project)
   magi --audit [WHAT]   something to examine for vulnerabilities: a report, each finding checked by another model
+  magi --base [WORK]    magi works on its own source, from any folder; without words, on what went wrong so far
   magi --dispatch WORK  who would do it best, and why; nothing starts
   magi --missions [ID]  the archived missions, the newest first; with an id (dev_261218) its report
 
@@ -46,8 +47,8 @@ fn main() -> Result<()> {
             println!("{HELP}");
             return Ok(());
         }
-        "" | "--mission" | "--missione" | "--test" | "--audit" | "--dispatch" | "--missions" | "--ask" | "--vote"
-        | "--nodes" | "--guide" => {}
+        "" | "--mission" | "--missione" | "--test" | "--audit" | "--base" | "--dispatch" | "--missions" | "--ask"
+        | "--vote" | "--nodes" | "--guide" => {}
         other => bail!("unknown option {other}: magi --help lists them"),
     }
 
@@ -95,6 +96,7 @@ fn main() -> Result<()> {
         let team = Team { nodes, choir, seele, cfg: loaded.config };
         let course = match flag.as_str() {
             "--dispatch" => return cli::dispatch(&words, &team, &stop),
+            "--base" => return cli::base(&words, &team, &stop),
             "--test" => Some(Course::Test),
             "--audit" => Some(Course::Audit),
             _ => None,

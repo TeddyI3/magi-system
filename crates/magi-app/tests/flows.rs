@@ -185,7 +185,7 @@ fn a_mission_waits_for_the_user_and_then_applies() {
 fn a_test_and_an_audit_end_in_their_report() {
     let (project, state) = (git_repo(), PrivateDir::new().unwrap());
     let mut app = mission_app(state.path(), project.path());
-    for (line, kind, page) in [(":audit", "sec_", "## Audit"), (":test the export", "tst_", "## Tests")] {
+    for (line, kind, page) in [(":audit", "aud_", "## Audit"), (":test the export", "tst_", "## Tests")] {
         type_line(&mut app, line);
         settle(&mut app, |a| a.mission.is_none());
         let m = app.shown().expect("it stays open to be read");
@@ -200,12 +200,52 @@ fn a_test_and_an_audit_end_in_their_report() {
     settle(&mut app, |_| copies(state.path()) == 0);
 
     // What it found can be fixed by naming it: nobody has to look for it again.
-    let audit = archived(state.path()).into_iter().find(|n| n.starts_with("sec_")).unwrap();
+    let audit = archived(state.path()).into_iter().find(|n| n.starts_with("aud_")).unwrap();
     type_line(&mut app, &format!(":mission fix what {audit} found"));
     settle(&mut app, ready);
     let m = app.mission.as_mut().unwrap();
     m.tab = Tab::Activity;
     assert!(m.page().contains(&format!("what {audit} found comes along")), "{}", m.page());
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
+}
+
+/// A project that looks like magi's source.
+fn magi_source() -> PrivateDir {
+    let repo = git_repo();
+    for f in ["crates/magi-mission/src/base.rs", "crates/magi-council/src/seele/mod.rs"] {
+        std::fs::create_dir_all(repo.file(f).parent().unwrap()).unwrap();
+        std::fs::write(repo.file(f), "// magi\n").unwrap();
+    }
+    repo
+}
+
+#[test]
+fn base_development_works_on_magi_and_learns_from_the_archive() {
+    let (source, state) = (magi_source(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), source.path());
+    type_line(&mut app, ":base");
+    assert!(app.mission.is_none() && screen_text(&app).contains("nothing went wrong"), "{}", screen_text(&app));
+
+    // Whatever is asked in magi's own source is Base Development, `:mission` too.
+    for line in [":mission write a note", ":base write a note"] {
+        type_line(&mut app, line);
+        settle(&mut app, ready);
+        let m = app.mission.as_ref().unwrap();
+        assert!(m.name.as_deref().is_some_and(|n| n.starts_with("mag_")), "{:?}", m.name);
+        assert!(m.timeline.iter().any(|l| l.row.text().contains("Base Development · create")), "{line}");
+        app.on_key(Key::Char('x'));
+        app.on_key(Key::Char('x'));
+        settle(&mut app, |a| a.mission.is_none());
+    }
+
+    let failed = state.path().join("archive/dev_261220");
+    std::fs::create_dir(&failed).unwrap();
+    let meta = r#"{"outcome":"failed: MICHAEL did not change any file. private words","started":1}"#;
+    std::fs::write(failed.join("mission.json"), meta).unwrap();
+    type_line(&mut app, ":base");
+    settle(&mut app, ready);
+    assert_eq!(app.mission.as_ref().unwrap().brief, magi_mission::base::IMPROVE);
     app.on_key(Key::Char('x'));
     app.on_key(Key::Char('x'));
 }
@@ -217,7 +257,8 @@ fn metatron_tells_who_would_do_what_without_starting_anything() {
     type_line(&mut app, ":dispatch write a test note");
     settle(&mut app, |a| !a.editor.is_empty());
     let text = screen_text(&app);
-    for part in ["METATRON create · normal", "MELCHIOR-1", "GABRIEL plans", "MICHAEL writes", "RAGUEL reviews", "● "]
+    for part in
+        ["METATRON Combat · create · normal", "MELCHIOR-1", "GABRIEL plans", "MICHAEL writes", "RAGUEL reviews", "● "]
     {
         assert!(text.contains(part), "{part} is missing:\n{text}");
     }

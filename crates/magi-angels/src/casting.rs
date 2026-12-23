@@ -44,7 +44,7 @@ pub fn cast(
         let reading = reading::read(request, &choir.metatron, cancel);
         (reading, quotas.join().unwrap_or([None; 3]))
     });
-    let scales = Scales { nodes, quotas, kind: Some(reading.kind), cfg, choir };
+    let scales = Scales { nodes, quotas, kind: Some(reading.trade), cfg, choir };
     let (mut crew, mut choices) = settle(&scales, reading.course, reading.size)?;
     if request.explored {
         crew.uriel.clear();
@@ -309,7 +309,8 @@ pub(crate) mod tests {
         let (nodes, cfg, choir) =
             (usual().map(|n| Node { backend: Backend::Mock, ..n }), Config::default(), Choir::demo());
         let scouts = |explored| {
-            let request = Request { text: "an app for recipes", project: "0 files", asked: None, explored };
+            let request =
+                Request { text: "an app for recipes", project: "0 files", asked: None, explored, itself: false };
             let c = cast(&request, &nodes, &cfg, &choir, &AtomicBool::new(false)).unwrap();
             (c.crew.uriel.len(), c.analysis.choices.iter().any(|x| x.angel == Angel::Uriel), c.crew.gabriel.is_some())
         };

@@ -375,11 +375,11 @@ mod tests {
         settle(&mut a, |a| a.mission.as_ref().is_some_and(|m| m.stage == Stage::Ready));
         // Where it opens: who does what, and why.
         a.on_key(Key::Char('2'));
-        for part in ["METATRON create · normal", "GABRIEL plans", "RAGUEL reviews", "✓ URIEL", "AGENTS"] {
+        for part in ["METATRON R&D · create · normal", "GABRIEL plans", "RAGUEL reviews", "✓ URIEL", "AGENTS"] {
             assert!(everywhere(&a).contains(part), "{part} is missing:\n{}", screen(&a, 150, 46));
         }
         for (key, expected) in [
-            ('1', "METATRON reads it as create · normal"),
+            ('1', "METATRON reads it as R&D · create · normal"),
             ('2', "what tests and reviews found"),
             ('3', "STEPS"),
             ('4', "MISSION-DEMO.md"),

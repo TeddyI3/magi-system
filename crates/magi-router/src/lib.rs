@@ -7,10 +7,12 @@
 //! - `privacy`: redacts secrets, recognises exfiltration and injection
 //! - `paths`: the files that run code by themselves (CI, hooks, build scripts)
 //! - `wipe`: code that deletes outside the project
+//! - `guards`: the files of magi that guard the user
 //! - `course`: what a mission is for: to make, to test or to audit something
 
 mod course;
 mod cron;
+mod guards;
 pub mod lexer;
 mod paths;
 mod privacy;
@@ -18,6 +20,7 @@ mod risk;
 mod wipe;
 
 pub use course::Course;
+pub use guards::guards_the_user;
 pub use paths::{autorun, npm_lifecycle, secret_file};
 pub use privacy::{dictates_ruling, exfiltration, injection, redact, redact_code, secrets_in_code};
 pub use risk::{Risk, RiskClass, assess};
@@ -37,6 +40,8 @@ pub enum Intent {
         brief: String,
         course: Option<Course>,
     },
+    /// `:base request`: a mission on magi's own source; alone, on what went wrong so far.
+    Base(String),
     /// `:dispatch request`: Metatron's analysis alone, without starting anything.
     Dispatch(String),
     Shell {
@@ -65,6 +70,9 @@ pub fn classify(input: &str) -> Intent {
         if let Some(brief) = after(word) {
             return Intent::Mission { brief: whole(course, brief), course: Some(course) };
         }
+    }
+    if let Some(request) = after(":base") {
+        return Intent::Base(request);
     }
     if let Some(request) = after(":dispatch") {
         return Intent::Dispatch(request);
@@ -186,6 +194,7 @@ mod tests {
         assert_eq!(mission(":missione"), (String::new(), None));
         assert_eq!(mission(":test the parser"), ("the parser".into(), Some(Course::Test)));
         assert_eq!(mission(":audit"), ("Audit the security of the whole project".into(), Some(Course::Audit)));
+        assert!(matches!(classify(":base"), Intent::Base(r) if r.is_empty()));
         assert!(matches!(classify(":dispatch build it"), Intent::Dispatch(r) if r == "build it"));
         assert!(matches!(classify(":tests"), Intent::Shell { .. }), "only the whole word");
     }

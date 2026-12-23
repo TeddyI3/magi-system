@@ -27,6 +27,7 @@ magi --ask "command to see the free space"        # a question, without the TUI
 magi --vote "git push --force origin main"        # a vote; the command is never run
 magi --mission "add slugify() with its tests"     # a mission; at the end it asks what to do
 magi --audit > audit.md                           # a security audit of the project, as a report
+magi --base                                       # magi improves itself, from what went wrong so far
 magi --dispatch "add a login page"                # who would do it best, and why; nothing starts
 ```
 
@@ -46,6 +47,7 @@ To change models or behaviour: `cp magi.example.toml ~/.config/magi/magi.toml`.
 | `:mission request` | something to make: the archangels work on it in a copy; then you decide |
 | `:test [what]` | something to try: it is used, its tests are written and run; a report |
 | `:audit [what]` | something to examine for vulnerabilities, without changing it; a report |
+| `:base [request]` | magi works on its own source, from any folder; alone, it learns from its errors |
 | `:dispatch request` | METATRON's analysis alone: who would do it best, and by how much |
 | `:copy` or F4 | the text on screen by itself, to select and copy it |
 | `!command` | runs without asking the council |
@@ -100,16 +102,30 @@ A mission is carried out by agents, the **archangels**. Each one is a trade, the
 | **audit** `:audit` | several Raguels, each on its share: input and injection, access and secrets, setup and surroundings. Then **each one checks what another found** | a report: every finding with its place, how serious it is, the fix, and whether it was confirmed or refuted. Nothing changes |
 
 `:mission` alone is enough: METATRON tells the three apart ("fix what the audit found" is something to
-make, "is there a way to read another user's invoices?" is an audit). `:test` and `:audit` say it
+make, "is there a way to read another user's invoices?" is an audit), by sorting the request to a
+[unit of the base](docs/MISSIONS.md#units-and-kinds): R&D, Medical, Intel… `:test` and `:audit` say it
 outright, and without words they are about the whole project. Naming an earlier mission brings along what
-it found: `:mission fix what sec_261222 found`.
+it found: `:mission fix what aud_261222 found`.
+
+### magi works on itself
+
+Everything about magi itself belongs to **Base Development**, and its missions are called `mag_…`.
+`:base <request>` works on magi's own source from any folder. `:base` alone looks in the archive for what
+went wrong in the missions so far, shows it to you, and has the archangels correct **one** cause, with a
+test. The models read only magi's own words about each trouble, cut at the first sentence: not your
+requests, nor your projects.
+
+It improves itself, but it does not decide by itself: it starts when you ask, works in a copy, and
+changes nothing until you press `a`. The magi in use changes only when you install it again. If the work
+touches what guards you (SEELE, the cages, the judgement of commands), SEELE always vetoes, without asking
+any model: you read the diff and decide.
 
 ### Who does what: METATRON's analysis
 
 For every activity METATRON shows the advantage of each choice before anything starts:
 
 ```text
-METATRON create · normal · dev · adds a command with its tests (magi-metatron)
+METATRON R&D · create · normal · dev · adds a command with its tests (magi-metatron)
                MELCHIOR-1  BALTHASAR-2 CASPER-3
 model          claude opus codex       agy
 plan left      71% (5 h)   85% (week)  92% (week)
@@ -122,7 +138,7 @@ RAGUEL reviews   –         ● 9           7         +2 over CASPER
 – MELCHIOR is of the same family as MICHAEL
 ```
 
-Its model reads the request: what it is for, how large, of which kind. The seats are then computed: how
+Its model reads the request: which unit it is for, how large, of which kind. The seats are then computed: how
 good each model is at that trade (`[skills]`), one point more if the kind is among its strengths, less if
 its plan is running out, less for testing its own code. Two rules hold whatever the score: only **claude
 or codex** may write, the only CLIs verified to stay inside the copy, and Raguel comes from **another
@@ -207,7 +223,7 @@ the code, which no model can switch off:
 
 - **danger**: a risky command approved, a split vote, files outside the project, code that deletes there,
   a risky suggestion, exfiltration, injection (in the answer **or in what the model read**), secrets,
-  files that run by themselves;
+  files that run by themselves, magi's own guards;
 - **trouble** of any kind: an agent or a node that failed, tests that fail or could not run, a part left
   undone, a finding nobody checked, a review that still asks for changes at the end.
 
@@ -318,6 +334,11 @@ pass and was six times slower.
 | Metatron · 24 requests, 3 rounds (22 December 2026) | Use and size read right | Typical reading | Disk |
 |---|---|---|---|
 | **ministral-3:3b**, on the processor | 68 of 72 | 2.4 s | 3.0 GB |
+| the same, sorting by unit, 2 rounds (23 December 2026) | 44 of 48 | 2.3 s | 3.0 GB |
+
+With the units there are 36 more requests, on the unit alone: 67 of 72 right in 2 rounds. It still
+stumbles on questions such as "does the backup command really restore everything?", which it does not always
+take as something to try: `:test` says it outright.
 
 Until 22 December Metatron named the nodes too, and the small models often put the writer and the
 reviewer on the same one: now it only reads the request, and the seats are computed. The two chosen
@@ -325,7 +346,7 @@ models do not fit on the card together (SEELE takes 13 GB of 16), so Metatron ru
 SEELE never waits for it to be unloaded.
 
 Hand-written cases are a sanity check, not a guarantee. To try a model in one role:
-`cargo run --release -p magi --example local_trial -- ollama:<model> 3 1 off seele` (or `read`).
+`cargo run --release -p magi --example local_trial -- ollama:<model> 3 1 off seele` (or `read`, `units`).
 
 ## Safety
 

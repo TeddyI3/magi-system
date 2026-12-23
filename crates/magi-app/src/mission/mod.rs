@@ -292,8 +292,12 @@ impl Mission {
         let word = match self.asked {
             Some(Course::Test) => ":test",
             Some(Course::Audit) => ":audit",
+            _ if magi_mission::base::is_magi(&self.project) => ":base",
             _ => ":mission",
         };
+        if self.brief == magi_mission::base::IMPROVE {
+            return word.to_string();
+        }
         format!("{word} {}", self.brief)
     }
 
