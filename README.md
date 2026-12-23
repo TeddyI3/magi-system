@@ -137,16 +137,18 @@ METATRON R&D · create · normal · dev · adds a command with its tests (magi-m
                MELCHIOR-1  BALTHASAR-2 CASPER-3
 model          claude opus codex       agy
 plan left      71% (5 h)   85% (week)  92% (week)
-URIEL explores   7           7         ● 9         +2 over BALTHASAR
-GABRIEL plans  ● 10          7           8         +2 over CASPER · +1 good at dev
-MICHAEL writes ● 10          8           –         +2 over BALTHASAR · +1 good at dev
-REMIEL tests     5.5       ● 9           –         +3.5 over MELCHIOR · MELCHIOR −3 own code
-RAGUEL reviews   –         ● 9           7         +2 over CASPER
+URIEL explores   7           7         ● 9         +2 over BALTHASAR · low effort
+GABRIEL plans  ● 10          7           8         +2 over CASPER · +1 good at dev · medium effort
+MICHAEL writes ● 10          8           –         +2 over BALTHASAR · +1 good at dev · medium effort
+REMIEL tests     5.5       ● 9           –         +3.5 over MELCHIOR · MELCHIOR −3 own code · medium effort
+RAGUEL reviews   –         ● 9           7         +2 over CASPER · medium effort
 – CASPER may not write files here
 – MELCHIOR is of the same family as MICHAEL
 ```
 
-Its model reads the request: which unit it is for, how large, of which kind. The seats are then computed: how
+Its model reads the request: which unit it is for, how large, of which kind, how hard. How hard decides how long
+each archangel reasons (a rename in fifty files is large but easy; a race is small but hard); `[mission] effort`
+with a level instead of `auto` makes it the same for every request. The seats are then computed: how
 good each model is at that trade (`[skills]`), one point more if the kind is among its strengths, less if
 its plan is running out, less for testing its own code. Two rules hold whatever the score: only **claude
 or codex** may write, the only CLIs verified to stay inside the copy, and Raguel comes from **another
@@ -343,10 +345,12 @@ pass and was six times slower.
 |---|---|---|---|
 | **ministral-3:3b**, on the processor | 68 of 72 | 2.4 s | 3.0 GB |
 | the same, sorting by unit, 2 rounds (23 December 2026) | 44 of 48 | 2.3 s | 3.0 GB |
+| the same, telling how hard too, 2 rounds (23 December 2026) | 45 of 48 | 3.0 s | 3.0 GB |
 
-With the units there are 36 more requests, on the unit alone: 67 of 72 right in 2 rounds. It still
-stumbles on questions such as "does the backup command really restore everything?", which it does not always
-take as something to try: `:test` says it outright.
+With the units there are 44 more requests, on the unit alone: 83 of 88 right in 2 rounds. On how hard, 24
+requests: 42 of 48 right in 2 rounds, always wrong by one level, and never a hard one read as easy. It still
+stumbles on some questions ("does the export still work with empty files?" goes to Intel, which reads the code instead
+of trying it): `:test` says it outright.
 
 Until 22 December Metatron named the nodes too, and the small models often put the writer and the
 reviewer on the same one: now it only reads the request, and the seats are computed. The two chosen
@@ -354,7 +358,7 @@ models do not fit on the card together (SEELE takes 13 GB of 16), so Metatron ru
 SEELE never waits for it to be unloaded.
 
 Hand-written cases are a sanity check, not a guarantee. To try a model in one role:
-`cargo run --release -p magi --example local_trial -- ollama:<model> 3 1 off seele` (or `read`, `units`).
+`cargo run --release -p magi --example local_trial -- ollama:<model> 3 1 off seele` (or `read`, `units`, `depth`).
 
 ## Safety
 
@@ -403,4 +407,4 @@ cargo test --workspace                  # never calls a model
 cargo clippy --workspace --all-targets
 ```
 
-Technical reference, models included: [docs/TECHNICAL.md](docs/TECHNICAL.md); architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); plan: [docs/PLAN.md](docs/PLAN.md).
+How the work is divided, on one map: [docs/BASE.md](docs/BASE.md); technical reference, models included: [docs/TECHNICAL.md](docs/TECHNICAL.md); architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); plan: [docs/PLAN.md](docs/PLAN.md).

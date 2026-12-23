@@ -1,5 +1,5 @@
 //! What METATRON understands of a request: which unit of the base it is for (and so what
-//! is done with it), how large it is, of which kind.
+//! is done with it), how large it is, of which kind, how hard.
 //!
 //! Its model (a small local one is enough) answers those few fields and nothing else: who
 //! does the work follows from them, from the skills and from the plans, in
@@ -7,7 +7,7 @@
 //! model the words are all there is.
 
 use crate::choir::Metatron;
-use crate::{Kind, Unit};
+use crate::{Difficulty, Kind, Unit};
 use anyhow::Result;
 use magi_backends::{Call, Place, Tools, Workdir};
 use magi_router::{self as router, Course};
@@ -63,6 +63,8 @@ pub struct Reading {
     /// The kind of work: the same, except on magi itself, where the kind is always `mag`.
     /// It weighs in the analysis and gives the web.
     pub trade: Kind,
+    /// How hard it is to get right: the effort of the archangels follows.
+    pub difficulty: Difficulty,
     /// Who read it: Metatron's model, or the words of the request.
     pub by: String,
     pub reason: String,
@@ -71,11 +73,15 @@ pub struct Reading {
 }
 
 impl Reading {
-    /// `R&D · create · normal · dev`
+    /// `R&D · create · normal · dev`, and `· hard` or `· easy` when it is not the usual.
     pub fn label(&self) -> String {
         let kind = self.kind.code();
         let kind = if self.trade == self.kind { kind.to_string() } else { format!("{kind} ({})", self.trade.code()) };
-        format!("{} · {} · {} · {kind}", self.kind.unit().label(), self.course.key(), self.size.label())
+        let hard = match self.difficulty {
+            Difficulty::Medium => String::new(),
+            d => format!(" · {}", d.label()),
+        };
+        format!("{} · {} · {} · {kind}{hard}", self.kind.unit().label(), self.course.key(), self.size.label())
     }
 }
 
@@ -85,6 +91,7 @@ struct Answer {
     unit: Option<Unit>,
     size: Option<Size>,
     kind: Option<Kind>,
+    difficulty: Option<Difficulty>,
     reason: String,
 }
 
@@ -108,11 +115,17 @@ pub fn read(r: &Request, metatron: &Metatron, cancel: &AtomicBool) -> Reading {
     let course = r
         .asked
         .or_else(|| Course::sure(r.text))
+        // Who changes the project does not get a request that only asks to know.
+        .or_else(|| {
+            let changes = matches!(answer.unit, None | Some(Unit::Base | Unit::Medical));
+            Course::implied(r.text).filter(|_| changes)
+        })
         .or(answer.unit.map(Unit::course))
         .unwrap_or_else(|| Course::guess(r.text));
     let trade = if r.asked == Some(Course::Audit) { Kind::Aud } else { agree(course, &answer, r.text) };
     let kind = if r.itself { Kind::Mag } else { trade };
-    Reading { course, size: answer.size.unwrap_or(Size::Normal), kind, trade, by, reason: answer.reason, place }
+    let (size, difficulty) = (answer.size.unwrap_or(Size::Normal), answer.difficulty.unwrap_or_default());
+    Reading { course, size, kind, trade, difficulty, by, reason: answer.reason, place }
 }
 
 /// The kind names the archive, gives the web and weighs in the analysis: it must agree with
@@ -165,7 +178,14 @@ fn system() -> String {
          - normal: a feature with its tests, or something that touches several files;\n\
          - large: several parts of a project together (storage, pages and docs), a whole app, a port to another \
          language, a design with real choices.\n\
-         Reply only with JSON: unit, size, kind, reason (at most 15 words, in English: what decides unit and size).",
+         difficulty, how much thought it takes to get it right. It is not the size: replacing a word in fifty files \
+         is large and easy, two threads that sometimes block each other are small and hard.\n\
+         - easy: what to do is already clear and nothing has to be worked out (a text, a value, a rename, a copy of \
+         something that is there);\n\
+         - medium: ordinary work, with a known way to do it;\n\
+         - hard: the cause is unknown or comes and goes, things happen at the same time, an algorithm, security, \
+         data that could be lost, a design with real choices.\n\
+         Reply only with JSON: unit, size, kind, difficulty, reason (at most 15 words, in English: what decides unit and size).",
         fence::RULE
     )
 }
@@ -177,9 +197,10 @@ fn schema() -> Value {
             "unit": {"type": "string", "enum": Unit::ALL.map(Unit::key)},
             "size": {"type": "string", "enum": Size::ALL.map(Size::label)},
             "kind": {"type": "string", "enum": Kind::ALL.map(Kind::code).as_slice()},
+            "difficulty": {"type": "string", "enum": Difficulty::ALL.map(Difficulty::label)},
             "reason": {"type": "string"}
         },
-        "required": ["unit", "size", "kind", "reason"],
+        "required": ["unit", "size", "kind", "difficulty", "reason"],
         "additionalProperties": false
     })
 }
@@ -208,6 +229,9 @@ fn parse(raw: &str) -> Result<Answer> {
         unit: v["unit"].as_str().and_then(Unit::from_key),
         size: v["size"].as_str().and_then(|s| Size::ALL.into_iter().find(|x| s.eq_ignore_ascii_case(x.label()))),
         kind: v["kind"].as_str().and_then(Kind::from_code),
+        difficulty: v["difficulty"]
+            .as_str()
+            .and_then(|s| Difficulty::ALL.into_iter().find(|x| s.eq_ignore_ascii_case(x.label()))),
         reason: text::one_line(v["reason"].as_str().unwrap_or(""), 240),
     })
 }
@@ -282,10 +306,34 @@ mod tests {
     }
 
     #[test]
+    fn a_question_does_not_go_to_whoever_changes_the_project() {
+        let base = r#"{"unit":"base","size":"small","kind":"ops","difficulty":"medium","reason":"x"}"#;
+        let r = read_with(&saying(base), "does the backup command really restore everything?", None);
+        assert_eq!((r.course, r.kind), (Course::Test, Kind::Tst));
+        let r = read_with(&saying(base), "leggi il codice del parser e dammi un giudizio", None);
+        assert_eq!((r.course, r.kind), (Course::Audit, Kind::Aud));
+        let home = r#"{"unit":"support","size":"small","kind":"hlt","difficulty":"easy","reason":"x"}"#;
+        let r = read_with(&saying(home), "la dieta chetogenica funziona davvero?", None);
+        assert_eq!((r.course, r.kind), (Course::Create, Kind::Hlt), "not everything is software");
+        let intel = r#"{"unit":"intel","size":"large","kind":"int","difficulty":"hard","reason":"x"}"#;
+        let r = read_with(&saying(intel), "indaga come funzionano gli exploit kit e scrivi un riassunto", None);
+        assert_eq!((r.course, r.kind), (Course::Create, Kind::Rnd), "studied, not looked for in the project");
+    }
+
+    #[test]
+    fn how_hard_is_not_how_large() {
+        let hard = saying(r#"{"unit":"medical","size":"small","kind":"fix","difficulty":"HARD","reason":"a race"}"#);
+        let r = read_with(&hard, "sometimes the export stops", None);
+        assert_eq!((r.size, r.difficulty), (Size::Small, Difficulty::Hard));
+        assert_eq!(r.label(), "Medical · create · small · fix · hard");
+        assert_eq!(read_with(&saying("no idea"), "add x", None).difficulty, Difficulty::Medium);
+    }
+
+    #[test]
     fn unknown_values_are_dropped() {
         let a = parse(r#"sure: {"unit":"Combat","size":"huge","kind":"r&d","reason":"x"}"#).unwrap();
         assert_eq!(a, Answer { unit: Some(Unit::Combat), reason: "x".into(), ..Default::default() });
         assert!(parse("no idea").is_err());
-        assert_eq!(schema()["required"].as_array().unwrap().len(), 4);
+        assert_eq!(schema()["required"].as_array().unwrap().len(), 5);
     }
 }

@@ -3,7 +3,7 @@
 //! for example). Decided once, when the CLIs on this machine have been found.
 
 use crate::casting;
-use crate::{Agent, Angel};
+use crate::{Agent, Angel, Difficulty};
 use magi_backends::{Backend, Probe, resolve};
 use magi_config::{AngelModel, Config, Seat};
 use magi_council::{Node, NodeId};
@@ -76,11 +76,17 @@ impl Choir {
         Choir { metatron, tunings }
     }
 
-    /// An archangel played by `node`, with the model, effort and time of a mission.
-    pub fn agent(&self, angel: Angel, node: &Node, cfg: &Config) -> Agent {
+    /// An archangel played by `node`, with the model, effort and time of a mission. The
+    /// effort: the one the user set for this seat, else for all missions, else what the
+    /// difficulty of the request deserves.
+    pub fn agent(&self, angel: Angel, node: &Node, cfg: &Config, difficulty: Difficulty) -> Agent {
         let tuning = self.tunings[node.id.index()].get(&angel).cloned().unwrap_or_default();
         // Exploring is reading: a low effort is enough unless the user wants otherwise.
-        let usual = if angel == Angel::Uriel { "low" } else { &cfg.mission.effort };
+        let usual = match cfg.mission.effort.as_str() {
+            "auto" => difficulty.effort(angel),
+            _ if angel == Angel::Uriel => "low",
+            fixed => fixed,
+        };
         let secs = cfg.mission.timeout_secs;
         let secs = if angel == Angel::Uriel { secs.min(SCOUT_SECS) } else { secs };
         let node = Node {
@@ -132,16 +138,20 @@ mod tests {
         let probe = Probe { programs: ["claude", "codex"].map(String::from).to_vec(), ollama_models: None, cage: true };
         let usual = nodes(Backend::Claude { model: Some("opus".into()) });
         let choir = Choir::assemble(&cfg, &probe, &usual);
-        let uriel = choir.agent(Angel::Uriel, &usual[0], &cfg);
+        let uriel = choir.agent(Angel::Uriel, &usual[0], &cfg, Difficulty::Easy);
         assert_eq!((uriel.node.backend.label().as_str(), uriel.node.effort.as_str()), ("claude haiku", "low"));
         assert_eq!(uriel.node.timeout, Duration::from_secs(240), "a mission does not hang on a scout");
-        let michael = choir.agent(Angel::Michael, &usual[0], &cfg);
-        assert_eq!(michael.node.backend.label(), "claude opus");
+        let michael = choir.agent(Angel::Michael, &usual[0], &cfg, Difficulty::Hard);
+        assert_eq!((michael.node.backend.label().as_str(), michael.node.effort.as_str()), ("claude opus", "high"));
+        let mut fixed = cfg.clone();
+        fixed.mission.effort = "medium".into();
+        let effort = |angel| choir.agent(angel, &usual[0], &fixed, Difficulty::Hard).node.effort;
+        assert_eq!((effort(Angel::Michael).as_str(), effort(Angel::Uriel).as_str()), ("medium", "low"), "the user's");
         assert_eq!(michael.node.timeout, Duration::from_secs(900), "mission time, not council time");
 
         // MELCHIOR fell back on codex: the claude model set for Uriel no longer applies.
         let fallen = nodes(Backend::Codex { model: None });
         let choir = Choir::assemble(&cfg, &probe, &fallen);
-        assert_eq!(choir.agent(Angel::Uriel, &fallen[0], &cfg).node.backend.label(), "codex");
+        assert_eq!(choir.agent(Angel::Uriel, &fallen[0], &cfg, Difficulty::Medium).node.backend.label(), "codex");
     }
 }

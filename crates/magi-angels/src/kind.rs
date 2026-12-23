@@ -163,18 +163,25 @@ impl Kind {
     }
 
     /// Research, when the request opens by asking for it (`confronta…`, `solo ricerca:…`),
-    /// whatever a model makes of what is compared. Looking for holes is not research.
+    /// whatever a model makes of what is compared. So is looking into how something works;
+    /// why it does not is a fault. Looking for holes is not research.
     pub fn sure(request: &str) -> Option<Kind> {
         const BEFORE: [&str; 8] = ["please", "only", "just", "solo", "una", "a", "fai", "fammi"];
         const STUDYING: [&str; 6] = ["compare", "study", "confronta", "confrontami", "studia", "studiami"];
         const SEARCHING: [&str; 2] = ["research", "ricerca"];
+        const PROBING: [&str; 4] = ["indaga", "investigate", "approfondisci", "explore"];
         let text = request.to_lowercase();
-        let first = text.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty() && !BEFORE.contains(w))?;
+        let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        let first = *words.iter().find(|w| !BEFORE.contains(w))?;
+        let after = |word: &str| words.iter().position(|w| *w == word).map_or(&words[..0], |i| &words[i + 1..]);
+        let how = after("come").first().is_some_and(|w| w.starts_with("funzion"))
+            || after("how").iter().any(|w| ["work", "works"].contains(w));
         let kind = Kind::guess(&text);
         let holes = KEYWORDS[..2]
             .iter()
             .any(|(_, stems)| text.split(|c: char| !c.is_alphanumeric()).any(|w| stems.iter().any(|s| matches(w, s))));
-        let said = STUDYING.contains(&first) || (SEARCHING.contains(&first) && !holes);
+        let said =
+            STUDYING.contains(&first) || (PROBING.contains(&first) && how) || (SEARCHING.contains(&first) && !holes);
         (said && matches!(kind, Res | Rnd)).then_some(kind)
     }
 
@@ -344,6 +351,10 @@ mod tests {
             ("ricerca vulnerabilità nel login", None),
             ("add a command that compares two files", None),
             ("indaga perché il login è lento", None),
+            ("indaga come mai il login è lento", None),
+            ("indaga come funzionano gli exploit kit e scrivi docs/kits.md", Some(Rnd)),
+            ("investigate how passkeys work", Some(Res)),
+            ("investigate how the login fails", None),
         ] {
             assert_eq!(Kind::sure(request), kind, "{request}");
         }

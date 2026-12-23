@@ -148,6 +148,21 @@ impl Course {
         (tried && !more).then_some(Course::Test)
     }
 
+    /// A request that asks to know and not to change: whether something really works (a
+    /// test), what one thinks of something once read (an audit). The words suggest it, they
+    /// do not prove it (`does melatonin really work?` is not for a tester): they correct a
+    /// model that sent the request to whoever changes the project, and nobody else.
+    pub fn implied(request: &str) -> Option<Course> {
+        let text = request.to_lowercase();
+        if words(&text).any(|w| MAKING.contains(&w)) {
+            return None;
+        }
+        if judges(&text) {
+            return Some(Course::Audit);
+        }
+        (doubts(&text) && !examines(&text)).then_some(Course::Test)
+    }
+
     /// Without a model to read the request: [`Course::sure`], then telling words, then
     /// something to make.
     pub fn guess(request: &str) -> Course {
@@ -190,6 +205,44 @@ fn tries(text: &str) -> bool {
         "run",
     ];
     words(text).filter(|w| !POLITE.contains(w)).take(3).any(|w| TRYING.contains(&w) || MORE.contains(&w))
+}
+
+/// Does it ask whether something does what it should (`does it really…?`, `funziona
+/// ancora…?`)? Not how or why.
+fn doubts(text: &str) -> bool {
+    const OPEN: [&str; 16] = [
+        "how", "why", "what", "which", "who", "where", "when", "come", "perché", "perche", "cosa", "quale", "quali",
+        "chi", "dove", "quando",
+    ];
+    const DOUBT: [&str; 14] = [
+        "really",
+        "actually",
+        "still",
+        "correctly",
+        "properly",
+        "work",
+        "works",
+        "davvero",
+        "ancora",
+        "correttamente",
+        "funziona",
+        "funzionano",
+        "regge",
+        "reggono",
+    ];
+    let first = words(text).find(|w| !POLITE.contains(w)).unwrap_or_default();
+    asks(text) && !OPEN.contains(&first) && words(text).any(|w| DOUBT.contains(&w))
+}
+
+/// Does it ask to read something and say what one thinks of it?
+fn judges(text: &str) -> bool {
+    const READING: [&str; 10] =
+        ["read", "look", "leggi", "leggere", "guarda", "guardare", "esamina", "examine", "valuta", "dai"];
+    const OPINION: [&str; 9] =
+        ["opinion", "judgement", "judgment", "verdict", "feedback", "giudizio", "parere", "opinione", "pensi"];
+    let first = words(text).find(|w| !POLITE.contains(w)).unwrap_or_default();
+    let thought = text.contains("what you think") || text.contains("what do you think");
+    READING.contains(&first) && (thought || words(text).any(|w| OPINION.contains(&w)))
 }
 
 /// A question about something that exists, not a polite request (`can you…?`, `puoi…?`).
@@ -255,6 +308,27 @@ mod tests {
             ("puoi scrivere? no: scrivi la documentazione", None),
         ] {
             assert_eq!(Course::sure(request), course, "{request}");
+        }
+    }
+
+    #[test]
+    fn asking_to_know_is_not_asking_to_change() {
+        let (test, audit) = (Some(Course::Test), Some(Course::Audit));
+        for (request, course) in [
+            ("does the backup command really restore everything?", test),
+            ("il comando di ripristino recupera davvero tutti i file?", test),
+            ("leggi il codice del parser e dammi un giudizio", audit),
+            ("read the scheduler module and tell me what you think", audit),
+            // How and why are not a test; a repair or an addition is not a question.
+            ("why does the export still fail?", None),
+            ("come funziona il router?", None),
+            ("can you make the export work?", None),
+            ("does the export still work? if not, fix it", None),
+            ("leggi il README, dammi un parere e correggi gli errori", None),
+            ("read the config from a file", None),
+            ("does the login really have no vulnerabilities?", None),
+        ] {
+            assert_eq!(Course::implied(request), course, "{request}");
         }
     }
 

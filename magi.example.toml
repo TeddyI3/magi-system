@@ -66,7 +66,8 @@ backend = "claude:haiku"
 [mission]
 # plan = true           # always plan; false: never; unset: unless the request is small
 rounds = 2              # rounds of writing, tests and review at most (1 = no fixes)
-effort = "medium"       # reasoning effort of the archangels (uriel uses a low one)
+effort = "auto"         # reasoning effort of the archangels: METATRON reads how hard the request is;
+                        # low, medium, high…: the same for every request (uriel uses a low one)
 timeout_secs = 900      # longest wait for each agent (uriel: 240 at most)
 # dir = "/absolute/path"   # where the copies are made (default: ~/.local/state/magi/missions)
 
@@ -94,7 +95,7 @@ tests = true       # false: no remiel
 
 # METATRON, the dispatcher. For every activity:
 #   1. its model (a small local one is enough) reads the request and says what it is for
-#      (create, test or audit), how large it is and of which kind;
+#      (create, test or audit), how large it is, of which kind and how hard (the effort);
 #   2. magi works out how well each node fits each archangel: its skill below, one point more
 #      if the kind is among its strengths, less if its plan is running out, less for testing
 #      its own code; whoever may not write, or would review its own family, is left out;

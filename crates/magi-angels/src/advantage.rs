@@ -17,7 +17,7 @@
 //! A seat fixed by the user in `[angels]` is never reassigned.
 
 use crate::choir::{Choir, seat};
-use crate::{Agent, Angel, Kind};
+use crate::{Agent, Angel, Difficulty, Kind};
 use magi_backends::quota::Quota;
 use magi_config::Config;
 use magi_council::{Node, NodeId};
@@ -76,7 +76,7 @@ pub struct Choice {
     pub seats: Vec<NodeId>,
     /// The three nodes, in the council's order.
     pub fits: Vec<Fit>,
-    /// The advantage in words: `+2 over CASPER · good at dev`.
+    /// The advantage in words, and the effort: `+2 over CASPER · good at dev · high effort`.
     pub why: String,
 }
 
@@ -196,6 +196,7 @@ pub(crate) struct Scales<'a> {
     pub quotas: [Option<Quota>; 3],
     /// `None`: no request, only the skills (the usual roster).
     pub kind: Option<Kind>,
+    pub difficulty: Difficulty,
     pub cfg: &'a Config,
     pub choir: &'a Choir,
 }
@@ -206,8 +207,8 @@ impl Scales<'_> {
         self.nodes.iter().map(one).collect()
     }
 
-    fn agent(&self, angel: Angel, id: NodeId) -> Agent {
-        self.choir.agent(angel, &self.nodes[id.index()], self.cfg)
+    pub fn agent(&self, angel: Angel, id: NodeId) -> Agent {
+        self.choir.agent(angel, &self.nodes[id.index()], self.cfg, self.difficulty)
     }
 
     /// Every node on the scales for `angel`. `doers` did the work it will test or review.

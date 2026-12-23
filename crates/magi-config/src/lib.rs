@@ -301,7 +301,8 @@ pub struct MissionConfig {
     pub plan: Option<bool>,
     /// Writing → review rounds at most (1 = no fixes; 5 at most).
     pub rounds: u8,
-    /// Reasoning effort of the archangels (Uriel explores with a low one).
+    /// Reasoning effort of the archangels: `auto` follows how hard METATRON finds the request;
+    /// a level is the same for every request (Uriel explores with a low one).
     pub effort: String,
     /// Longest wait for each agent (Uriel has a shorter one).
     pub timeout_secs: u64,
@@ -312,7 +313,7 @@ pub struct MissionConfig {
 
 impl Default for MissionConfig {
     fn default() -> Self {
-        MissionConfig { plan: None, rounds: 2, effort: "medium".into(), timeout_secs: 900, dir: None }
+        MissionConfig { plan: None, rounds: 2, effort: "auto".into(), timeout_secs: 900, dir: None }
     }
 }
 

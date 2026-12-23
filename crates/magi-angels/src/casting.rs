@@ -10,7 +10,7 @@
 use crate::advantage::{Analysis, Choice, Scales};
 use crate::choir::Choir;
 use crate::reading::{self, Reading, Request, Size};
-use crate::{Agent, Angel, Crew};
+use crate::{Agent, Angel, Crew, Difficulty};
 use magi_backends::quota::{self, Quota};
 use magi_config::{Config, Seat};
 use magi_council::Node;
@@ -44,7 +44,7 @@ pub fn cast(
         let reading = reading::read(request, &choir.metatron, cancel);
         (reading, quotas.join().unwrap_or([None; 3]))
     });
-    let scales = Scales { nodes, quotas, kind: Some(reading.trade), cfg, choir };
+    let scales = Scales { nodes, quotas, kind: Some(reading.trade), difficulty: reading.difficulty, cfg, choir };
     let (mut crew, mut choices) = settle(&scales, reading.course, reading.size)?;
     if request.explored {
         crew.uriel.clear();
@@ -76,7 +76,7 @@ fn plan_of(n: &Node) -> String {
 
 /// The full crew when only the skills and the fixed seats decide.
 pub(crate) fn by_skill(nodes: &[Node; 3], cfg: &Config, choir: &Choir) -> Result<Crew, String> {
-    let scales = Scales { nodes, quotas: [None; 3], kind: None, cfg, choir };
+    let scales = Scales { nodes, quotas: [None; 3], kind: None, difficulty: Difficulty::Medium, cfg, choir };
     settle(&scales, Course::Create, Size::Large).map(|(crew, _)| crew)
 }
 
@@ -94,7 +94,10 @@ fn settle(s: &Scales, course: Course, size: Size) -> Result<(Crew, Vec<Choice>),
         if course == Course::Audit {
             choice.job = "audits";
         }
-        let agents = choice.seats.iter().map(|id| s.choir.agent(angel, &s.nodes[id.index()], s.cfg)).collect();
+        let agents: Vec<Agent> = choice.seats.iter().map(|id| s.agent(angel, *id)).collect();
+        if let Some(a) = agents.first().filter(|a| !a.is_mock()) {
+            choice.why.push_str(&format!(" · {} effort", a.node.effort));
+        }
         choices.push(choice);
         agents
     };
@@ -109,10 +112,7 @@ fn settle(s: &Scales, course: Course, size: Size) -> Result<(Crew, Vec<Choice>),
             crew.gabriel = give(Angel::Gabriel, plans.into(), &[]).pop();
             let michael = give(Angel::Michael, 1, &[]).pop().ok_or(NO_WRITER)?;
             let raphael = match s.cfg.angels.raphael {
-                Seat::Auto => Agent {
-                    angel: Angel::Raphael,
-                    ..s.choir.agent(Angel::Raphael, &s.nodes[michael.id().index()], s.cfg)
-                },
+                Seat::Auto => Agent { angel: Angel::Raphael, ..s.agent(Angel::Raphael, michael.id()) },
                 _ => give(Angel::Raphael, 1, &[]).pop().ok_or(NO_WRITER)?,
             };
             crew.remiel = give(Angel::Remiel, (a.tests && !small).into(), &[&michael]).pop();
@@ -215,6 +215,7 @@ pub(crate) mod tests {
                 nodes: &self.nodes,
                 quotas: self.quotas,
                 kind: Some(self.kind),
+                difficulty: Difficulty::Medium,
                 cfg: &self.cfg,
                 choir: &choir,
             };
@@ -380,8 +381,14 @@ pub(crate) mod tests {
         let mut case = Case::new(Kind::Dev);
         case.quotas = left([71, 85, 92]);
         let choir = Choir::demo();
-        let scales =
-            Scales { nodes: &case.nodes, quotas: case.quotas, kind: Some(case.kind), cfg: &case.cfg, choir: &choir };
+        let scales = Scales {
+            nodes: &case.nodes,
+            quotas: case.quotas,
+            kind: Some(case.kind),
+            difficulty: Difficulty::Medium,
+            cfg: &case.cfg,
+            choir: &choir,
+        };
         let (_, choices) = settle(&scales, Course::Create, Size::Normal).unwrap();
         let analysis = Analysis { standing: scales.standing(), choices };
         let lines = analysis.lines(80);
@@ -395,7 +402,7 @@ pub(crate) mod tests {
         assert!(lines[at("MICHAEL writes").unwrap()].contains('–'));
         assert!(lines.last().unwrap().contains("same family as MICHAEL"));
         assert_eq!(at("RAPHAEL"), None, "whoever wrote fixes: nothing to weigh");
-        assert!(analysis.lines(200)[gabriel].ends_with("+2 over CASPER · +1 good at dev"));
+        assert!(analysis.lines(200)[gabriel].ends_with("+2 over CASPER · +1 good at dev · medium effort"));
     }
 
     /// The example in the documents is what the code prints, not what somebody remembers of it.
@@ -407,8 +414,14 @@ pub(crate) mod tests {
         let probe =
             Probe { programs: ["claude", "codex", "agy"].map(String::from).to_vec(), ollama_models: None, cage: true };
         let choir = Choir::assemble(&case.cfg, &probe, &case.nodes);
-        let scales =
-            Scales { nodes: &case.nodes, quotas: case.quotas, kind: Some(case.kind), cfg: &case.cfg, choir: &choir };
+        let scales = Scales {
+            nodes: &case.nodes,
+            quotas: case.quotas,
+            kind: Some(case.kind),
+            difficulty: Difficulty::Medium,
+            cfg: &case.cfg,
+            choir: &choir,
+        };
         let (_, choices) = settle(&scales, Course::Create, Size::Normal).unwrap();
         let table = Analysis { standing: scales.standing(), choices }.lines(110).join("\n");
         for doc in ["README.md", "docs/SKILLS.md"] {

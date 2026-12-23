@@ -55,6 +55,8 @@ contradict each other.
 
 - Words that leave no doubt come before the model: a request that opens with "fix…" or "add…" is made; one
   that opens with "compare…", "ricerca…" or "confronta…" is R&D.
+- A request that only asks to know ("does it really…?", "read it and give me your opinion") does not go to a unit
+  that changes the project, even if the model says so. The whole scheme is in [BASE.md](BASE.md).
 - In magi's own source every mission is `mag`, whatever is done: `Base Development · audit · normal · mag (aud)`.
   The kind in brackets still weighs in the analysis and gives research its web.
 - Elsewhere `:audit` is always `aud`. Intel and Audit work in the same way: several auditors read the code, each

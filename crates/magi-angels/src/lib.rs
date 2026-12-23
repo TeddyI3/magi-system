@@ -1,7 +1,9 @@
 //! The archangels: the agents that carry out a mission. Each one is a trade, the same
 //! for every model; a node of the council supplies the model behind it.
 //!
-//! - [`reading`]: METATRON reads the request: which unit it is for, how large, of which kind;
+//! - [`reading`]: METATRON reads the request: which unit it is for, how large, of which kind,
+//!   how hard;
+//! - [`effort`]: how long each archangel reasons, from how hard the request is;
 //! - [`unit`] and [`kind`]: the units of the base, and the kinds of work of each;
 //! - [`advantage`]: how well each node fits each archangel, and by how much the best wins;
 //! - [`casting`]: the crew that comes out of the two, and how many agents are needed;
@@ -14,6 +16,7 @@
 pub mod advantage;
 pub mod casting;
 pub mod choir;
+pub mod effort;
 pub mod host;
 pub mod kind;
 pub mod reading;
@@ -23,6 +26,7 @@ pub mod unit;
 pub use advantage::{Analysis, Choice, Fit, Standing};
 pub use casting::{Casting, cast};
 pub use choir::{Choir, Metatron};
+pub use effort::Difficulty;
 pub use host::{AgentEvent, Desk, Host, Order};
 pub use kind::Kind;
 pub use magi_config::Angel;

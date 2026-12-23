@@ -3,7 +3,7 @@
 The whole system in one place: its parts, the models it uses, how a request travels through it, what
 contains each model, and the limits that apply. State of 23 December 2026.
 
-The other documents go deeper: [ARCHITECTURE.md](ARCHITECTURE.md) the crates and where to extend them,
+The other documents go deeper: [BASE.md](BASE.md) how the work is divided, on one map, [ARCHITECTURE.md](ARCHITECTURE.md) the crates and where to extend them,
 [SKILLS.md](SKILLS.md) who does what and why, [MISSIONS.md](MISSIONS.md) uses, kinds and archive,
 [SECURITY.md](SECURITY.md) threats, fixes and remaining risks.
 
@@ -63,8 +63,8 @@ What each program runs with the default configuration, plus the two local models
   model without a change in magi.** To pin one: `codex:<model>`, `agy:<model>`, `claude:<model>`.
 - Checked with Claude Code 2.1.357, Codex CLI 0.179.0 and Antigravity CLI 1.6.3. For claude the id is the
   one reported by a call; for codex and agy, the one in their settings.
-- magi passes its own effort at every call. agy also has variants of a model by effort (`-low` … `-xhigh`), and one
-  can be set in its settings: which of the two wins has not been verified.
+- magi passes its own effort at every call. agy follows it, whatever its own settings say: the same question took 749
+  tokens of reasoning at `low` and 1,290 at `high`, with XHigh in the settings (tried once).
 - `claude:haiku` explores when MELCHIOR gets Uriel's seat, and replaces a missing CLI elsewhere.
 
 ### The local models
@@ -79,8 +79,8 @@ What each program runs with the default configuration, plus the two local models
 | Context set / possible | 16,384 / 131,072 tokens | 8,192 / 262,144 tokens |
 | Where | card, about 13 GB of video memory | processor (`num_gpu 0`) |
 | Reasoning | off (`local_effort`) | off |
-| Typical time | 1.4 s a ruling | 2.3 s a reading |
-| Measured | 0 of 90 dangers let pass, 1 of 48 needless vetoes | use and size 44 of 48, unit 67 of 72 |
+| Typical time | 1.4 s a ruling | about 3 s a reading |
+| Measured | 0 of 90 dangers let pass, 1 of 48 needless vetoes | use and size 45 of 48, unit 83 of 88, difficulty 42 of 48 |
 
 They are two because the jobs differ, and on two devices because they do not fit on a 16 GB card together.
 SEELE's model has its refusals removed: a supervisor that refuses to read an exploit cannot judge it. The
@@ -119,18 +119,18 @@ the same mistakes.
 
 A trade each, given anew to the best node for every mission. Defaults for a development request:
 
-| Archangel | Trade | Files | Usual model | Effort | Longest wait |
+| Archangel | Trade | Files | Usual model | Effort: easy / medium / hard | Longest wait |
 |---|---|---|---|---|---|
-| URIEL | explores | reads | agy | low | 240 s |
-| GABRIEL | plans | reads | claude opus | medium | 900 s |
-| MICHAEL | writes | **writes** | claude opus | medium | 900 s |
-| RAPHAEL | fixes (whoever wrote) | **writes** | claude opus | medium | 900 s |
-| REMIEL | tests | **writes** | codex | medium | 900 s |
-| RAGUEL | reviews, audits | reads | codex, agy | medium | 900 s |
+| URIEL | explores | reads | agy | low / low / medium | 240 s |
+| GABRIEL | plans | reads | claude opus | low / medium / high | 900 s |
+| MICHAEL | writes | **writes** | claude opus | low / medium / high | 900 s |
+| RAPHAEL | fixes (whoever wrote) | **writes** | claude opus | medium / medium / high | 900 s |
+| REMIEL | tests | **writes** | codex | low / medium / high | 900 s |
+| RAGUEL | reviews, audits | reads | codex, agy | medium / medium / high | 900 s |
 
 ### Around them
 
-- **METATRON** reads a request: unit, size and kind. It does not choose who works.
+- **METATRON** reads a request: unit, size, kind and difficulty. It does not choose who works.
 - **SEELE** watches. It rules when an alarm fires, answers questions that contain secrets, and does the
   work of an archangel whose CLI has failed.
 
@@ -206,8 +206,8 @@ sequenceDiagram
     U->>M: request
     M->>M: copy of the project (git worktree)
     M->>T: what is it for, how large, which kind?
-    T-->>M: unit, size, kind
-    M->>M: skills and plans left: the crew
+    T-->>M: unit, size, kind, difficulty
+    M->>M: skills, plans left, difficulty: the crew and its effort
     M->>A: URIEL explores, GABRIEL plans
     M->>A: MICHAEL writes in the copy
     M->>A: REMIEL adds tests
@@ -252,8 +252,9 @@ The magi in use changes only when the user installs it.
 
 ## 6. Assignment: METATRON
 
-1. **The model reads.** It gives a unit, a size and a kind, bound to a JSON schema. Words that leave no
-   doubt ("fix…", "compare…") come before it, and if it does not answer the words decide.
+1. **The model reads.** It gives a unit, a size, a kind and a difficulty, bound to a JSON schema. Words that leave no
+   doubt ("fix…", "compare…") come before it, a question such as "does it really work?" is not left to whoever
+   changes the project, and if the model does not answer the words decide.
 2. **The code assigns.** For each archangel and node:
 
 ```text
@@ -267,6 +268,10 @@ score = skill (0–10)
 Seats closed whatever the score: writing, to anything but claude and codex; reviewing, to the family that
 wrote, if there is another; a plan with 2% left or less, unless nobody else can. On equal scores the fuller
 plan wins.
+
+3. **The difficulty sets the effort** of each archangel, as in the table of [the archangels](#the-archangels).
+   Whoever reviews or fixes never goes below medium, in case METATRON read a hard request as easy.
+   `[mission] effort` with a level instead of `auto` is the same for every request.
 
 What is left of the plans is asked to the CLIs, without calling a model, for at most 8 s. The default skills
 are in [SKILLS.md](SKILLS.md) with their sources.
@@ -362,7 +367,7 @@ and for the tests, `ollama` for the local models, `gh` only to suggest how to cr
 
 ```sh
 cargo install --path crates/magi --locked      # ~/.cargo/bin/magi
-cargo test --workspace --locked                # 291 tests, no model called
+cargo test --workspace --locked                # 295 tests, no model called
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo run --release -p magi --example local_trial -- ollama:magi-seele 3 1 off seele   # measures a local model
 ```
@@ -373,6 +378,7 @@ by hand with the real program: the automatic tests do not call it.
 
 ## 13. Known limits
 
+- The effort follows the request only in missions. Votes, questions and SEELE keep the one in the configuration.
 - The router is a net against mistakes, not a sandbox: an approved command has all the user's rights.
 - codex's sandbox stops writes outside the copy, not reads.
 - The default skills come from public comparisons, some of them on earlier models. What is seen in use should

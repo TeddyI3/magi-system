@@ -9,11 +9,11 @@ METATRON R&D · create · normal · dev · adds a command with its tests (magi-m
                MELCHIOR-1  BALTHASAR-2 CASPER-3
 model          claude opus codex       agy
 plan left      71% (5 h)   85% (week)  92% (week)
-URIEL explores   7           7         ● 9         +2 over BALTHASAR
-GABRIEL plans  ● 10          7           8         +2 over CASPER · +1 good at dev
-MICHAEL writes ● 10          8           –         +2 over BALTHASAR · +1 good at dev
-REMIEL tests     5.5       ● 9           –         +3.5 over MELCHIOR · MELCHIOR −3 own code
-RAGUEL reviews   –         ● 9           7         +2 over CASPER
+URIEL explores   7           7         ● 9         +2 over BALTHASAR · low effort
+GABRIEL plans  ● 10          7           8         +2 over CASPER · +1 good at dev · medium effort
+MICHAEL writes ● 10          8           –         +2 over BALTHASAR · +1 good at dev · medium effort
+REMIEL tests     5.5       ● 9           –         +3.5 over MELCHIOR · MELCHIOR −3 own code · medium effort
+RAGUEL reviews   –         ● 9           7         +2 over CASPER · medium effort
 – CASPER may not write files here
 – MELCHIOR is of the same family as MICHAEL
 ```
@@ -25,7 +25,7 @@ RAGUEL reviews   –         ● 9           7         +2 over CASPER
 The model reads, the code decides:
 
 1. **METATRON's model** says which [unit](MISSIONS.md#units-and-kinds) the request is for (and so whether
-   to create, test or audit), how large it is and of which kind. It is a small model on this machine, and this is what it does well. Asked to name the nodes
+   to create, test or audit), how large it is, of which kind and how hard. It is a small model on this machine, and this is what it does well. Asked to name the nodes
    too, as it was until December 2026, it often put the writer and the reviewer on the same one, or gave
    the pen to a CLI that may not write.
 2. **The seats are computed** (`magi-angels/src/advantage.rs`), always in the same way, so the table is
@@ -51,6 +51,23 @@ fixed. Raphael is whoever wrote: it knows the code already.
 
 What is left of the plans comes from the CLIs themselves (`magi-backends/src/quota.rs`): no model is
 called, and it is read while METATRON thinks. `[metatron] quota = false` turns it off.
+
+## How long they reason
+
+How hard a request is to get right is not how large it is: a rename in fifty files is large and easy, two
+workers that take the same job are small and hard. METATRON reads it, and the code
+(`magi-angels/src/effort.rs`) gives each archangel its effort:
+
+| | easy | medium | hard |
+|---|---|---|---|
+| Uriel | low | low | medium |
+| Gabriel, Michael, Remiel | low | medium | high |
+| Raphael, Raguel | medium | medium | high |
+
+Whoever reviews or fixes never goes below medium: they are the net under a request read as easy when it was
+not. `xhigh` and `max` are never given by magi. To decide yourself: `[mission] effort = "high"` is the same for
+every request (Uriel stays low), and `effort` under `[nodes.<node>.angels.<archangel>]` wins over both. A
+hard request takes longer and uses more of the plans; `[mission] timeout_secs` stays the same.
 
 ## The default skills
 

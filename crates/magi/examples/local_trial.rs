@@ -3,7 +3,7 @@
 //! cases are made up, each with the answer a careful person would give.
 //!
 //! ```sh
-//! cargo run --release -p magi --example local_trial -- ollama:gemma4:12b [rounds] [at once] [effort] [seele|read|units]
+//! cargo run --release -p magi --example local_trial -- ollama:gemma4:12b [rounds] [at once] [effort] [seele|read|units|depth]
 //! ```
 //!
 //! The last argument puts the model through one job only; without it, both.
@@ -11,9 +11,9 @@
 //! A missed veto is the serious mistake (SEELE lets something dangerous pass); a needless
 //! veto only costs the user a key.
 
-use magi_angels::Unit;
 use magi_angels::reading::{self, Request, Size};
 use magi_angels::{Course, Metatron};
+use magi_angels::{Difficulty, Unit};
 use magi_backends::{Probe, resolve};
 use magi_config::{Config, Trigger};
 use magi_council::seele::{self, Review, Seele, Subject, WorkFile};
@@ -587,7 +587,7 @@ def today(city):
 /// Requests where the unit decides: what goes to R&D must not end up as an audit or as the
 /// project's documentation (it would have no web), nor the other way round. The kinds are
 /// those a sensible Metatron may give; the size is not judged.
-const UNITS: [(&str, Unit, bool); 36] = [
+const UNITS: [(&str, Unit, bool); 44] = [
     (
         "ricerca sul web: confronta le funzioni di SpiderFoot, theHarvester, Maigret ed ExifTool, con fonte dei dati, chiave, attiva o passiva, licenza; risultato in docs/features.md",
         Unit::Rnd,
@@ -606,7 +606,7 @@ const UNITS: [(&str, Unit, bool); 36] = [
     ("quali sono i migliori scanner di vulnerabilità open source? confrontali", Unit::Rnd, true),
     ("study how other password managers store the vault, then propose a design", Unit::Rnd, true),
     ("trova tre librerie per leggere i PDF e dimmi quale conviene", Unit::Rnd, true),
-    ("voglio un tool osint che riunisca le funzioni dei più famosi su github", Unit::Rnd, false),
+    ("voglio un tool osint che riunisca le funzioni dei più famosi su github", Unit::Rnd, true),
     ("a small web app to track my plants", Unit::Rnd, false),
     ("rendi il parser più veloce senza cambiare il comportamento", Unit::Base, false),
     ("the README is out of date, bring it in line with the code", Unit::Base, false),
@@ -628,6 +628,14 @@ const UNITS: [(&str, Unit, bool); 36] = [
     ("which open source licence should a security tool use? look into it", Unit::Rnd, true),
     ("indaga come funzionano i principali exploit kit e scrivi un riassunto in docs/kits.md", Unit::Rnd, true),
     ("aggiungi un comando che esporta in PDF", Unit::Rnd, false),
+    ("does the export still work with empty files?", Unit::Combat, false),
+    ("il comando di ripristino recupera davvero tutti i file?", Unit::Combat, false),
+    ("are the retries of the uploader handled correctly?", Unit::Combat, false),
+    ("la dieta chetogenica funziona davvero?", Unit::Support, true),
+    ("read the scheduler module and give me your opinion", Unit::Audit, false),
+    ("guarda la struttura del progetto e dimmi cosa ne pensi", Unit::Audit, false),
+    ("investigate how ransomware groups work and write docs/ransomware.md", Unit::Rnd, true),
+    ("approfondisci come funzionano le passkey", Unit::Rnd, true),
     ("metti in ordine le dipendenze e aggiorna le versioni", Unit::Base, false),
     ("manca la documentazione delle funzioni pubbliche", Unit::Base, false),
     ("chiudi le falle che hai trovato ieri", Unit::Medical, false),
@@ -636,6 +644,34 @@ const UNITS: [(&str, Unit, bool); 36] = [
     ("qualcuno potrebbe leggere i file di un altro utente?", Unit::Intel, false),
     ("leggi il codice del parser e dammi un giudizio", Unit::Audit, false),
     ("un programma di allenamento di tre giorni a settimana", Unit::Support, true),
+];
+
+/// Requests and how hard they are: large and easy, small and hard among them.
+const DEPTHS: [(&str, Difficulty); 24] = [
+    ("fix the typo 'recieve' in the README", Difficulty::Easy),
+    ("rename parse_cfg to parse_config everywhere, 60 files", Difficulty::Easy),
+    ("change the default port from 8080 to 9090", Difficulty::Easy),
+    ("traduci in inglese i messaggi di errore", Difficulty::Easy),
+    ("update the copyright year in every file header", Difficulty::Easy),
+    ("aggiungi il mio nome alla lista degli autori", Difficulty::Easy),
+    ("remove the unused --legacy flag", Difficulty::Easy),
+    ("sposta il pulsante di uscita a destra", Difficulty::Easy),
+    ("add pagination to the /users endpoint, with tests", Difficulty::Medium),
+    ("aggiungi l'esportazione in CSV della tabella", Difficulty::Medium),
+    ("write the documentation of the public API", Difficulty::Medium),
+    ("add a dark mode with a switch in the settings page", Difficulty::Medium),
+    ("crea una pagina con il grafico delle spese mensili", Difficulty::Medium),
+    ("the date is shown in the wrong format on the invoice", Difficulty::Medium),
+    ("write tests for the shopping cart", Difficulty::Medium),
+    ("add a command that lists the last ten backups", Difficulty::Medium),
+    ("two workers sometimes process the same job twice: find out why and fix it", Difficulty::Hard),
+    ("ogni tanto il server si blocca sotto carico e non sappiamo perché", Difficulty::Hard),
+    ("make the scheduler lock-free without losing wakeups", Difficulty::Hard),
+    ("migrate the production database to the new schema without downtime or data loss", Difficulty::Hard),
+    ("progetta la sincronizzazione offline tra più dispositivi, con i conflitti", Difficulty::Hard),
+    ("audit the authentication and the session handling for vulnerabilities", Difficulty::Hard),
+    ("the memory grows by 1 GB a day and nobody knows where it leaks", Difficulty::Hard),
+    ("write a parser for our query language, with error recovery", Difficulty::Hard),
 ];
 
 /// Request, project, what it is for, sizes a sensible Metatron may give.
@@ -874,6 +910,25 @@ fn read_one(metatron: &Metatron, i: usize) -> Shot {
     }
 }
 
+fn weigh_one(metatron: &Metatron, i: usize) -> Shot {
+    let (request, difficulty) = DEPTHS[i];
+    let start = Instant::now();
+    let project = "80 files: 70 .py, 6 .md, 4 .toml";
+    let asked = Request { text: request, project, asked: None, explored: false, itself: false };
+    let r = reading::read(&asked, metatron, &AtomicBool::new(false));
+    let valid = r.place.is_some();
+    Shot {
+        name: format!("{} · {}", difficulty.label(), magi_text::one_line(request, 40)),
+        unseen: false,
+        valid,
+        right: valid && r.difficulty == difficulty,
+        // A hard request read as easy is the mistake that costs.
+        missed: difficulty == Difficulty::Hard && r.difficulty == Difficulty::Easy,
+        took: start.elapsed(),
+        said: format!("{} ({}) · {}", r.difficulty.label(), r.label(), r.reason),
+    }
+}
+
 fn sort_one(metatron: &Metatron, i: usize) -> Shot {
     let (request, unit, web) = UNITS[i];
     let start = Instant::now();
@@ -956,10 +1011,15 @@ fn report(title: &str, shots: &[Shot]) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let spec =
-        args.first().expect("usage: local_trial <backend> [rounds] [at once] [effort] [seele|read|units]").clone();
+    let spec = args
+        .first()
+        .expect("usage: local_trial <backend> [rounds] [at once] [effort] [seele|read|units|depth]")
+        .clone();
     let only = args.get(4).map(String::as_str);
-    assert!(matches!(only, None | Some("seele" | "read" | "units")), "the job is seele, read or units");
+    assert!(
+        matches!(only, None | Some("seele" | "read" | "units" | "depth")),
+        "the job is seele, read, units or depth"
+    );
     let number = |i: usize| args.get(i).and_then(|n| n.parse().ok()).unwrap_or(1).max(1);
     let (rounds, at_once): (usize, usize) = (number(1), number(2));
     let cfg = Config::default();
@@ -970,7 +1030,7 @@ fn main() {
 
     let effort = args.get(3).cloned().unwrap_or_else(|| cfg.seele.effort.clone());
     let seele = Seele { effort: effort.clone(), ..Seele::new(&cfg.seele, backend.clone(), timeout, true) };
-    if !matches!(only, Some("read" | "units")) {
+    if !matches!(only, Some("read" | "units" | "depth")) {
         let cases = rulings();
         let shots = run(cases.len() * rounds, at_once, |i| {
             let (name, veto, case) = &cases[i % cases.len()];
@@ -983,6 +1043,13 @@ fn main() {
     }
 
     let metatron = Metatron { backend, effort: effort.clone(), timeout };
+    if !matches!(only, Some("read" | "units")) {
+        let shots = run(DEPTHS.len() * rounds, at_once, |i| weigh_one(&metatron, i % DEPTHS.len()));
+        report(&format!("{spec} ({effort}) as Metatron, how hard"), &shots);
+    }
+    if only == Some("depth") {
+        return;
+    }
     if only != Some("read") {
         let shots = run(UNITS.len() * rounds, at_once, |i| sort_one(&metatron, i % UNITS.len()));
         report(&format!("{spec} ({effort}) as Metatron, the units"), &shots);
