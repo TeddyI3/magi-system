@@ -210,6 +210,28 @@ fn a_test_and_an_audit_end_in_their_report() {
     app.on_key(Key::Char('x'));
 }
 
+#[test]
+fn an_errand_for_git_starts_no_mission_and_runs_nothing() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    std::fs::write(project.file("new.txt"), "x").unwrap();
+    let mut app = mission_app(state.path(), project.path());
+    for line in [":mission commit and push", ":dispatch commit and push"] {
+        type_line(&mut app, line);
+        assert!(app.mission.is_none() && archived(state.path()).is_empty(), "{line}");
+        let shown = screen_text(&app);
+        assert!(shown.contains("No mission started") && shown.contains("git push -u origin HEAD"), "{shown}");
+        // The first command waits for the message, with the cursor between the quotes.
+        assert_eq!(app.editor.text(), "git add -A && git commit -m \"\"");
+        app.on_key(Key::Char('m'));
+        assert!(app.editor.text().ends_with("\"m\""), "{}", app.editor.text());
+        app.on_key(Key::Ctrl('u'));
+    }
+    type_line(&mut app, ":mission write a note and push");
+    settle(&mut app, ready);
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
+}
+
 /// A project that looks like magi's source.
 fn magi_source() -> PrivateDir {
     let repo = git_repo();

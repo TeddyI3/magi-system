@@ -203,7 +203,7 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
 
 ## Checks done
 
-- `cargo test --workspace`: 287 tests in 12 crates (units, git on real repositories, flows of the app
+- `cargo test --workspace`: 291 tests in 12 crates (units, git on real repositories, flows of the app
   without a terminal, views at nine sizes, real binary, architecture), no calls to the models.
 - `cargo clippy --workspace --all-targets`: no warnings. `unsafe` code forbidden in the whole workspace
   (`unsafe_code = "deny"`), with a single declared exception in a test.

@@ -9,7 +9,7 @@ use magi_angels::{AgentEvent, Casting};
 use magi_app::Mission;
 use magi_mission::archive::Archive;
 use magi_mission::guide::{self, Brief, Guide};
-use magi_mission::{Course, Event, Report, Team, Worktree, base};
+use magi_mission::{Course, Event, Report, Team, Worktree, base, errand};
 use magi_router as router;
 use magi_text as text;
 use std::io::BufRead;
@@ -29,6 +29,17 @@ fn brief_for(request: &str, cwd: &Path, archive: Option<&Archive>) -> Result<Bri
         Some(a) => brief.recalling(a),
         None => brief,
     })
+}
+
+/// Commit, push, create a remote: no mission can. Prints the commands that do it.
+fn git_errand(request: &str, project: &Path) -> Result<bool> {
+    let Some(e) = errand::errand(request, project, &std::env::current_dir()?) else { return Ok(false) };
+    if !e.steps.is_empty() {
+        eprintln!("{}:", errand::WHY);
+    }
+    e.steps.iter().for_each(|s| println!("{}  # {}", s.cmd, s.what));
+    e.notes.iter().for_each(|n| eprintln!("note: {n}"));
+    Ok(true)
 }
 
 /// With the project's guide, if the user has approved it.
@@ -62,6 +73,9 @@ pub fn dispatch(request: &str, team: &Team, cancel: &AtomicBool) -> Result<()> {
         bail!("usage: magi --dispatch \"request\"");
     }
     let cwd = std::env::current_dir()?;
+    if git_errand(request, &cwd)? {
+        return Ok(());
+    }
     let archive = team.cfg.mission.archive_dir().map(Archive::new);
     let brief = brief_for(request, &cwd, archive.as_ref())?;
     let c = magi_mission::dispatch(&brief, &cwd, team, cancel).map_err(|e| anyhow!(e))?;
@@ -119,6 +133,9 @@ pub fn mission(request: &str, asked: Option<Course>, team: &Team, cancel: &Atomi
         bail!("usage: magi --mission \"request\"");
     }
     let cwd = std::env::current_dir()?;
+    if asked.is_none() && git_errand(&request, &cwd)? {
+        return Ok(());
+    }
     let archive = team.cfg.mission.archive_dir().map(Archive::new);
     let task = brief_for(&request, &cwd, archive.as_ref())?.on(asked);
     carry_out(request, task, asked, cwd, team, cancel)
@@ -129,6 +146,9 @@ pub fn mission(request: &str, asked: Option<Course>, team: &Team, cancel: &Atomi
 pub fn base(request: &str, team: &Team, cancel: &AtomicBool) -> Result<()> {
     let request = if request.is_empty() { base::IMPROVE } else { request };
     let cwd = base::source(&std::env::current_dir()?).ok_or_else(|| anyhow!(base::NO_SOURCE))?;
+    if git_errand(request, &cwd)? {
+        return Ok(());
+    }
     let archive = team.cfg.mission.archive_dir().map(Archive::new);
     let task = brief_for(request, &cwd, archive.as_ref())?;
     let task = task.learning(archive.as_ref()).ok_or_else(|| anyhow!(base::NO_LESSONS))?;

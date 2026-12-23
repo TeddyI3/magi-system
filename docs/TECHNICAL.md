@@ -1,0 +1,387 @@
+# MAGI — technical reference
+
+The whole system in one place: its parts, the models it uses, how a request travels through it, what
+contains each model, and the limits that apply. State of 23 December 2026.
+
+The other documents go deeper: [ARCHITECTURE.md](ARCHITECTURE.md) the crates and where to extend them,
+[SKILLS.md](SKILLS.md) who does what and why, [MISSIONS.md](MISSIONS.md) uses, kinds and archive,
+[SECURITY.md](SECURITY.md) threats, fixes and remaining risks.
+
+1. [Overview](#1-overview) · 2. [Models](#2-models) · 3. [Roles](#3-roles) · 4. [Software layers](#4-software-layers) ·
+5. [Flows](#5-flows) · 6. [Assignment](#6-assignment-metatron) · 7. [Supervision](#7-supervision-seele) ·
+8. [Containment](#8-containment) · 9. [Data](#9-data) · 10. [Limits](#10-limits) · 11. [Configuration](#11-configuration) ·
+12. [Build and checks](#12-build-and-checks) · 13. [Known limits](#13-known-limits)
+
+## 1. Overview
+
+MAGI is a Linux shell with a council of models above it. It is one Rust program with a terminal interface
+(Ratatui) and the same functions as plain commands. It has no server, no daemon and no database. It calls
+**no model API**: every model is reached through a program installed on the machine, with the login that
+program already has.
+
+```mermaid
+flowchart LR
+    user(["User"]) --> magi["magi: shell, TUI, commands"]
+    magi --> router{"router: rules, no model"}
+    router -->|"harmless command"| shell["the user's shell"]
+    router -->|"risky command"| council["council: 3 votes"]
+    router -->|"question"| node["one node answers"]
+    router -->|"mission"| metatron["METATRON reads, magi assigns"]
+    metatron --> angels["archangels, in a copy of the project"]
+    council --> seele["SEELE, if an alarm fires"]
+    node --> seele
+    angels --> seele
+    seele --> decision(["the user decides"])
+```
+
+Four principles hold everywhere:
+
+- **Rules decide, models advise.** Risk, alarms, seats, quorum and containment are code. A model reads,
+  writes, votes or judges, and never changes who may do what.
+- **The user has the last word.** The work of a mission enters the project only on the user's key.
+- **SEELE only stops.** It can let pass or veto, never approve.
+- **A failure never counts as a yes.** A node that does not answer does not approve; a SEELE that does not
+  answer hands the decision to the user (default).
+
+## 2. Models
+
+### In use
+
+What each program runs with the default configuration, plus the two local models set up as in the README.
+
+| Backend | Model | Made by | Runs | Reached with |
+|---|---|---|---|---|
+| `claude:opus` | Claude Opus 5.6 (`claude-opus-5-6`) | Anthropic | cloud | Claude Code, `claude -p` |
+| `claude:haiku` | Claude Haiku 5.5 (`claude-haiku-5-5`) | Anthropic | cloud | Claude Code, `claude -p` |
+| `codex` | GPT-6.3 Astra (`gpt-6.3-astra`) | OpenAI | cloud | Codex CLI, `codex exec` |
+| `agy` | Gemini 4 Neon (`gemini-4-neon-*`) | Google | cloud | Antigravity CLI, `agy -p` |
+| `ollama:magi-seele` | Gemma 4 12B Instruct, Heretic build, Q8_0 | Google; build by `igorls` | graphics card | `ollama run` |
+| `ollama:magi-metatron` | Ministral 3 3B, Q4_K_M | Mistral AI | processor | `ollama run` |
+
+- `opus` and `haiku` are aliases that Claude Code resolves. For `codex` and `agy` magi names no model: they
+  use the one set in their own configuration. **An update of a CLI, or of its settings, can change the
+  model without a change in magi.** To pin one: `codex:<model>`, `agy:<model>`, `claude:<model>`.
+- Checked with Claude Code 2.1.357, Codex CLI 0.179.0 and Antigravity CLI 1.6.3. For claude the id is the
+  one reported by a call; for codex and agy, the one in their settings.
+- magi passes its own effort at every call. agy also has variants of a model by effort (`-low` … `-xhigh`), and one
+  can be set in its settings: which of the two wins has not been verified.
+- `claude:haiku` explores when MELCHIOR gets Uriel's seat, and replaces a missing CLI elsewhere.
+
+### The local models
+
+| | SEELE | METATRON |
+|---|---|---|
+| Name in Ollama | `magi-seele` | `magi-metatron` |
+| Built from | `hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q8_0` | `ministral-3:3b` |
+| Parameters (as Ollama reports) | 11.9 B | 3.8 B |
+| Quantization | Q8_0 | Q4_K_M |
+| Size on disk | 12 GB | 3.0 GB |
+| Context set / possible | 16,384 / 131,072 tokens | 8,192 / 262,144 tokens |
+| Where | card, about 13 GB of video memory | processor (`num_gpu 0`) |
+| Reasoning | off (`local_effort`) | off |
+| Typical time | 1.4 s a ruling | 2.3 s a reading |
+| Measured | 0 of 90 dangers let pass, 1 of 48 needless vetoes | use and size 44 of 48, unit 67 of 72 |
+
+They are two because the jobs differ, and on two devices because they do not fit on a 16 GB card together.
+SEELE's model has its refusals removed: a supervisor that refuses to read an exploit cannot judge it. The
+measurements, and how to repeat them on another model, are in the [README](../README.md#the-local-models).
+They come from hand-written cases: a sanity check, not a guarantee.
+
+### If a model is missing
+
+Every role has a list and uses the first backend that is installed. `mock` means fixed rules, no model.
+
+| Role | Order |
+|---|---|
+| MELCHIOR-1 | `claude:opus` → `agy` → `codex` → `mock` |
+| BALTHASAR-2 | `codex` → `claude:haiku` → `agy` → `mock` |
+| CASPER-3 | `agy` → `claude:haiku` → `codex` → `mock` |
+| METATRON | local model → `claude:haiku` → `mock` (the words of the request) |
+| SEELE | local model → `claude:haiku` → `codex` → `agy` → `mock` (the rules alone) |
+
+The choice is made at startup. A CLI that fails *during* a mission is another case: see
+[the stand-in](#the-stand-in).
+
+## 3. Roles
+
+### The council
+
+| Node | Character | Default model | Effort | Answers |
+|---|---|---|---|---|
+| MELCHIOR-1 | the scientist | claude opus | medium | the harder questions |
+| BALTHASAR-2 | the guardian | codex | low | – |
+| CASPER-3 | practical intuition | agy | low | the easier questions |
+
+All three vote on risky commands. Three families are used on purpose: models of one family tend to make
+the same mistakes.
+
+### The archangels
+
+A trade each, given anew to the best node for every mission. Defaults for a development request:
+
+| Archangel | Trade | Files | Usual model | Effort | Longest wait |
+|---|---|---|---|---|---|
+| URIEL | explores | reads | agy | low | 240 s |
+| GABRIEL | plans | reads | claude opus | medium | 900 s |
+| MICHAEL | writes | **writes** | claude opus | medium | 900 s |
+| RAPHAEL | fixes (whoever wrote) | **writes** | claude opus | medium | 900 s |
+| REMIEL | tests | **writes** | codex | medium | 900 s |
+| RAGUEL | reviews, audits | reads | codex, agy | medium | 900 s |
+
+### Around them
+
+- **METATRON** reads a request: unit, size and kind. It does not choose who works.
+- **SEELE** watches. It rules when an alarm fires, answers questions that contain secrets, and does the
+  work of an archangel whose CLI has failed.
+
+## 4. Software layers
+
+Twelve crates. Dependencies only point down, and a test enforces it.
+
+| Layer | Crate | Job |
+|---|---|---|
+| 8 | `magi` | program: arguments, signals, commands without a TUI |
+| 7 | `magi-tui` | keys, theme, drawing, event loop |
+| 6 | `magi-app` | state of the shell, with no graphics library |
+| 5 | `magi-mission` | the course of a mission, archive, guide |
+| 4 | `magi-angels` | reading, assignment, agents at work, stand-in |
+| 3 | `magi-council` | votes, quorum, questions, SEELE |
+| 2 | `magi-config` | `magi.toml` |
+| 1 | `magi-backends` · `magi-shell` · `magi-git` | the CLIs · the user's commands · git and working copies |
+| 0 | `magi-router` · `magi-text` | rules on commands and text · cleaning and fences |
+
+The graph and the contents of each crate are in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+**Concurrency.** The interface has one event loop. Whatever takes time (a command, a vote, a mission) runs
+in threads that send messages back to it. In a mission a read-write lock covers the files: readers work
+side by side, up to `at_once`, and whoever writes is alone.
+
+**Libraries.** ratatui (with Crossterm), serde, serde_json, toml, chrono, sha2, signal-hook, unicode-width,
+anyhow. There is no HTTP client.
+
+## 5. Flows
+
+### What is typed
+
+The router classifies a line without any model.
+
+| Line | Goes to |
+|---|---|
+| a command with no known risk | the user's shell, at once |
+| a risky command | the vote |
+| `!command` | the user's shell, without the council |
+| `?? question` | one node |
+| `:mission`, `:test`, `:audit`, `:base` | a mission |
+| `:dispatch` | METATRON's analysis alone |
+| a mission that only asks to commit, push or create a remote | the commands to run, no mission |
+
+### A vote
+
+The three nodes receive the command, its risk and the state of git, all at the same time.
+
+| Class | Approved | Blocked | Otherwise |
+|---|---|---|---|
+| **destructive** (contained in the project) | at least 2 of 3 approve | at least 2 deny | conditional: the user decides |
+| **irreversible** (or outside the project) | all approve | one denies | conditional: the user decides |
+
+A node that does not answer counts as conditional. The approval of a risky
+command is itself an alarm (`approved_risky`, on by default): the command runs by itself only if SEELE then lets
+it pass.
+
+### A question
+
+magi estimates the complexity from the words. From 0.6 up MELCHIOR answers, below it CASPER. Secrets are
+redacted for a cloud model. If there are any and SEELE is local, SEELE answers, with nothing leaving the
+machine. A command found in the answer goes on the command line with Tab, and is never run by itself.
+
+### A mission
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant M as magi
+    participant T as METATRON
+    participant A as Archangels
+    participant S as SEELE
+    U->>M: request
+    M->>M: copy of the project (git worktree)
+    M->>T: what is it for, how large, which kind?
+    T-->>M: unit, size, kind
+    M->>M: skills and plans left: the crew
+    M->>A: URIEL explores, GABRIEL plans
+    M->>A: MICHAEL writes in the copy
+    M->>A: REMIEL adds tests
+    M->>M: runs the tests in a cage
+    M->>A: RAGUEL reviews
+    opt tests fail or changes are asked
+        M->>A: RAPHAEL fixes, then tests and review again
+    end
+    opt an alarm fires
+        M->>S: the case
+        S-->>M: pass or veto
+    end
+    M->>U: work, tests, reviews, troubles
+    U->>M: apply, keep or discard
+```
+
+Who is called depends on the use and the size:
+
+| | small | normal | large |
+|---|---|---|---|
+| **create** | Michael, 1 Raguel | + 1 Uriel, Gabriel, Remiel | up to 2 Uriels, 3 parts, 2 Raguels |
+| **test** | Remiel | + 1 Raguel | + 1 Uriel |
+| **audit** | up to 2 Raguels | up to 2 Raguels | up to 3 Raguels |
+
+- *Create* goes through at most 2 rounds. Raphael enters only from the second.
+- In an *audit* each finding is checked by another auditor, and the files do not change.
+- If the tests fail, magi runs them on the project as it was, to tell an old failure from a new one.
+- Uriel is not called when the folder is empty or the request names an earlier mission.
+- The agents exchange short facts, one a line, and each gets only what it needs.
+
+### The stand-in
+
+If the CLI of an archangel fails for a technical reason (quota, time, error) and SEELE runs on a local model,
+that model does the piece of work. It has no tools, so magi puts the files in its prompt, writes the files it returns and runs its
+commands in a cage. It never steps in when a provider **refused** a request for its content: magi tells the
+user, who decides. That a stand-in was needed is reported as trouble.
+
+### Magi on itself
+
+`:base` is a mission on magi's own source. Alone, it starts from what went wrong in the archived missions.
+The magi in use changes only when the user installs it.
+
+## 6. Assignment: METATRON
+
+1. **The model reads.** It gives a unit, a size and a kind, bound to a JSON schema. Words that leave no
+   doubt ("fix…", "compare…") come before it, and if it does not answer the words decide.
+2. **The code assigns.** For each archangel and node:
+
+```text
+score = skill (0–10)
+      + 1       the kind is among the model's strengths (not for Uriel)
+      − strain  (40 − % of plan left) / 10, × 0.75 for whoever does not write; 0 above 40%
+      − 3       Remiel would test code of its own family
+      − 0.5     Remiel has no shell
+```
+
+Seats closed whatever the score: writing, to anything but claude and codex; reviewing, to the family that
+wrote, if there is another; a plan with 2% left or less, unless nobody else can. On equal scores the fuller
+plan wins.
+
+What is left of the plans is asked to the CLIs, without calling a model, for at most 8 s. The default skills
+are in [SKILLS.md](SKILLS.md) with their sources.
+
+## 7. Supervision: SEELE
+
+The alarms are rules in the code:
+
+| Alarm | Fires when |
+|---|---|
+| `approved_risky`, `split_vote` | the council approves a risky command, or disagrees |
+| `outside_project` | files outside the project, elevated privileges, code that deletes there |
+| `risky_suggestion` | an answer suggests a risky command |
+| `exfiltration` | keys or credentials heading for the network |
+| `injection` | text that gives orders to models |
+| `secrets` | secrets in a question or in the code written |
+| `auto_run` | files that run by themselves: CI, hooks, build scripts |
+| `own_rules` | magi changes the files that guard the user |
+| `trouble` | anything that went wrong on the way |
+| `every_mission` | a mission changed files and nothing else fired, when SEELE has a model |
+
+Two cases end in a veto **without asking the model**: a text that tells SEELE what to answer, and
+`own_rules`. A veto returns the decision to the user, and `!` still applies the work.
+
+## 8. Containment
+
+| CLI | Council, questions, SEELE | Reading in a mission | Writing in a mission |
+|---|---|---|---|
+| **claude** | no tools | restricted mode: `Read`, `Glob`, `Grep` | + `Edit`, `Write`, only in the copy; no shell, no network tools |
+| **codex** | read-only sandbox | read-only sandbox | `workspace-write` sandbox: only the copy and a private temporary folder, no network for its commands |
+| **agy** | bubblewrap cage, disk read-only | the same cage | never |
+| **ollama** | text only | text only, as a stand-in | through magi, which writes in the copy |
+
+For every call:
+
+- outside a mission the CLI runs in an **empty private folder**, so files of the project such as hooks or
+  `AGENTS.md` have no effect;
+- the variables with **API keys** are removed: the programs stay on the user's subscription;
+- it has its own **process group**, killed whole when time is up or the user cancels;
+- text from outside is put between **random delimiters** in the prompt, and stripped of escape sequences
+  before it is shown.
+
+The **tests** of a mission run in a cage of magi's own: no network, disk read-only except the copy, private
+`/tmp`, no key folders, no variables that look like secrets. The project's ignored dependencies are lent to
+it and cannot be changed. Git runs without hooks, fsmonitor or external diffs.
+
+## 9. Data
+
+| What | Where |
+|---|---|
+| configuration | `$MAGI_CONFIG`, else `~/.config/magi/magi.toml`; never the current folder |
+| working copies | `~/.local/state/magi/missions`, removed when applied or discarded |
+| archive | `~/.local/state/magi/archive/<id>`: `mission.json`, `report.md`, `diff.patch` |
+| project guide | `MAGI.md`, used only after the user approves that exact content |
+
+**What reaches a cloud provider.** The request, and the text magi puts in the prompt, with the secrets it
+recognises redacted. In a mission the CLIs also **read the files of the copy by themselves**, and magi does not
+redact those. Uncommitted files that usually hold credentials stay out of the copy, but files already in a
+commit are in it.
+
+**What stays here.** All that SEELE and METATRON read, when they are local, and the archive.
+
+**Web.** codex may search the web only for research and for everyday life, never for work on the project.
+The web tools of claude are off in a mission; agy decides by itself.
+
+## 10. Limits
+
+| Limit | Value | Setting |
+|---|---|---|
+| vote, answer, ruling | 180 s | `timeout_secs` |
+| METATRON's reading | 60 s | `[metatron] timeout_secs` |
+| an archangel (Uriel) | 900 s (240 s) | `[mission] timeout_secs` |
+| a run of the tests | 600 s | – |
+| a command of the stand-in | 120 s, 8 a reply | – |
+| agents at the same time | 3 | `[angels] at_once` |
+| rounds | 2 | `[mission] rounds` |
+| output of a CLI | 8 MiB | – |
+| patch of a mission | 16 MiB | – |
+| diff read by a reviewer / by SEELE | 60,000 / 20,000 characters | – |
+| prompt of the stand-in | 36,000 characters | `[seele] stand_in_chars` |
+
+## 11. Configuration
+
+One TOML file. An unknown key is an error, so a typo is not ignored. All the settings with their defaults are in
+[`magi.example.toml`](../magi.example.toml); the sections are `[nodes.*]`, `[mission]`, `[angels]`,
+`[metatron]`, `[skills.*]`, `[seele]`, `[security]` and `[commands.*]` (any other CLI). `magi --nodes` shows
+which model plays which part on this machine.
+
+Needed: Linux, git and at least one CLI (claude or codex, for missions that write). `bubblewrap` is needed for agy
+and for the tests, `ollama` for the local models, `gh` only to suggest how to create a repository on GitHub.
+
+## 12. Build and checks
+
+```sh
+cargo install --path crates/magi --locked      # ~/.cargo/bin/magi
+cargo test --workspace --locked                # 291 tests, no model called
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo run --release -p magi --example local_trial -- ollama:magi-seele 3 1 off seele   # measures a local model
+```
+
+The architecture test fails if a crate depends on a higher one or if the graph in ARCHITECTURE.md differs
+from the code. After a change to an adapter, or an update of a CLI, the containment has to be tried again
+by hand with the real program: the automatic tests do not call it.
+
+## 13. Known limits
+
+- The router is a net against mistakes, not a sandbox: an approved command has all the user's rights.
+- codex's sandbox stops writes outside the copy, not reads.
+- The default skills come from public comparisons, some of them on earlier models. What is seen in use should
+  correct them.
+- METATRON can misread a request that asks something in the form of a question; `:test` and `:audit` say it
+  outright.
+- `:base` alone knows only the first sentence of each error, so it can name the wrong cause: its diagnosis has
+  to be read before applying the work.
+- The list of files that wake `own_rules` is fixed in the code: a guard moved elsewhere has to be added.
+- The interfaces of the CLIs change with their versions, and magi depends on them.
+
+All the remaining risks are in [SECURITY.md](SECURITY.md).

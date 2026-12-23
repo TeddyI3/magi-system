@@ -92,6 +92,17 @@ pub fn is_dirty(repo: &Path) -> bool {
     run(repo, &["status", "--porcelain"]).is_ok_and(|s| !s.trim().is_empty())
 }
 
+/// The name of the remote: `origin` if there is one, else the first.
+pub fn remote(repo: &Path) -> Option<String> {
+    let names = run(repo, &["remote"]).ok()?;
+    names.lines().find(|n| *n == "origin").or_else(|| names.lines().next()).map(|n| text::one_line(n, 80))
+}
+
+/// Does the current branch know where to push?
+pub fn has_upstream(repo: &Path) -> bool {
+    run(repo, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).is_ok()
+}
+
 /// Makes `dir` a repository a mission can work on: `git init` if it is in none, and a
 /// first commit if the repository has none yet, with every file git does not ignore
 /// except those `keep` refuses (they stay as they are, uncommitted). Local only: no

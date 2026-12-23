@@ -5,8 +5,8 @@ use super::{Mission, MissionMsg, seele_name};
 use crate::view::{Ink, Row, Seg};
 use crate::{App, Lamp, Msg};
 use magi_council::seele;
-use magi_mission::{self as mission, Brief, CANCELLED, Course, Event, Report, Team, Worktree, base};
-use std::path::PathBuf;
+use magi_mission::{self as mission, Brief, CANCELLED, Course, Event, Report, Team, Worktree, base, errand};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -24,6 +24,9 @@ impl App {
             return;
         }
         let cwd = self.session.cwd.clone();
+        if asked.is_none() && self.git_errand(&brief, &cwd) {
+            return;
+        }
         let magi = brief.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("magi"));
         if magi && !magi_git::toplevel(&cwd).is_some_and(|r| base::is_magi(&r)) {
             self.screen.say("◆ about magi itself? :base <request> works on its own source", Ink::Muted);
@@ -42,6 +45,9 @@ impl App {
         let Some(cwd) = base::source(&self.session.cwd) else {
             return self.screen.say(format!("◆ {}", base::NO_SOURCE), Ink::Alert);
         };
+        if self.git_errand(&request, &cwd) {
+            return;
+        }
         let Some(task) = self.brief_for(&request, &cwd) else { return };
         match task.learning(self.archive().as_ref()) {
             Some(task) => {
@@ -54,6 +60,27 @@ impl App {
             }
             None => self.screen.say(format!("◆ {}", base::NO_LESSONS), Ink::Muted),
         }
+    }
+
+    /// Commit, push, create a remote: no mission can. Shows the commands, and puts the first
+    /// on the command line: the user runs it.
+    pub(crate) fn git_errand(&mut self, request: &str, project: &Path) -> bool {
+        let Some(e) = errand::errand(request, project, &self.session.cwd) else { return false };
+        if !e.steps.is_empty() {
+            self.screen.say(format!("◆ {}", errand::WHY), Ink::Accent);
+        }
+        for s in &e.steps {
+            self.screen.say(format!("  {}", s.what), Ink::Muted);
+            self.screen.say(format!("    {}", s.cmd), Ink::Text);
+        }
+        e.notes.iter().for_each(|n| self.screen.say(format!("◆ {n}"), Ink::Soft));
+        if let Some(first) = e.steps.first().filter(|_| self.editor.is_empty()) {
+            self.editor.set(first.cmd.clone());
+            if first.cmd.ends_with("\"\"") {
+                self.editor.left();
+            }
+        }
+        true
     }
 
     /// One mission at a time: the open one comes back in sight.

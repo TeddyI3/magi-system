@@ -107,6 +107,14 @@ make, "is there a way to read another user's invoices?" is an audit), by sorting
 outright, and without words they are about the whole project. Naming an earlier mission brings along what
 it found: `:mission fix what aud_261222 found`.
 
+### Commit, push, a new remote
+
+No mission can do these: it works in a copy, without the network and without your credentials. When a
+request asks for nothing else (`:mission commit and push`, `crea un repo su github`), magi says so at once,
+without calling any model: it shows the commands for the state your repository is in and puts the first
+on the command line. You run them. A new repository on GitHub is private unless you say public, and magi
+warns if a credential file would be committed. `fix the login and push` is a mission: the push stays yours.
+
 ### magi works on itself
 
 Everything about magi itself belongs to **Base Development**, and its missions are called `mag_…`.
@@ -395,4 +403,4 @@ cargo test --workspace                  # never calls a model
 cargo clippy --workspace --all-targets
 ```
 
-Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); plan: [docs/PLAN.md](docs/PLAN.md).
+Technical reference, models included: [docs/TECHNICAL.md](docs/TECHNICAL.md); architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); plan: [docs/PLAN.md](docs/PLAN.md).

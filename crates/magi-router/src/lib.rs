@@ -8,10 +8,12 @@
 //! - `paths`: the files that run code by themselves (CI, hooks, build scripts)
 //! - `wipe`: code that deletes outside the project
 //! - `guards`: the files of magi that guard the user
+//! - `errand`: requests that are only for git: commit, push, make the remote
 //! - `course`: what a mission is for: to make, to test or to audit something
 
 mod course;
 mod cron;
+mod errand;
 mod guards;
 pub mod lexer;
 mod paths;
@@ -20,6 +22,7 @@ mod risk;
 mod wipe;
 
 pub use course::Course;
+pub use errand::{GitErrand, git_errand};
 pub use guards::guards_the_user;
 pub use paths::{autorun, npm_lifecycle, secret_file};
 pub use privacy::{dictates_ruling, exfiltration, injection, redact, redact_code, secrets_in_code};

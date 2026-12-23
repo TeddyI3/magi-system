@@ -16,6 +16,9 @@ mission found (audit, tests, reviews) comes along, so nobody has to look for it 
 `:base <request>` (`magi --base`) is a mission on magi's own source, from any folder; without words it starts
 from what went wrong in the archived missions.
 
+A request that is only for git (commit, push, create the remote) starts no mission: magi shows the commands
+that do it, and you run them.
+
 `:dispatch <request>` (`magi --dispatch`) shows who would do what, and by how much each one wins, without
 starting anything: see [SKILLS.md](SKILLS.md).
 

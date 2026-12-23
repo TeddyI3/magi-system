@@ -23,6 +23,7 @@
 //! - `flow`: the course of a mission
 //! - [`scout`], [`plan`], [`trial`], [`review`], [`audit`]: what each archangel replies
 //! - [`base`]: the missions on magi itself, and what its mistakes teach
+//! - [`errand`]: what no mission can do, commit and push, and the commands that do it
 //! - `wire`: the few words they use among themselves
 //! - `bench`: where magi runs the tests
 //! - [`diff`]: added lines, excerpts and statistics
@@ -34,6 +35,7 @@ pub mod audit;
 pub mod base;
 mod bench;
 pub mod diff;
+pub mod errand;
 mod flow;
 pub mod guide;
 mod mock;
