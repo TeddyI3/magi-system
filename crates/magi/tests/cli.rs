@@ -250,19 +250,29 @@ struct Terminal {
 }
 
 impl Terminal {
-    /// `None` when `script` is not installed.
+    /// The whole interface. `None` when `script` is not installed.
     fn open() -> Option<Terminal> {
+        let home = PrivateDir::new().unwrap();
+        let cwd = home.path().to_path_buf();
+        let t = Terminal::start("", ALL_MOCK, home, &cwd)?;
+        t.wait("magi starts", |t| t.name() == "magi");
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert_eq!(t.name(), "magi", "it is running, not gone by itself");
+        Some(t)
+    }
+
+    /// `magi` with these words, as a shell reads them.
+    fn start(args: &str, config: &str, home: PrivateDir, cwd: &Path) -> Option<Terminal> {
         if Command::new("script").arg("--version").output().is_err() {
             eprintln!("script is not installed: skipped");
             return None;
         }
-        let home = PrivateDir::new().unwrap();
-        std::fs::write(home.file("magi.toml"), ALL_MOCK).unwrap();
+        std::fs::write(home.file("magi.toml"), config).unwrap();
         let (pid, magi) = (home.file("pid"), env!("CARGO_BIN_EXE_magi"));
-        let inside = format!("stty rows 40 cols 120; echo $$ > {}; exec {magi}", pid.display());
+        let inside = format!("stty rows 40 cols 120; echo $$ > {}; exec {magi} {args}", pid.display());
         let script = Command::new("script")
             .args(["-qfec", &inside, "/dev/null"])
-            .current_dir(home.path())
+            .current_dir(cwd)
             .env("HOME", home.path())
             .env("SHELL", "/bin/sh")
             .env("TERM", "xterm-256color")
@@ -273,11 +283,11 @@ impl Terminal {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let t = Terminal { script, home };
-        t.wait("magi starts", |t| t.name() == "magi");
-        std::thread::sleep(std::time::Duration::from_millis(700));
-        assert_eq!(t.name(), "magi", "it is running, not gone by itself");
-        Some(t)
+        Some(Terminal { script, home })
+    }
+
+    fn says(&self, what: &str) {
+        self.wait(what, |t| t.written().contains(what));
     }
 
     /// The program that runs in it.
@@ -309,6 +319,50 @@ impl Drop for Terminal {
         let _ = self.script.kill();
         let _ = self.script.wait();
     }
+}
+
+/// A mission whose writer asks first, and whose reviewer wants one more round.
+fn asking(repo: &Path) -> Option<Terminal> {
+    let config = format!("{ALL_MOCK}\n[mission]\nplan = false\nrounds = 1\n");
+    let request = "--mission 'write a note\nLACKS decision: which colour? | red | blue'";
+    let t = Terminal::start(request, &config, PrivateDir::new().unwrap(), repo)?;
+    t.says("MICHAEL of MELCHIOR-1 asks: which colour?");
+    t.says("Enter for 1 >");
+    Some(t)
+}
+
+fn copies(t: &Terminal) -> usize {
+    std::fs::read_dir(t.home.file(".local/state/magi/missions")).map(|d| d.count()).unwrap_or(0)
+}
+
+#[test]
+fn a_question_is_answered_and_what_is_left_fixed_from_the_command_line() {
+    let repo = git_repo();
+    let Some(mut t) = asking(repo.path()) else { return };
+    t.keys("7\r");
+    t.says("from 1 to 2");
+    t.keys("2\r");
+    t.says("which colour? → blue");
+    t.says("f fix what is left · ! apply anyway (a reviewer did not approve it)");
+    t.keys("f\r");
+    t.says("RAPHAEL");
+    t.says("a apply · x discard");
+    t.keys("a\r");
+    t.says("git add -A && git commit -m \"\"");
+    t.wait("magi leaves", |t| t.name() != "magi");
+    assert!(std::fs::read_to_string(repo.file("MISSION-DEMO.md")).unwrap().contains("Revised"));
+    assert_eq!(copies(&t), 0);
+}
+
+#[test]
+fn ctrl_c_at_a_question_cancels_the_mission() {
+    let repo = git_repo();
+    let Some(mut t) = asking(repo.path()) else { return };
+    assert_eq!(copies(&t), 1);
+    t.keys("\x03");
+    t.says("mission cancelled");
+    t.wait("magi leaves", |t| t.name() != "magi");
+    assert!(copies(&t) == 0 && !repo.file("MISSION-DEMO.md").exists());
 }
 
 /// Killing `script` closes its terminal.

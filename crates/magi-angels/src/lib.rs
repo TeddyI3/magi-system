@@ -1,12 +1,16 @@
 //! The archangels: the agents that carry out a mission. Each one is a trade, the same
 //! for every model; a node of the council supplies the model behind it.
 //!
-//! - [`reading`]: METATRON reads the request: which unit it is for, how large, of which kind,
+//! - [`entrance`]: METATRON reads what a request wants at all: an answer, a program run, earlier
+//!   work taken up again, or a mission;
+//! - [`reading`]: METATRON reads the request of a mission: which unit it is for, how large, of which kind,
 //!   how hard;
 //! - [`effort`]: how long each archangel reasons, from how hard the request is;
 //! - [`unit`] and [`kind`]: the units of the base, and the kinds of work of each;
 //! - [`advantage`]: how well each node fits each archangel, and by how much the best wins;
 //! - [`casting`]: the crew that comes out of the two, and how many agents are needed;
+//! - [`recast`]: the same crew looked at again on the way, when a plan runs out or the work
+//!   turns out to need a shell;
 //! - [`choir`]: what is decided at startup: Metatron, and the models that a node
 //!   uses for some of its archangels;
 //! - [`host`]: the agents at work: several at once up to a cap, one writer at a time.
@@ -17,21 +21,25 @@ pub mod advantage;
 pub mod casting;
 pub mod choir;
 pub mod effort;
+pub mod entrance;
 pub mod host;
 pub mod kind;
 pub mod reading;
+pub mod recast;
 pub mod stand_in;
 pub mod unit;
 
 pub use advantage::{Analysis, Choice, Fit, Standing};
-pub use casting::{Casting, cast};
+pub use casting::{Casting, answerer, cast, plans};
 pub use choir::{Choir, Metatron};
 pub use effort::Difficulty;
+pub use entrance::{Entry, at_once, enter, sure};
 pub use host::{AgentEvent, Desk, Host, Order};
-pub use kind::Kind;
+pub use kind::{Kind, Web};
 pub use magi_config::Angel;
-pub use magi_router::Course;
+pub use magi_router::{Course, Want};
 pub use reading::{Reading, Request, Size};
+pub use recast::{Move, Outlook};
 pub use stand_in::StandIn;
 pub use unit::Unit;
 
@@ -44,6 +52,8 @@ pub struct Agent {
     pub angel: Angel,
     /// The node, with the model, effort and time limit of this job.
     pub node: Node,
+    /// A Uriel who goes on the web instead of into the project.
+    pub abroad: bool,
 }
 
 impl Agent {
@@ -65,9 +75,13 @@ impl Agent {
         self.node.backend.is_mock()
     }
 
-    /// What it may do with the files of the copy.
+    /// What it may do with the files of the copy; whoever goes on the web does not see them.
     pub fn tools(&self) -> Tools {
-        if self.angel.writes() { Tools::Edit } else { Tools::Read }
+        match self.angel.writes() {
+            true => Tools::Edit,
+            false if self.abroad => Tools::Web,
+            false => Tools::Read,
+        }
     }
 }
 
@@ -106,6 +120,8 @@ pub fn persona(angel: Angel) -> &'static str {
 pub struct Crew {
     /// The scouts. Empty when the request needs no exploration.
     pub uriel: Vec<Agent>,
+    /// The Uriels who look things up on the web, for a request whose answer is out there.
+    pub abroad: Vec<Agent>,
     /// `None` when the request is small enough to go straight to the code.
     pub gabriel: Option<Agent>,
     /// `None` when nothing is written: a test, an audit.
@@ -124,6 +140,7 @@ impl Crew {
     pub(crate) fn empty() -> Crew {
         Crew {
             uriel: Vec::new(),
+            abroad: Vec::new(),
             gabriel: None,
             michael: None,
             raphael: None,
@@ -138,6 +155,7 @@ impl Crew {
     pub fn all(&self) -> impl Iterator<Item = &Agent> {
         self.uriel
             .iter()
+            .chain(&self.abroad)
             .chain(&self.gabriel)
             .chain(&self.michael)
             .chain(&self.raphael)

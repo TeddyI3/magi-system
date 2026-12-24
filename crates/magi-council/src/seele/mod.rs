@@ -6,11 +6,11 @@
 //! approve a command or unblock one.
 //!
 //! - this module: the supervisor and the alarms
-//! - [`review`]: the ruling (with or without a model) and the confidential answers
+//! - [`review`]: the ruling, with or without a model
 
 mod review;
 
-pub use review::{Review, Ruling, Subject, Work, answer, review, settle};
+pub use review::{Review, Ruling, Subject, Work, review, settle};
 
 use crate::{Outcome, Verdict, Vote};
 use magi_backends::{Backend, Place, Workdir};

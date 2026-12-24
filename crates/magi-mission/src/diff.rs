@@ -27,6 +27,16 @@ pub fn work_files(snap: &Snapshot) -> Vec<WorkFile> {
     files
 }
 
+/// Were only documents changed? Nothing in them can be run: there is nothing to write tests for.
+pub(crate) fn only_documents(files: &[FileStat]) -> bool {
+    const DOCUMENTS: [&str; 7] = ["md", "markdown", "rst", "adoc", "asciidoc", "org", "tex"];
+    let document = |f: &FileStat| {
+        let ext = f.path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+        ext.is_some_and(|e| DOCUMENTS.contains(&e.as_str()))
+    };
+    !files.is_empty() && files.iter().all(document)
+}
+
 /// `(path, added lines)` for every file of the patch.
 pub fn added_by_file(patch: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -227,6 +237,24 @@ pub fn stat_line(f: &FileStat) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn documents_are_told_from_what_runs() {
+        let only = |paths: &[&str]| {
+            let file = |p: &&str| FileStat {
+                path: p.to_string(),
+                added: Some(1),
+                removed: None,
+                status: 'M',
+                symlink: false,
+                from: None,
+            };
+            only_documents(&paths.iter().map(file).collect::<Vec<_>>())
+        };
+        assert!(only(&["README.md", "docs/guide.rst", "notes/Plan.MD"]));
+        assert!(!only(&["README.md", "app.py"]) && !only(&["requirements.txt"]) && !only(&["page.html"]));
+        assert!(!only(&["md"]) && !only(&[]));
+    }
 
     const PATCH: &str = "diff --git a/src/app.py b/src/app.py\n\
         index 1..2 100644\n\

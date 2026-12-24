@@ -2,11 +2,11 @@
 
 A terminal shell with a **council of three models** under the hood.
 The models are the CLIs you already have installed and logged in to (`claude`, `codex`, `agy`,
-`ollama`, or any other): no APIs, no keys. It works like a normal shell; on top of that you can ask
-the council questions (`??`), dangerous commands are put to a vote before they run, and you can hand
-work to a **mission**, to **make** something (`:mission`), **test** it (`:test`) or **audit** its security
-(`:audit`). Six kinds of agents, the **archangels**, do it in a copy of the project, each with the most
-suitable model, and you decide what goes in.
+`ollama`, or any other): no APIs, no keys. It works like a normal shell; on top of that dangerous
+commands are put to a vote before they run, and `??` takes what you want in your own words. A question
+is answered; a program that is there is found, and you run it; work becomes a **mission**, to **make**
+something, **test** it or **audit** its security. Six kinds of agents, the **archangels**, do it in a copy of
+the project, each with the most suitable model, and you decide what goes in.
 
 | Node | Role in the council | Backends, in order (the first one installed wins) |
 |---|---|---|
@@ -23,12 +23,13 @@ cargo install --path crates/magi --locked   # installs `magi` in ~/.cargo/bin
 magi                                        # the shell
 magi --nodes                                # which CLIs were found, who sits where, who supplies each archangel
 
-magi --ask "command to see the free space"        # a question, without the TUI
+magi --ask "command to see the free space"        # an answer, without the TUI
 magi --vote "git push --force origin main"        # a vote; the command is never run
 magi --mission "add slugify() with its tests"     # a mission; at the end it asks what to do
 magi --audit > audit.md                           # a security audit of the project, as a report
 magi --base                                       # magi improves itself, from what went wrong so far
 magi --dispatch "add a login page"                # who would do it best, and why; nothing starts
+magi --project                                    # what magi knows of this one: missions, problems still open
 ```
 
 Each CLI is used with the login it already has: `claude` with claude.ai, `codex` with ChatGPT, `agy`
@@ -43,12 +44,17 @@ To change models or behaviour: `cp magi.example.toml ~/.config/magi/magi.toml`.
 | Input | Effect |
 |---|---|
 | a command | runs with `/bin/sh -c`; risky ones go to the council first |
-| `?? question` or Ctrl+Space | the router picks who answers, by complexity |
+| `?? request` or Ctrl+Space | an answer, a command for you to run, or a mission: [the cheapest that is enough](#one-way-in) |
+| F5 | one step further: has done what was just answered; tells what came out of the command |
 | `:mission request` | something to make: the archangels work on it in a copy; then you decide |
 | `:test [what]` | something to try: it is used, its tests are written and run; a report |
 | `:audit [what]` | something to examine for vulnerabilities, without changing it; a report |
+| `:goal what` | something too large for one mission: a few in a row, each one started and approved by you |
+| `:project` | what magi knows of this project: its missions, what you decided, the problems still open |
 | `:base [request]` | magi works on its own source, from any folder; alone, it learns from its errors |
 | `:dispatch request` | METATRON's analysis alone: who would do it best, and by how much |
+| `:answer words` | to an archangel that has asked you something |
+| `:missed words` | it was not what you asked: magi learns from it (`n` on a mission's page) |
 | `:copy` or F4 | the text on screen by itself, to select and copy it |
 | `!command` | runs without asking the council |
 | `:missions`, `:missions <id>` | the archived missions; open one again (F3 opens the last) |
@@ -56,8 +62,8 @@ To change models or behaviour: `cp magi.example.toml ~/.config/magi/magi.toml`.
 | a command of `MAGI.md` | `compile`, `audit core/`: a mission that carries out that section |
 | `:nodes`, `:angels`, `:help` | who sits where; who supplies each archangel; the help page (also F1) |
 
-The frame of the command line says what Enter will do *while you type*: a question, a mission and of
-which sort, or a command the council will vote on, and why. `→` at the end of the line completes from the history, Tab
+The frame of the command line says what Enter will do *while you type*: a question, a program to start, a
+mission and of which sort, or a command the council will vote on, and why. `→` at the end of the line completes from the history, Tab
 inserts the command suggested by the last answer, F2 hides the council, F3 opens the mission (or the
 last one, when none is at work). Pasted
 text arrives whole: its newlines never run anything. Full-screen programs (vim, htop, ssh…) get the
@@ -69,6 +75,22 @@ in any terminal, or press `y`: the last answer (or the whole page: a report, a p
 clipboard. Esc goes back. It works on the transcript, on a vote and on every page of a mission; the diff
 is copied as a patch you can apply. `y` uses the terminal's own clipboard sequence (OSC 52), so magi
 leaves no helper program running; a terminal that does not know it ignores it.
+
+## One way in
+
+`??` takes what you want in your own words. You do not have to know whether it is a question or a mission.
+
+| You want | For example | What happens |
+|---|---|---|
+| to know something | `?? why is the export slow?` | one node answers. About the project it reads a copy of it; about the world it goes on the web, and sees nothing of your machine |
+| to start a program | `?? try it with the username luna42` | one node finds the command and puts it on the command line. **You run it**; then F5 has the output explained |
+| to go on | `?? go on` | what the last mission here left: a copy to apply, problems to fix, the next step of a goal |
+| something made, tried or examined | `?? add a --json flag` | a mission |
+
+Words that leave no doubt decide alone ("add…", "run…", "why…?"); METATRON reads the others. **What only the
+model takes for work does not start**: magi says so and waits for your Enter. What you paste over several lines
+(a terminal, an error) is what the request is about: only the words you type say what you want. `:mission`, `:test`
+and `:audit` say it outright; even then a question is answered, without a mission.
 
 ## The vote
 
@@ -101,7 +123,7 @@ A mission is carried out by agents, the **archangels**. Each one is a trade, the
 | **test** `:test` | Remiel uses the thing and writes the missing tests, magi runs them, Raguel checks the report | a report: what works, what does not; the new tests, to apply or not. Nothing is fixed |
 | **audit** `:audit` | several Raguels, each on its share: input and injection, access and secrets, setup and surroundings. Then **each one checks what another found** | a report: every finding with its place, how serious it is, the fix, and whether it was confirmed or refuted. Nothing changes |
 
-`:mission` alone is enough: METATRON tells the three apart ("fix what the audit found" is something to
+`??` or `:mission` is enough: METATRON tells the three apart ("fix what the audit found" is something to
 make, "is there a way to read another user's invoices?" is an audit), by sorting the request to a
 [unit of the base](docs/MISSIONS.md#units-and-kinds): R&D, Medical, Intel… `:test` and `:audit` say it
 outright, and without words they are about the whole project. Naming an earlier mission brings along what
@@ -163,20 +185,26 @@ family** than whoever wrote. The numbers, their sources and how to correct them 
 2. **Who reads works side by side** (Uriel, Raguel), up to `at_once` agents. **Who writes is alone**:
    nobody else writes, or reads files while they change.
 3. They all work on a **copy of the project** (a git worktree in `~/.local/state/magi/missions`),
-   without network (a request that is research gets the web, where the CLI has it). The copy holds the
+   without network. For research one more Uriel goes on the web: it sees no file of yours, and whoever writes
+   works from its sources, each with its link. The copy holds the
    project as it is: the last commit plus what is not committed
    yet, new files included, except ignored ones and those that usually hold credentials (`.env`,
    keys, `.netrc`…). A file moved without changes reaches the project as a move, whatever its size.
    **A folder without git** gets one: magi runs `git init` and makes a first commit (the same
    credential files left out), local only, no remote. It refuses `/` and the home folder.
-4. **magi runs the tests itself**, in a cage without network where only the copy can change, with the
+4. **What the request leaves open is asked.** Whoever explores or plans says what only you can decide ("there is
+   no *mission* in this project: do you mean a scan?"), and the mission waits: a number, or your own words. If a
+   plan runs out halfway the seat passes to another node; if a model declines a share of an audit, somebody else gets it only
+   with your yes. Without a terminal nobody is asked: the agent's own choice is taken, and told.
+5. **magi runs the tests itself**, always all of them, in a cage without network where only the copy can change, with the
    project's installed dependencies lent and never changed. Whether they pass is a fact, not something a model
    says; a failure that was there before the work is told apart from a new one.
-5. If the tests fail, Remiel finds something that matters or a reviewer asks for changes, Raphael (whoever
+6. If the tests fail, Remiel finds something that matters or a reviewer asks for changes, Raphael (whoever
    wrote) fixes and the work is tested and reviewed again (`rounds = 2`). A trifle is told and costs no
    round. The strictest reviewer counts; one that does not answer never approves.
-6. **SEELE** speaks if something is dangerous or went wrong ([below](#seele)).
-7. **You decide**: `a` applies (files only, never a commit), `k` keeps the copy, `x` twice discards. If a
+7. **SEELE** speaks if something is dangerous or went wrong ([below](#seele)).
+8. **You decide**: `a` applies (files only, never a commit: magi then offers the command that makes it), `f` has
+   what is left fixed in one more round, `k` keeps the copy, `x` twice discards. If a
    reviewer did not approve, the tests fail, something was left undone or SEELE vetoed, only `!` applies.
    A report without new files has nothing to decide: it is archived and stays open to be read.
 
@@ -198,6 +226,18 @@ and `diff.patch`. F3 opens the last one again, `:missions` lists them, `:mission
 from an earlier session; outside magi, `magi --missions`. `[angels]` can fix any archangel to a node instead of `"auto"` and sets how many may work;
 `[nodes.<name>.angels.<archangel>]` gives a node another model of its CLI for that trade (MELCHIOR
 explores with claude haiku). `:angels` shows who would supply each one.
+
+**The project is remembered**, from the archive alone: no process and no model behind it.
+
+- `:project` shows its last missions, what you decided on the way, and the problems found and not fixed yet.
+  `:project drop 3` sets one aside, because it is no problem for you; `:project keep 3` takes it back.
+- **A second audit starts from the first.** The auditors get the known problems and say of each whether it is still
+  there: `1 high new problem · known before: 5 still there, 2 gone`.
+- `:goal` gets to something too large for one mission. List the steps (`:goal a site for notes: 1. the page
+  2. the search`) or let Gabriel propose them. Each step is a mission that you start and approve; `:goal` alone shows
+  where it stands, `:goal skip` leaves a step out, `:goal drop` forgets the goal.
+- `n` on a mission's page, or `:missed` after an answer, says that it was not what you asked. `:base` reads what you
+  say of it, not the request.
 
 METATRON is meant for a small **local model** ([which one](#the-local-models)). Until there is one it
 uses Claude Haiku; with `[metatron] enabled = false` the words of the request say what it is, with no
@@ -347,6 +387,10 @@ pass and was six times slower.
 | the same, sorting by unit, 2 rounds (23 December 2026) | 44 of 48 | 2.3 s | 3.0 GB |
 | the same, telling how hard too, 2 rounds (23 December 2026) | 45 of 48 | 3.0 s | 3.0 GB |
 
+At the entrance (24 December 2026, 98 requests in English and Italian, once each) the model alone reads 86 right;
+held against the words of the request they are 96, and none of the others starts work that nobody asked for. 14
+wait for a key.
+
 With the units there are 44 more requests, on the unit alone: 83 of 88 right in 2 rounds. On how hard, 24
 requests: 42 of 48 right in 2 rounds, always wrong by one level, and never a hard one read as easy. It still
 stumbles on some questions ("does the export still work with empty files?" goes to Intel, which reads the code instead
@@ -366,6 +410,8 @@ Hand-written cases are a sanity check, not a guarantee. To try a model in one ro
   current folder**. Unknown keys are errors.
 - The models' CLIs run in an **empty private folder**, get no API keys, have a time limit (after which
   their whole process group dies) and bounded output.
+- **The web and your files never go together.** Whoever reads the project has no web, and whoever goes on the web
+  sees no file and no name from this machine.
 - `agy` does not contain itself (it can write files in any mode), so it always runs in a **bubblewrap
   cage**: the disk is read-only and common key folders are hidden. Without `bwrap` magi does not use it.
 - The router reads shell syntax: separators, newlines, `$(…)`, `sh -c`, `eval`, prefixes such as `env`,
@@ -407,4 +453,4 @@ cargo test --workspace                  # never calls a model
 cargo clippy --workspace --all-targets
 ```
 
-How the work is divided, on one map: [docs/BASE.md](docs/BASE.md); technical reference, models included: [docs/TECHNICAL.md](docs/TECHNICAL.md); architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); plan: [docs/PLAN.md](docs/PLAN.md).
+How the work is divided, on one map: [docs/BASE.md](docs/BASE.md); technical reference, models included: [docs/TECHNICAL.md](docs/TECHNICAL.md); architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); what was done: [docs/PLAN.md](docs/PLAN.md); what comes next: [docs/FUTURE.md](docs/FUTURE.md).

@@ -19,13 +19,15 @@ const HELP: &str = "magi — a shell with a council of models (through local CLI
 
   magi --mission WORK   something to make: the archangels explore, plan, write, test and review it in a
                         copy of the project; then a line decides: a applies, x discards, Enter keeps the copy
+                        (a question is answered instead; for a program that is there, the command is told)
   magi --test [WHAT]    something to try: a report, in Markdown (without words, the whole project)
   magi --audit [WHAT]   something to examine for vulnerabilities: a report, each finding checked by another model
   magi --base [WORK]    magi works on its own source, from any folder; without words, on what went wrong so far
   magi --dispatch WORK  who would do it best, and why; nothing starts
   magi --missions [ID]  the archived missions, the newest first; with an id (dev_261218) its report
+  magi --project        what magi knows of this one: its missions, what you decided, the problems still open
 
-  magi --ask QUESTION   ask the council and exit
+  magi --ask QUESTION   an answer, from somebody who can read the project, or the web, and change nothing
   magi --vote COMMAND   have the council vote on a command and exit (it is never run)
   magi --nodes          the CLIs found, the nodes and who supplies each archangel
   magi --guide          the project's guide (MAGI.md): its commands, whether it is approved
@@ -48,7 +50,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         "" | "--mission" | "--missione" | "--test" | "--audit" | "--base" | "--dispatch" | "--missions" | "--ask"
-        | "--vote" | "--nodes" | "--guide" => {}
+        | "--project" | "--vote" | "--nodes" | "--guide" => {}
         other => bail!("unknown option {other}: magi --help lists them"),
     }
 
@@ -58,6 +60,7 @@ fn main() -> Result<()> {
     }
     match flag.as_str() {
         "--missions" => return cli::missions(&loaded.config, Some(words.as_str()).filter(|w| !w.is_empty())),
+        "--project" => return cli::project(&loaded.config),
         "--guide" => return cli::guide(words == "approve"),
         "--ask" if words.is_empty() => bail!("usage: magi --ask \"question\""),
         "--vote" if words.is_empty() => bail!("usage: magi --vote \"command\""),
@@ -75,7 +78,6 @@ fn main() -> Result<()> {
             cli::nodes(&nodes, &seele, &choir, &loaded.config, &probe);
             return Ok(());
         }
-        "--ask" => return cli::ask(&words, &nodes, &seele, &loaded.config),
         "--vote" => return cli::vote(&words, &nodes, &seele),
         _ => {}
     }
@@ -95,6 +97,7 @@ fn main() -> Result<()> {
         on(&[SIGINT, SIGTERM, SIGHUP])?;
         let team = Team { nodes, choir, seele, cfg: loaded.config };
         let course = match flag.as_str() {
+            "--ask" => return cli::ask(&words, &team, &stop),
             "--dispatch" => return cli::dispatch(&words, &team, &stop),
             "--base" => return cli::base(&words, &team, &stop),
             "--test" => Some(Course::Test),

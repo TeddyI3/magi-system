@@ -95,7 +95,20 @@ impl Choir {
             timeout: Duration::from_secs(secs),
             ..node.clone()
         };
-        Agent { angel, node }
+        Agent { angel, node, abroad: false }
+    }
+
+    /// A Uriel who looks things up on the web. It uses the node's own model, not the quick
+    /// one the node may have for reading a project, and has the time of a mission: the whole
+    /// answer rests on what it brings.
+    pub fn abroad(&self, node: &Node, cfg: &Config, difficulty: Difficulty) -> Agent {
+        let effort = match cfg.mission.effort.as_str() {
+            "auto" => difficulty.effort(Angel::Gabriel),
+            fixed => fixed,
+        };
+        let timeout = Duration::from_secs(cfg.mission.timeout_secs);
+        let node = Node { effort: effort.to_string(), timeout, ..node.clone() };
+        Agent { angel: Angel::Uriel, node, abroad: true }
     }
 
     /// Who would supply each archangel on a large request if the skills alone decided,

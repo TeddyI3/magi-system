@@ -1,15 +1,13 @@
-//! The decisions shared by the TUI and the commands without a TUI (`--ask`,
-//! `--vote`): how the council is assembled, who gets a question, what is redacted,
-//! how a vote is concluded and when a command may run by itself.
+//! The decisions shared by the TUI and the commands without a TUI (`--vote`): how the
+//! council is assembled, which command an answer suggests, how a vote is concluded and
+//! when a command may run by itself.
 //! No terminal and no threads: only logic, easy to test.
 
 use crate::seele::{self, Alarm, Ruling, Seele};
 use crate::{Node, NodeId, Outcome, Vote};
-use anyhow::Result;
-use magi_backends::{Place, Probe, Reply, resolve};
-use magi_config::{Config, NodeConfig, Trigger};
+use magi_backends::{Probe, resolve};
+use magi_config::{Config, NodeConfig};
 use magi_router::{self as router, Risk};
-use std::path::Path;
 use std::time::Duration;
 
 /// The three nodes and SEELE, as the configuration describes them on this machine.
@@ -35,6 +33,7 @@ pub fn assemble(cfg: &Config, probe: &Probe) -> ([Node; 3], Seele) {
 
 // ── questions ───────────────────────────────────────────────────────────────
 
+/// Who answers a question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Responder {
     Node(NodeId),
@@ -47,58 +46,6 @@ impl Responder {
             Responder::Node(id) => id.name(),
             Responder::Seele => "SEELE",
         }
-    }
-}
-
-/// How to treat a question: who answers and what they are sent.
-#[derive(Debug, Clone)]
-pub struct QuestionPlan {
-    pub responder: Responder,
-    pub complexity: f32,
-    pub question: String,
-    pub context: String,
-    /// Secrets redacted before sending the question to the cloud.
-    pub redacted: usize,
-    /// Why SEELE answers locally (secrets), if that is the case.
-    pub local_reason: Option<String>,
-}
-
-pub fn plan_question(question: &str, context: &str, nodes: &[Node; 3], seele: &Seele, threshold: f32) -> QuestionPlan {
-    let complexity = router::complexity(question);
-    let target = if complexity >= threshold { NodeId::Melchior } else { NodeId::Casper };
-    let cloud = nodes[target.index()].backend.place() == Place::Cloud;
-    let secrets = router::redact(&format!("{question}\n{context}")).1;
-    let local_reason = if secrets > 0 && seele.armed(Trigger::Secrets) {
-        Some(format!("{secrets} secrets in the question"))
-    } else {
-        None
-    };
-    if local_reason.is_some() && seele.is_local() {
-        // Data that must not leave: SEELE answers, on this machine, with nothing redacted.
-        return QuestionPlan {
-            responder: Responder::Seele,
-            complexity,
-            question: question.into(),
-            context: context.into(),
-            redacted: 0,
-            local_reason,
-        };
-    }
-    let (question, context, redacted) = if cloud {
-        let (q, a) = router::redact(question);
-        let (c, b) = router::redact(context);
-        (q, c, a + b)
-    } else {
-        (question.to_string(), context.to_string(), 0)
-    };
-    QuestionPlan { responder: Responder::Node(target), complexity, question, context, redacted, local_reason: None }
-}
-
-/// Carries out the planned question. Blocking: the TUI calls it from a thread.
-pub fn answer(plan: &QuestionPlan, nodes: &[Node; 3], seele: &Seele, cwd: &Path) -> Result<Reply> {
-    match plan.responder {
-        Responder::Node(id) => crate::ask(&nodes[id.index()], &plan.question, &plan.context, cwd),
-        Responder::Seele => seele::answer(seele, &plan.question, &plan.context, cwd),
     }
 }
 
@@ -161,53 +108,10 @@ mod tests {
     use super::*;
     use crate::Verdict;
     use magi_backends::Backend;
-    use magi_backends::CommandSpec;
     use magi_config::SeeleConfig;
-
-    fn node(id: NodeId, backend: Backend) -> Node {
-        Node { id, backend, effort: "low".into(), timeout: Duration::from_secs(1), isolate: true }
-    }
-
-    fn cloud_council() -> [Node; 3] {
-        NodeId::ALL.map(|id| node(id, Backend::Claude { model: None }))
-    }
 
     fn seele_with(backend: Backend) -> Seele {
         Seele::new(&SeeleConfig::default(), backend, Duration::from_secs(1), true)
-    }
-
-    fn local() -> Backend {
-        Backend::Cmd {
-            name: "llama".into(),
-            spec: CommandSpec { argv: vec!["llama".into()], stdin: true, local: true },
-        }
-    }
-
-    #[test]
-    fn simple_and_hard_questions_go_to_different_nodes() {
-        let s = seele_with(Backend::Mock);
-        let easy = plan_question("command to see the date", "", &cloud_council(), &s, 0.6);
-        let hard = plan_question("why does the build fail?", "", &cloud_council(), &s, 0.6);
-        assert_eq!(easy.responder, Responder::Node(NodeId::Casper));
-        assert_eq!(hard.responder, Responder::Node(NodeId::Melchior));
-    }
-
-    #[test]
-    fn secrets_stay_home_when_seele_is_local() {
-        let q = "why does it fail? GITHUB_TOKEN=ghp_0123456789abcdefABCDEF";
-        let plan = plan_question(q, "", &cloud_council(), &seele_with(local()), 0.6);
-        assert_eq!(plan.responder, Responder::Seele);
-        assert!(plan.question.contains("ghp_0123"), "locally nothing is redacted");
-    }
-
-    #[test]
-    fn secrets_are_redacted_when_only_the_cloud_is_there() {
-        let q = "why does it fail? GITHUB_TOKEN=ghp_0123456789abcdefABCDEF";
-        let ctx = "export AWS_SECRET_ACCESS_KEY=abc";
-        let plan = plan_question(q, ctx, &cloud_council(), &seele_with(Backend::Claude { model: None }), 0.6);
-        assert!(matches!(plan.responder, Responder::Node(_)));
-        assert_eq!(plan.redacted, 2);
-        assert!(!plan.question.contains("ghp_0123") && !plan.context.contains("abc"));
     }
 
     #[test]

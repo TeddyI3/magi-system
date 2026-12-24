@@ -2,7 +2,9 @@
 //! copies one page of it takes only its parts.
 
 use crate::archive::PATCH;
-use crate::{Audit, Casting, Finding, Issue, Kind, Outcome, Plan, Report, Review, Tokens, Trial};
+use crate::audit::Extent;
+use crate::past::{self, Now, Past};
+use crate::{Audit, Casting, Course, Finding, Issue, Kind, Plan, Report, Review, Settled, Tokens, Trial};
 use magi_council::NodeId;
 use magi_council::seele::{Alarm, Ruling, routine};
 use std::fmt::Write as _;
@@ -13,6 +15,7 @@ use std::time::{Duration, SystemTime};
 pub struct Record<'a> {
     pub id: &'a str,
     pub kind: Kind,
+    pub course: Course,
     pub brief: &'a str,
     pub project: &'a Path,
     pub started: SystemTime,
@@ -25,6 +28,7 @@ pub struct Record<'a> {
     /// What all the calls cost together.
     pub tokens: Tokens,
     pub findings: &'a [Finding],
+    pub settled: &'a [Settled],
     pub plan: Option<&'a Plan>,
     pub report: Option<&'a Report>,
     /// Every review with its round.
@@ -43,6 +47,8 @@ pub enum Part {
     Casting,
     Agents,
     Exploration,
+    /// What the archangels lacked: the user's answers, and what magi did.
+    Settled,
     Plan,
     Work,
     Tests,
@@ -54,11 +60,12 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 12] = [
+    pub const ALL: [Part; 13] = [
         Part::Audit,
         Part::Casting,
         Part::Agents,
         Part::Exploration,
+        Part::Settled,
         Part::Plan,
         Part::Work,
         Part::Tests,
@@ -121,6 +128,10 @@ impl Record<'_> {
             Part::Casting => self.casting.into_iter().for_each(|c| casting(&mut s, c)),
             Part::Agents => list(&mut s, "Agents", self.agents.iter().cloned()),
             Part::Exploration => exploration(&mut s, self.findings),
+            Part::Settled => {
+                let line = |x: &Settled| format!("{} of {}: {}", x.angel.name(), x.node.name(), x.line());
+                list(&mut s, "Settled on the way", self.settled.iter().map(line));
+            }
             Part::Plan => self.plan.into_iter().for_each(|p| plan(&mut s, p)),
             Part::Work => work(&mut s, self.report),
             Part::Tests => self.trial.into_iter().for_each(|t| tests(&mut s, t)),
@@ -184,10 +195,14 @@ fn issues(s: &mut String, all: &[Issue]) {
     }
 }
 
-/// The result of an audit: what was found, who confirmed it, what was examined.
+/// The result of an audit: what was found, who confirmed it, what was known before, what
+/// was examined. What is to be mended comes first ([`crate::archive::found`] stops there).
 fn audit(s: &mut String, a: &Audit) {
     let _ = writeln!(s, "## Audit\n\n{}", a.headline());
     for (title, refuted) in [("Findings", false), ("Refuted", true)] {
+        if refuted {
+            known(s, "Known before", a.past.iter().filter(|p| p.now == Now::Still));
+        }
         let found: Vec<_> = a.found.iter().filter(|f| f.refuted() == refuted).collect();
         if found.is_empty() {
             continue;
@@ -201,9 +216,29 @@ fn audit(s: &mut String, a: &Audit) {
             let _ = writeln!(s, "- {}\n  - found by {}, {check}", issue(&f.issue), f.by.name());
         }
     }
+    known(s, "Gone", a.past.iter().filter(|p| p.now == Now::Gone));
+    known(s, "Set aside", a.past.iter().filter(|p| p.now == Now::Aside));
+    if let Some(untold) = past::untold(&a.past) {
+        let _ = writeln!(s, "\n### Not looked at again\n\n- {untold}: `magi --project` lists them");
+    }
     let _ = writeln!(s, "\n### Examined\n");
     for r in &a.reports {
-        let _ = writeln!(s, "- {} ({}): {}", r.area, r.by.name(), r.covered);
+        let _ = writeln!(s, "- **{}** {} ({}): {}", r.extent.label(), r.area, r.by.name(), r.covered);
+    }
+    for area in &a.missing {
+        let _ = writeln!(s, "- **{}** {area}: its auditor gave no report", Extent::Nothing.label());
+    }
+}
+
+/// Problems that were known, and what became of them.
+fn known<'a>(s: &mut String, title: &str, past: impl Iterator<Item = &'a Past>) {
+    for (i, p) in past.enumerate() {
+        if i == 0 {
+            let _ = writeln!(s, "\n### {title}\n");
+        }
+        let by = p.by.map(|id| format!(", says {}", id.name())).unwrap_or_default();
+        let note = if p.note.is_empty() { String::new() } else { format!(": {}", p.note) };
+        let _ = writeln!(s, "- {}\n  - {}{by}{note}", issue(&p.issue), p.now.label());
     }
 }
 
@@ -262,8 +297,9 @@ fn tests(s: &mut String, t: &Trial) {
         let _ = writeln!(s, "\n{}", t.covered);
     }
     issues(s, &t.found);
-    if let Outcome::Failed { lines, .. } = &t.outcome {
-        block(s, lines);
+    let output = t.output();
+    if !output.is_empty() {
+        block(s, &output);
     }
 }
 
@@ -304,17 +340,39 @@ fn files(s: &mut String, report: Option<&Report>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::needs::{How, Lack};
     use crate::review::Verdict;
+    use magi_angels::Angel;
     use magi_config::Trigger;
+
+    #[test]
+    fn what_nobody_looked_at_again_is_only_counted() {
+        let past =
+            |line: &str, now| Past { issue: crate::wire::issue(line).unwrap(), now, by: None, note: String::new() };
+        let known = vec![
+            past("M store.py:57 the file is readable by others", Now::Still),
+            past("L a.py:9 an old token is kept", Now::Gone),
+            past("H far.py:3 this audit is not about it", Now::Untold),
+        ];
+        let mut s = String::new();
+        audit(&mut s, &Audit { past: known, ..Audit::default() });
+        assert!(s.contains("### Known before\n\n- **medium** `store.py:57`") && !s.contains("far.py"), "{s}");
+        assert!(s.contains("\n- 1 problem, open as far as magi knows: `magi --project` lists them"), "{s}");
+        let found = crate::archive::found(&format!("# aud_261224 · x\n\n{s}"));
+        assert!(found.contains("store.py") && !found.contains("a.py:9") && !found.contains("as far as"), "{found}");
+    }
 
     #[test]
     fn a_page_takes_only_its_parts() {
         let review =
             Review { verdict: Verdict::Approve, summary: "It does what was asked.".into(), issues: Vec::new() };
         let alarm = Alarm { trigger: Trigger::Trouble, detail: "tests not run".into() };
+        let lack = Lack::Decision { question: "which name?".into(), options: vec!["slug".into()] };
+        let settled = Settled { angel: Angel::Gabriel, node: NodeId::Melchior, lack, how: How::Decided("slug".into()) };
         let r = Record {
             id: "dev_261218",
             kind: Kind::Dev,
+            course: Course::Create,
             brief: "add a slugify function",
             project: Path::new("/work/demo"),
             started: SystemTime::now(),
@@ -324,6 +382,7 @@ mod tests {
             agents: &["MICHAEL of MELCHIOR-1".to_string()],
             tokens: Tokens { input: 1200, cached: 0, output: 80 },
             findings: &[],
+            settled: &[settled],
             plan: None,
             report: None,
             reviews: &[(1, NodeId::Casper, review)],
@@ -339,5 +398,7 @@ mod tests {
         let whole = r.whole();
         assert!(whole.contains("| tokens | 1.2k in · 80 out |") && whole.contains(&page), "{whole}");
         assert!(whole.contains("## Agents") && whole.ends_with(" ready\n"), "{whole}");
+        let settled = "## Settled on the way\n\n- GABRIEL of MELCHIOR-1: which name? → slug\n";
+        assert!(whole.contains(settled), "{whole}");
     }
 }

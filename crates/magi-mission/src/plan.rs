@@ -2,6 +2,7 @@
 //! terminal, Michael or the reviewers. A large request may be split into parts, each one
 //! written by a Michael of its own, one after the other.
 
+use crate::needs::{self, Lack};
 use crate::wire;
 use magi_text as text;
 use serde_json::{Value, json};
@@ -21,11 +22,18 @@ pub struct Plan {
     pub approach: String,
     /// At least one, in the order in which they must be written.
     pub parts: Vec<Part>,
-    /// What could go wrong, or what the user should decide.
+    /// What could go wrong, or what the user should know.
     pub risks: Vec<String>,
+    /// What Gabriel could not settle by himself.
+    pub lacks: Vec<Lack>,
 }
 
 impl Plan {
+    /// Nothing to carry out: there was something to settle first.
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty() && self.approach.is_empty()
+    }
+
     pub fn steps(&self) -> usize {
         self.parts.iter().map(|p| p.steps.len()).sum()
     }
@@ -63,7 +71,7 @@ impl Plan {
     /// What the writer of part `i` needs: the approach, its own steps, the risks.
     pub fn part_text(&self, i: usize) -> String {
         let own: Vec<Part> = self.parts.get(i).cloned().into_iter().collect();
-        Plan { approach: self.approach.clone(), parts: own, risks: self.risks.clone() }.as_text()
+        Plan { approach: self.approach.clone(), parts: own, risks: self.risks.clone(), ..Plan::default() }.as_text()
     }
 }
 
@@ -82,9 +90,10 @@ pub fn schema() -> Value {
                     "additionalProperties": false
                 }
             },
-            "risks": list
+            "risks": list,
+            "lacks": list
         },
-        "required": ["approach", "parts", "risks"],
+        "required": ["approach", "parts", "risks", "lacks"],
         "additionalProperties": false
     })
 }
@@ -107,8 +116,9 @@ pub fn parse(raw: &str, max_parts: u8) -> Result<Plan, String> {
         }
     }
     let approach = text::one_line(v["approach"].as_str().unwrap_or(""), 800);
-    let plan = Plan { approach, parts, risks: wire::records(&v["risks"], MAX_ITEMS, 300) };
-    if plan.parts.is_empty() && plan.approach.is_empty() { Err("the plan is empty".into()) } else { Ok(plan) }
+    let risks = wire::records(&v["risks"], MAX_ITEMS, 300);
+    let plan = Plan { approach, parts, risks, lacks: needs::list(&v["lacks"]) };
+    if plan.is_empty() && plan.lacks.is_empty() { Err("the plan is empty".into()) } else { Ok(plan) }
 }
 
 #[cfg(test)]
@@ -131,6 +141,8 @@ mod tests {
         assert_eq!(p.files(), ["a.py", "b.py"]);
         assert_eq!(p.part_text(1), "Approach: small steps\n1. b.py:3 show f\nRisk: f may be slow", "its own part only");
         assert!(parse("{\"approach\":\"\",\"parts\":[],\"risks\":[]}", 3).is_err());
+        let asks = parse(r#"{"approach":"","parts":[],"risks":[],"lacks":["web: the limits"]}"#, 3).unwrap();
+        assert!(asks.is_empty() && asks.lacks == [Lack::Web("the limits".into())], "nothing to plan before that");
     }
 
     #[test]

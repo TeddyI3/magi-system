@@ -3,6 +3,7 @@
 //! they go to the council's page, with the mission page open they go there,
 //! otherwise to the command line.
 
+use super::entrance::Door;
 use super::view::{Ink, Seg};
 use super::{App, Lamp, NodeState};
 use magi_router::{self as router, Intent};
@@ -50,6 +51,7 @@ impl App {
         match key {
             Key::Ctrl('c') => match &self.running {
                 Some(r) => magi_shell::interrupt(r.pid),
+                None if self.editor.is_empty() => self.entrance.stop(),
                 None => self.editor.clear(),
             },
             Key::Ctrl('d') if self.editor.is_empty() => self.request_quit(),
@@ -79,6 +81,7 @@ impl App {
                 Some(m) => m.open = true,
                 None => self.open_last_mission(),
             },
+            Key::F(5) => self.further(),
             Key::Enter => self.submit(),
             _ => {}
         }
@@ -91,8 +94,10 @@ impl App {
         }
         // Terminals paste a newline as `\r`: here it is a new line, not a line rewritten
         // over the previous one (as `clean` reads it in a command's output).
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        magi_text::clean(&text).trim_end_matches('\n').chars().for_each(|c| self.editor.insert(c));
+        let text = magi_text::clean(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        let text = text.trim_end_matches('\n');
+        text.chars().for_each(|c| self.editor.insert(c));
+        self.entrance.pasted.push(text.to_string());
     }
 
     /// The interface tells how far the contents scroll, since it wraps the lines.
@@ -127,12 +132,14 @@ impl App {
             self.screen.log(vec![Seg::new("command running · Ctrl+C to interrupt it", Ink::Alert)]);
             return;
         }
-        let line = self.editor.submit();
+        let (line, pasted) = (self.editor.submit(), std::mem::take(&mut self.entrance.pasted));
+        let own = |request: &str| router::own_words(request, &pasted);
         // The lights of the last vote go out with the next command.
         for s in self.node_state.iter_mut().filter(|s| matches!(s, NodeState::Voted(_) | NodeState::Error)) {
             *s = NodeState::Idle;
         }
         self.suggestion = None;
+        self.entrance.next = None;
         if matches!(self.supervisor.lamp, Lamp::Passed | Lamp::Vetoed) {
             self.supervisor.lamp = Lamp::Asleep;
         }
@@ -140,11 +147,18 @@ impl App {
             Intent::Empty => self.echo(""),
             Intent::Ask(q) => {
                 self.echo(&line);
-                self.ask(q);
+                let own = own(&q);
+                self.enter(q, own, Door::Any);
             }
             Intent::Mission { brief, course } => {
                 self.echo(&line);
-                self.start_mission(brief, course);
+                match course {
+                    None => {
+                        let own = own(&brief);
+                        self.enter(brief, own, Door::Work);
+                    }
+                    asked => self.start_mission(brief, asked),
+                }
             }
             Intent::Base(request) => {
                 self.echo(&line);
@@ -153,6 +167,18 @@ impl App {
             Intent::Dispatch(request) => {
                 self.echo(&line);
                 self.dispatch(request);
+            }
+            Intent::Answer(said) => {
+                self.echo(&line);
+                self.answer_mission(&said);
+            }
+            Intent::Goal(said) => {
+                self.echo(&line);
+                self.goal(said);
+            }
+            Intent::Missed(said) => {
+                self.echo(&line);
+                self.missed(&said);
             }
             Intent::Bypass(cmd) => {
                 self.echo(&line);

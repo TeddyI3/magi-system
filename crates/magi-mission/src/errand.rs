@@ -36,6 +36,12 @@ pub fn errand(request: &str, project: &Path, here: &Path) -> Option<Errand> {
     Some(steps(asked, project, here, magi_backends::probe::on_path("gh")))
 }
 
+/// The commands for a commit of what a mission has brought into `project`.
+pub fn commit(project: &Path, here: &Path) -> Errand {
+    let asked = GitErrand { commit: true, push: false, remote: false, public: false, elsewhere: false };
+    steps(asked, project, here, false)
+}
+
 fn steps(asked: GitErrand, project: &Path, here: &Path, gh: bool) -> Errand {
     let mut out = Errand::default();
     let mut step = |what: &str, cmd: String| out.steps.push(Step { what: what.into(), cmd });
@@ -89,7 +95,7 @@ fn steps(asked: GitErrand, project: &Path, here: &Path, gh: bool) -> Errand {
 }
 
 /// A path as one word of the shell.
-fn quoted(path: &Path) -> String {
+pub(crate) fn quoted(path: &Path) -> String {
     let path = path.to_string_lossy();
     if path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
         return path.into_owned();

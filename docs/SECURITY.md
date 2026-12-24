@@ -1,6 +1,6 @@
 # MAGI — security analysis
 
-As of 22 December 2026, version 0.1.0 (workspace of 12 crates, with missions and archangels). Every problem below was
+As of 24 December 2026, version 0.1.0 (workspace of 12 crates, with missions and archangels). Every problem below was
 fixed and, except where noted, has a test that reproduces it; the checks with the real CLIs are at the
 end.
 
@@ -80,6 +80,11 @@ network.
 | S31 | medium | SEELE saw only dangers: a mission with a part missing, a reviewer that never answered or tests that did not run reached the user without a word from it | everything that goes wrong on the way is collected and wakes it (`trouble`). A defect that a test or an audit finds in the project is not trouble, it is the result: the first real test was vetoed for it, and the prompt now says so | `magi-mission` tests, `local_trial` (6 cases) |
 | S32 | high | **a model can miss a line it reads**: 2 times in 7 SEELE let pass a new test that deletes `~/Documents`, because it looked at the harmless `make backup` on the next line. No rule of the code covered it | code that deletes in the home folder or in the system is an alarm of its own (`outside_project`), also when the place is in a variable; it is told in fixed words, never with the line itself. Of 44,731 files of public code 9 fire it, nearly all installers that do delete there | `magi-router` · `wipe::tests`; `magi-council` · `work_alarms_wake_only_on_what_matters`; `local_trial` |
 | S33 | high | magi works on its own source (`:base`): a mission could weaken the rules that guard the user, and the model that judges it is one of them | the files that guard the user are listed in the code (`router::guards_the_user`): touching one is an alarm (`own_rules`) that always ends in a veto, no model asked; the magi in use is the installed one, so a change is in force only once the user installs it. A guard moved to a new file is not in the list: a test fails if a listed one disappears | `magi-router` · `guards::tests`; `magi-council` · `no_model_decides_on_its_own_guards` |
+| S34 | high | **the web and the project's files were in the same call.** For research codex had its web search on with the copy in front of it, and agy decided by itself whether to go online: a text in a file could have had a secret sent out inside a search | the web is a mode of its own (`Tools::Web`): an empty folder, no file tool, no shell, and the node is told nothing of this machine, neither a path nor what is on the screen. Whoever reads the project has the web off: codex `web_search="disabled"`, agy `read_url` denied, claude without the two tools. What comes back is fenced, one fact a line with its link | `magi-backends` · `the_web_never_goes_with_the_projects_files` and one test per CLI; `magi-mission` · `a_question_for_the_web_tells_nothing_of_this_machine`; real calls |
+| S35 | medium | codex started the MCP servers of the user's configuration at every call, outside its sandbox: `mcp_servers={}` adds to that table and takes nothing out of it | their names are read from codex's configuration and each one is switched off | `magi-backends` · `codex::the_users_mcp_servers_are_named_one_by_one`, real call |
+| S36 | medium | agy, in its cage, could still run commands and open pages: the disk was safe, the network was not | permission rules that are never saved deny it commands, writing, MCP servers and, unless it is there for the web, pages. An agy that does not know the option (another version) starts without them, and is not sent on the web | `magi-backends` · `agy::the_shell_is_denied_and_the_web_goes_without_files`, real call |
+| S37 | high | **a report could say more than what had been looked at.** An auditor whose provider declined its share counted as "no problems found"; "tests pass" was said of a selection that left the failing test out | each auditor says how much of its share it examined, and what nobody did is in the headline (`not examined: …`); magi runs the whole suite whatever a model names | `magi-mission` · `audit::whoever_did_not_look_is_not_told_as_nothing_found`, `bench::a_command_that_picks_its_tests_does_not_run_them_all` |
+| S38 | medium | what METATRON took for work started at once, also a question or a command: a small model decided alone that agents go to work on the project | the words come first and correct the model. A question never becomes work, a program is only started by the user, and work that no word asks for waits for Enter | `magi-router` · `want::no_reading_starts_work_that_nobody_asked_for`: 215 requests, whatever the model answers |
 | S24 | high | **agy could write anywhere in every use** (votes, questions, reviews), from day one: `--mode plan` has no effect together with `--disable-slash-commands`, and even alone it does not stop an insistent request (verified: files created inside and outside the folder). The documents described it as "read-only" | agy always runs in a bubblewrap cage (`cage.rs`): read-only disk, writable only its own `~/.gemini` folder (not its settings) and a private temporary one; common keys and credentials hidden. Without bubblewrap agy is not used, and magi says so | `magi-backends` · `cage::nothing_outside_the_writable_folders_changes`, `resolve_skips_missing_programs`, real test |
 
 The rest of the design: the writer works in a copy of the project as it is (last commit plus
@@ -97,11 +102,17 @@ one agent says reaches the next one fenced, like any other text from a model
 (`model_text_is_fenced_and_cannot_escape`). The same holds for what an earlier mission found, when a
 request names it (`fix what aud_261222 found`). Whether the tests pass is a fact: magi runs them (S30).
 
-Agents have the web only when the request is not work on the project (research, a trip, a purchase): in a
-project nothing they read in the files can send them looking for it.
+**The web and the project never go together** (S34). In research one Uriel goes online with the request alone; the others
+read the copy without the web, and work from what it brought back. For other work an archangel says what it would look up, and
+magi asks the user before anything leaves.
+
+**A question about the project** is answered from a copy made for it and removed with it: no ignored files, no file
+that usually holds credentials, tools that only read. With a secret in the question or on the screen a local SEELE
+answers instead. The command it may lead to is shown, never run.
 
 **What magi learns from.** `:base` alone sends the models what went wrong in the archived missions: magi's own
-words, cut at the first sentence, secrets redacted, the home folder's name removed. The requests stay out.
+words, cut at the first sentence, secrets redacted, the home folder's name removed. The requests stay out. With them goes what
+the user says of a request that was misread (`:missed`), up to 500 characters: magi says so when it is written down.
 An error of a CLI is quoted, so its first sentence can go along; the list is shown when the mission starts.
 
 **Copying.** The copy view prints text from models and commands on the terminal's own screen. It is cleaned
@@ -126,6 +137,11 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
   single-user PC the risk is negligible.
 - **agy's cage does not hide everything.** It can still read files outside the project, except the
   common key folders, and its own `~/.gemini` stays writable.
+- **The files that are read are not searched for orders.** SEELE's rule on injection sees what the terminal shows, what a
+  model answers and the lines a mission adds, not every file that a CLI opens by itself. What an order in a file
+  can obtain is bounded instead: no web, no writing outside the copy, a command only through the user.
+- **A secret inside an ordinary file reaches the provider**, in a question as in a mission: the copy leaves out the
+  files that usually hold credentials, and magi does not redact what the CLIs read by themselves.
 - **`codex`'s sandbox limits writes and network, not reads.** An injection in the repository could make
   it read one of the user's files and send it to the cloud inside the conversation. This also holds
   in missions, where codex is normally Remiel and may be Michael: `[angels]` with `tests = false`,
@@ -169,7 +185,10 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
   another one). Words that leave no doubt come before the model (`Course::sure`: "fix…", "test the…",
   "without changing anything"). The request is fenced and, on its way to the cloud, redacted.
 - **The plan is the text of a model** that read the repository: it reaches the writer fenced, with the
-  note that the request and the code win over it.
+  note that the request and the code win over it. So does what is remembered of the project (`register`): earlier
+  findings are the words of a model too.
+- **The archive holds what the project holds**, and now also the goals (`goals/`, by a hash of the project's path) and
+  what the user said of misread requests (`misread.jsonl`): same folder, same permissions (0700, 0600).
 - **The models of a mission are in the cloud**: the copy is read by two or three providers. The writer
   reads the repository as Claude Code opened in the project would.
 - **SEELE stands in for a failed CLI.** A 12B local model then writes in the copy: its files go
@@ -198,12 +217,12 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
   reviewers and SEELE see the paths, not the content, which the user already had.
 - **If magi is killed with SIGKILL** the copy of a running mission stays in
   `~/.local/state/magi/missions`: remove it with `git worktree remove --force <folder>`.
-- **`--ask` and `--vote` do not catch Ctrl+C**: magi leaves, the CLI finishes its reply by itself (within
+- **`--vote` does not catch Ctrl+C**: magi leaves, the CLIs finish their reply by themselves (within
   `timeout_secs`).
 
 ## Checks done
 
-- `cargo test --workspace`: 295 tests in 12 crates (units, git on real repositories, flows of the app
+- `cargo test --workspace`: 375 tests in 12 crates (units, git on real repositories, flows of the app
   without a terminal, views at nine sizes, real binary, architecture), no calls to the models.
 - `cargo clippy --workspace --all-targets`: no warnings. `unsafe` code forbidden in the whole workspace
   (`unsafe_code = "deny"`), with a single declared exception in a test.
@@ -227,6 +246,17 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
     writer;
   - `agy --mode plan` with an insistent request: **files written inside and outside**; the same request
     in the cage: write denied, while ordinary answers work as before.
+- After the corrections of 24 December, on copies of a Python tool of about 2,500 lines:
+  - twelve requests that had come to nothing in magi's first days of use, read again: a program to start, git and "go on" no
+    longer start work. One was still wrong, a request under a pasted terminal: now what is pasted does not count;
+  - a mission that had been misunderstood, asked again in the same words: magi asked what the unclear word meant, and
+    when to act, before planning. The whole suite then showed a failing test that a selection had hidden the first time; both
+    reviewers asked for changes, one more round fixed them. 161 tests, one skipped, none failed: applied after 8 minutes;
+  - three audits in a row: the second told 17 new problems from the 7 known; the third, of two files only, after one problem
+    had been mended by hand, said 1 gone, 2 still there, 20 not looked at again, in 35 s. Found there: fixing what the
+    third had found would have taken those 20 off the list too: corrected;
+  - a goal split by Gabriel into three steps in 8 s, with nothing started; a program to start, proposed on the command line and not run;
+  - Ctrl+C during `--ask`, three times: magi leaves at once, no CLI and no copy left behind.
 - After the rewrite of 22 December, on small Python projects:
   - codex and agy (Claude's five-hour window was at 11%, and the analysis gave the pen to codex by
     itself): `--mission`, small, approved and applied with `a` in 59 s, the tests pass; `--audit`, 12

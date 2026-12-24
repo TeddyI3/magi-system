@@ -17,8 +17,10 @@ pub struct Config {
     pub shell: String,
     /// Full-screen programs: they run with the real terminal, outside the TUI.
     pub interactive: Vec<String>,
-    /// Complexity threshold above which a question goes to MELCHIOR.
-    pub complexity_threshold: f32,
+    /// Counts no more: Metatron says how hard a question is. Still read, so that an old
+    /// file is not an error.
+    #[serde(rename = "complexity_threshold")]
+    pub old_threshold: Option<f32>,
     /// Longest wait for a reply from a CLI.
     pub timeout_secs: u64,
     pub nodes: Nodes,
@@ -306,6 +308,8 @@ pub struct MissionConfig {
     pub effort: String,
     /// Longest wait for each agent (Uriel has a shorter one).
     pub timeout_secs: u64,
+    /// May the archangels ask the user? Otherwise what they would do is taken, and told.
+    pub questions: bool,
     /// Where the working copies are made (absolute path). Default:
     /// `$XDG_STATE_HOME/magi/missions`, that is `~/.local/state/magi/missions`.
     pub dir: Option<PathBuf>,
@@ -313,7 +317,7 @@ pub struct MissionConfig {
 
 impl Default for MissionConfig {
     fn default() -> Self {
-        MissionConfig { plan: None, rounds: 2, effort: "auto".into(), timeout_secs: 900, dir: None }
+        MissionConfig { plan: None, rounds: 2, effort: "auto".into(), timeout_secs: 900, questions: true, dir: None }
     }
 }
 
@@ -558,7 +562,7 @@ impl Default for Config {
             ]
             .map(String::from)
             .to_vec(),
-            complexity_threshold: 0.6,
+            old_threshold: None,
             timeout_secs: 180,
             nodes: Nodes::default(),
             local_model: None,
@@ -610,6 +614,9 @@ impl Config {
     /// Problems that do not prevent starting but that the user must see.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
+        if self.old_threshold.is_some() {
+            out.push("complexity_threshold counts no more: Metatron says how hard a question is".into());
+        }
         for (owner, specs) in [
             ("MELCHIOR", self.expand(&self.nodes.melchior.backends)),
             ("BALTHASAR", self.expand(&self.nodes.balthasar.backends)),
@@ -739,6 +746,8 @@ mod tests {
         assert!(parse("[seele]\nenable = false").is_err());
         assert!(parse("[seele]\non_unavailble = \"allow\"").is_err());
         assert!(parse("[security]\nisolate_cli = false").is_ok());
+        let old = parse("complexity_threshold = 0.6").expect("a file from an earlier version");
+        assert!(old.warnings()[0].contains("counts no more"));
     }
 
     #[test]

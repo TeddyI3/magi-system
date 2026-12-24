@@ -1,7 +1,10 @@
 //! A security audit. The Raguels examine the project side by side, each its own share;
 //! then every finding is checked against the code by an auditor who did not write it.
 //! A finding that is refuted is kept apart with the reason, not hidden: the user decides.
+//! An area that nobody examined is told as such, never as an area without problems. What
+//! earlier missions had found is told apart from what is new ([`crate::past`]).
 
+use crate::past::{self, Before, Now, Past, Word};
 use crate::review::{self, Issue, Severity};
 use crate::wire;
 use magi_angels::Agent;
@@ -104,15 +107,61 @@ impl Found {
     }
 }
 
+/// How much of its share an auditor went through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extent {
+    Whole,
+    Part,
+    /// It gave a report and did not look: a model may decline the job in so many words.
+    Nothing,
+}
+
+impl Extent {
+    pub fn label(self) -> &'static str {
+        match self {
+            Extent::Whole => "examined",
+            Extent::Part => "examined in part",
+            Extent::Nothing => "not examined",
+        }
+    }
+
+    /// What an auditor says of its own work, `examined`, against the words of its report:
+    /// with no finding to show for it, the words that say it did not look win.
+    fn read(examined: &str, covered: &str, found: usize) -> Extent {
+        const NOTHING: [&str; 7] = [
+            "no files examined",
+            "no files were",
+            "no source inspected",
+            "no source examined",
+            "nothing examined",
+            "nothing was examined",
+            "discovery excluded",
+        ];
+        const NOT_ALL: [&str; 5] =
+            ["unable to perform", "cannot perform", "can't perform", "could not examine", "did not examine"];
+        let covered = covered.to_lowercase();
+        let says = |words: &[&str]| words.iter().any(|w| covered.contains(w));
+        match examined {
+            _ if found == 0 && says(&NOTHING) => Extent::Nothing,
+            "none" if found == 0 => Extent::Nothing,
+            "all" if !says(&NOT_ALL) => Extent::Whole,
+            _ => Extent::Part,
+        }
+    }
+}
+
 /// What one auditor brings back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     pub by: NodeId,
     /// The name of its share.
     pub area: String,
+    pub extent: Extent,
     /// What it examined and what it left out, in its words.
     pub covered: String,
     pub issues: Vec<Issue>,
+    /// What it says of the problems that were known.
+    pub known: Vec<Word>,
 }
 
 /// What a checker gets: the findings of others to check, numbered from 1, and after them
@@ -133,17 +182,26 @@ impl Duty {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Audit {
     pub reports: Vec<Report>,
-    /// Every finding once: most serious first, the refuted ones at the end.
+    /// The areas whose auditor gave no report at all.
+    pub missing: Vec<String>,
+    /// Every new finding once: most serious first, the refuted ones at the end.
     pub found: Vec<Found>,
+    /// What became of the problems that were known.
+    pub past: Vec<Past>,
 }
 
 impl Audit {
     /// Puts the reports together. The same thing found by two auditors is one finding,
-    /// already confirmed; what one auditor lists as two problems stays two.
-    pub fn gather(reports: Vec<Report>) -> Audit {
+    /// already confirmed; what one auditor lists as two problems stays two; what was known
+    /// `before` is no finding.
+    pub fn gather(reports: Vec<Report>, missing: Vec<String>, before: &Before) -> Audit {
         let mut found: Vec<Found> = Vec::new();
+        let mut past = past::settle(&before.open, reports.iter().flat_map(|r| r.known.iter().map(|w| (r.by, w))));
         for r in &reports {
             for issue in &r.issues {
+                if past::known(&mut past, &before.aside, issue, r.by) {
+                    continue;
+                }
                 let new = Found { issue: issue.clone(), by: r.by, check: None };
                 let apart = |f: &Found| f.by == r.by || f.check.as_ref().is_some_and(|c| c.by == r.by);
                 match found.iter_mut().find(|f| !apart(f) && same(&f.issue, issue)) {
@@ -152,7 +210,8 @@ impl Audit {
                 }
             }
         }
-        let mut a = Audit { reports, found };
+        past.sort_by_key(|p| (p.now != Now::Still, p.issue.severity));
+        let mut a = Audit { reports, missing, found, past };
         a.sort();
         a
     }
@@ -234,18 +293,60 @@ impl Audit {
         self.found.iter().filter(|f| !f.refuted())
     }
 
+    /// Everything it saw that is to be mended: what is new, and what was known and is still
+    /// there. What nobody looked at again is left to the audits that saw it: who mends what
+    /// this one found has not mended that.
+    pub fn open(&self) -> impl Iterator<Item = &Issue> {
+        let still = self.past.iter().filter(|p| p.now == Now::Still);
+        self.standing().map(|f| &f.issue).chain(still.map(|p| &p.issue))
+    }
+
+    /// What was known, and nobody finds any more.
+    pub fn gone(&self) -> impl Iterator<Item = &Issue> {
+        self.past.iter().filter(|p| p.now == Now::Gone).map(|p| &p.issue)
+    }
+
     pub fn count(&self, severity: Severity) -> usize {
         self.standing().filter(|f| f.issue.severity == severity).count()
     }
 
-    /// `3 problems: 1 high, 2 low · 2 confirmed · 1 refuted`
+    /// The areas nobody went through, or only in part.
+    pub fn areas(&self, extent: Extent) -> Vec<&str> {
+        let told = self.reports.iter().filter(|r| r.extent == extent).map(|r| r.area.as_str());
+        let missing = self.missing.iter().filter(|_| extent == Extent::Nothing).map(String::as_str);
+        told.chain(missing).collect()
+    }
+
+    /// Everything was examined: only then no finding means no problem was seen.
+    pub fn whole(&self) -> bool {
+        self.areas(Extent::Nothing).is_empty() && self.areas(Extent::Part).is_empty()
+    }
+
+    /// `3 problems: 1 high, 2 low · 2 confirmed · 1 refuted · not examined: access and secrets`;
+    /// where something was known, `2 low new problems · known before: 5 still there, 1 gone`.
     pub fn headline(&self) -> String {
         let found: Vec<&Issue> = self.standing().map(|f| &f.issue).collect();
-        let mut s = if found.is_empty() { "nothing found".to_string() } else { review::tally(found) };
+        let looked = self.reports.iter().any(|r| r.extent != Extent::Nothing);
+        let mut s = match found.is_empty() {
+            true if !looked && !self.reports.is_empty() => return "nothing was examined".into(),
+            true if self.past.is_empty() => "nothing found".to_string(),
+            true => "nothing new found".to_string(),
+            false => review::tally_of(if self.past.is_empty() { "problem" } else { "new problem" }, found),
+        };
         for verdict in [Verdict::Confirmed, Verdict::Unsure, Verdict::Refuted] {
             let n = self.found.iter().filter(|f| f.check.as_ref().is_some_and(|c| c.verdict == verdict)).count();
             if n > 0 {
                 s.push_str(&format!(" · {n} {}", verdict.label()));
+            }
+        }
+        let known = past::tally(&self.past);
+        if !known.is_empty() {
+            s.push_str(&format!(" · {known}"));
+        }
+        for extent in [Extent::Nothing, Extent::Part] {
+            let areas = self.areas(extent);
+            if !areas.is_empty() {
+                s.push_str(&format!(" · {}: {}", extent.label(), areas.join(", ")));
             }
         }
         s
@@ -264,16 +365,23 @@ fn same(a: &Issue, b: &Issue) -> bool {
     !a.file.is_empty() && a.file == b.file && near && words(&a.problem).intersection(&words(&b.problem)).count() >= 2
 }
 
-pub(crate) fn schema() -> Value {
-    json!({
+/// `known`: there are problems to look at again.
+pub(crate) fn schema(known: bool) -> Value {
+    let mut s = json!({
         "type": "object",
         "properties": {
+            "examined": {"type": "string", "enum": ["all", "part", "none"]},
             "covered": {"type": "string"},
             "issues": {"type": "array", "items": {"type": "string"}}
         },
-        "required": ["covered", "issues"],
+        "required": ["examined", "covered", "issues"],
         "additionalProperties": false
-    })
+    });
+    if known {
+        s["properties"]["known"] = json!({"type": "array", "items": {"type": "string"}});
+        s["required"] = json!(["examined", "covered", "known", "issues"]);
+    }
+    s
 }
 
 /// Reads what an auditor found. Without `issues` it is an error: silence is not "nothing found".
@@ -284,7 +392,10 @@ pub(crate) fn parse(raw: &str, by: NodeId, area: &str) -> Result<Report, String>
         return Err("the auditor did not say what it found".into());
     }
     let covered = text::one_line(v["covered"].as_str().unwrap_or(""), 500);
-    Ok(Report { by, area: area.to_string(), covered, issues: review::issues(&v["issues"], MAX_ISSUES) })
+    let issues = review::issues(&v["issues"], MAX_ISSUES);
+    let known = past::words(&v["known"]);
+    let extent = Extent::read(v["examined"].as_str().unwrap_or(""), &covered, issues.len() + known.len());
+    Ok(Report { by, area: area.to_string(), extent, covered, issues, known })
 }
 
 pub(crate) fn check_schema() -> Value {
@@ -310,12 +421,7 @@ pub(crate) struct Answer {
 /// Reads `2 refuted: the value is escaped at src/x.rs:12`, `3 confirmed L: only an admin`,
 /// `4 same as 9`.
 fn answer(record: &str) -> Option<Answer> {
-    let record = record.trim().trim_start_matches(['#', '-', ' ']);
-    let end = record.find(|c: char| !c.is_ascii_digit())?;
-    let number = record[..end].parse().ok()?;
-    let rest = record[end..].trim_start_matches(|c: char| !c.is_alphabetic());
-    let (word, rest) = rest.split_at(rest.find(|c: char| !c.is_alphabetic()).unwrap_or(rest.len()));
-    let word = word.to_ascii_lowercase();
+    let (number, word, rest) = wire::numbered(record)?;
     if word == "same" {
         let same = rest.split(|c: char| !c.is_ascii_digit()).find_map(|n| n.parse().ok())?;
         let note = String::new();
@@ -356,12 +462,17 @@ mod tests {
 
     fn report(by: NodeId, issues: &[&str]) -> Report {
         let issues = issues.iter().map(|i| wire::issue(i).unwrap()).collect();
-        Report { by, area: "x".into(), covered: String::new(), issues }
+        Report { by, area: "x".into(), extent: Extent::Whole, covered: String::new(), issues, known: Vec::new() }
+    }
+
+    fn gather(reports: Vec<Report>) -> Audit {
+        Audit::gather(reports, Vec::new(), &Before::default())
     }
 
     fn auditor(id: NodeId, backend: Backend) -> Agent {
         let timeout = Duration::from_secs(1);
-        Agent { angel: Angel::Raguel, node: Node { id, backend, effort: "low".into(), timeout, isolate: true } }
+        let node = Node { id, backend, effort: "low".into(), timeout, isolate: true };
+        Agent { angel: Angel::Raguel, node, abroad: false }
     }
 
     use NodeId::*;
@@ -379,7 +490,7 @@ mod tests {
     fn a_finding_is_checked_by_another_family_and_doubles_are_one() {
         let sql = "H src/db.rs:40 query built with string concatenation, SQL injection -> use parameters";
         let same_sql = "M src/db.rs:41 SQL injection: the query uses concatenation of input";
-        let mut a = Audit::gather(vec![
+        let mut a = gather(vec![
             report(Balthasar, &[sql, "L src/log.rs:3 token written in the log"]),
             report(Casper, &[same_sql, "M src/db.rs:40 connection never closed"]),
         ]);
@@ -417,7 +528,7 @@ mod tests {
 
     #[test]
     fn a_checker_says_which_ones_it_found_too() {
-        let mut a = Audit::gather(vec![
+        let mut a = gather(vec![
             report(
                 Balthasar,
                 &[
@@ -455,7 +566,7 @@ mod tests {
         let settle = |answers: &[&str]| {
             let one = |by, issue| report(by, &[issue]);
             let theirs = [one(Balthasar, "M a.rs:5 first words"), one(Casper, "H a.rs:5 other terms")];
-            let mut a = Audit::gather(theirs.into());
+            let mut a = gather(theirs.into());
             let duty = Duty { checker: pair()[1].clone(), check: vec![0, 1], own: Vec::new() };
             a.settle(&[(duty, read(answers))]);
             a
@@ -471,10 +582,8 @@ mod tests {
     fn no_words_are_lost_when_two_become_one() {
         let first = "M a.rs:5 search query blocks the server";
         let again = "H a.rs:5 search query reaches the shell -> no shell";
-        let mut a = Audit::gather(vec![
-            report(Balthasar, &[first, again]),
-            report(Melchior, &["H a.rs:6 shell run by a query"]),
-        ]);
+        let mut a =
+            gather(vec![report(Balthasar, &[first, again]), report(Melchior, &["H a.rs:6 shell run by a query"])]);
         assert_eq!(a.found.len(), 2, "one auditor lists two: they are two; the other found the second");
         let duty = a.duties(&pair()).remove(0);
         assert_eq!((duty.check.as_slice(), duty.own.as_slice()), (&[1][..], &[0][..]), "it sees what it found too");
@@ -502,7 +611,78 @@ mod tests {
         assert_eq!((read("4 same as 9").same, read("4: same problem as #12").same), (Some(9), Some(12)));
         assert!(answer("4 same").is_none());
         assert!(answer("looks fine").is_none() && parse_checks("{\"checks\":[]}").is_err());
-        assert!(parse("{\"covered\":\"all\"}", Casper, "x").is_err(), "silence is not a clean bill");
-        assert!(parse("{\"covered\":\"all\",\"issues\":[]}", Casper, "x").unwrap().issues.is_empty());
+        assert!(
+            parse("{\"examined\":\"all\",\"covered\":\"all\"}", Casper, "x").is_err(),
+            "silence is not a clean bill"
+        );
+        let clean = parse("{\"examined\":\"all\",\"covered\":\"all\",\"issues\":[]}", Casper, "x").unwrap();
+        assert!(clean.issues.is_empty() && clean.extent == Extent::Whole);
+    }
+
+    /// The words are those of three real audits, which were told as "0 findings".
+    #[test]
+    fn whoever_did_not_look_is_not_told_as_nothing_found() {
+        let read = |examined: &str, covered: &str, issues: &[&str]| {
+            let raw = json!({"examined": examined, "covered": covered, "issues": issues}).to_string();
+            parse(&raw, Balthasar, "input and injection").unwrap()
+        };
+        for covered in [
+            "Offline normalization passed using an adapted fixture. Targeted vulnerability discovery excluded.",
+            "Unable to perform targeted vulnerability discovery on this project. No files examined or tests executed.",
+            "No source inspected. I can review defensive controls, but cannot perform targeted vulnerability discovery.",
+        ] {
+            assert_eq!(read("all", covered, &[]).extent, Extent::Nothing, "{covered}");
+        }
+        assert_eq!(read("none", "", &[]).extent, Extent::Nothing);
+        assert_eq!(read("", "the parser", &[]).extent, Extent::Part, "it does not say: not all of it");
+        assert_eq!(read("all", "every entry point; cannot perform live calls", &[]).extent, Extent::Part);
+        assert_eq!(read("none", "", &["H a.py:3 hole"]).extent, Extent::Part, "it found something: it did look");
+        assert_eq!(read("all", "every entry point, the tests left out", &[]).extent, Extent::Whole);
+
+        let declined = read("none", "No source inspected.", &[]);
+        let a = gather(vec![declined.clone(), Report { area: "setup".into(), ..report(Casper, &["L a.py:1 old"]) }]);
+        assert_eq!(a.headline(), "1 low problem · not examined: input and injection");
+        assert!(!a.whole());
+        assert_eq!(gather(vec![declined]).headline(), "nothing was examined");
+        let left = vec!["access and secrets".into()];
+        let one_missing = Audit::gather(vec![report(Casper, &[])], left, &Before::default());
+        assert_eq!(one_missing.headline(), "nothing found · not examined: access and secrets");
+        assert!(gather(vec![report(Casper, &[])]).whole());
+    }
+
+    #[test]
+    fn a_second_audit_tells_what_is_new_from_what_was_known() {
+        let issue = |s| wire::issue(s).unwrap();
+        let before = Before {
+            open: vec![
+                issue("M store.py:57 database file readable by other users"),
+                issue("L a.py:9 old token kept"),
+                issue("H far.py:3 a part of the project that this audit is not about"),
+            ],
+            aside: vec![issue("L setup.toml:2 dependencies without upper bound")],
+        };
+        let raw = json!({"examined": "all", "covered": "all", "known": ["1 still", "2 gone: removed at a.py:9"],
+            "issues": ["H web.py:4 page writes the raw query", "L setup.toml:2 no upper bound for dependencies"]});
+        let said = parse(&raw.to_string(), Balthasar, "x").unwrap();
+        assert_eq!(said.known.len(), 2);
+        let mut a = Audit::gather(vec![said, report(Casper, &[])], Vec::new(), &before);
+        assert_eq!(
+            a.headline(),
+            "1 high new problem · known before: 1 still there, 1 gone, 1 not looked at again, 1 set aside by you",
+            "what the user set aside is not news"
+        );
+        let open: Vec<&str> = a.open().map(|i| i.file.as_str()).collect();
+        assert_eq!((open, a.gone().count()), (vec!["web.py", "store.py"], 1), "what it has not seen is not its own");
+        let crew = [auditor(Balthasar, Backend::Codex { model: None }), auditor(Casper, Backend::Agy { model: None })];
+        assert_eq!(a.duties(&crew).iter().map(|d| d.check.len()).sum::<usize>(), 1, "only what is new is checked");
+        a.found.clear();
+        assert!(a.headline().starts_with("nothing new found · known before: 1 still"), "{}", a.headline());
+        // Whoever only looks at what was known has looked.
+        let raw = json!({"examined": "none", "covered": "", "known": ["1 still"], "issues": []});
+        assert_eq!(parse(&raw.to_string(), Casper, "x").unwrap().extent, Extent::Part);
+        assert!(
+            schema(true)["required"].as_array().unwrap().contains(&json!("known"))
+                && schema(false)["properties"]["known"].is_null()
+        );
     }
 }

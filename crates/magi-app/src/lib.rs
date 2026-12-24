@@ -8,10 +8,13 @@
 //! - `input`: keys and submission
 //! - `builtins`: cd, export, unset, :nodes, :angels, :missions, :copy, :help
 //! - `deliberation`: the council's votes
-//! - `questions`: the `??` questions and their answers
+//! - [`entrance`]: the one way in, for `??` and `:mission`: an answer, a run, work taken up
+//!   again, a mission; and F5, one step further
+//! - `questions`: the answers, and the commands found for a run
 //! - `supervision`: SEELE (alarms and rulings)
 //! - [`dispatch`]: Metatron's analysis of who should do what (`:dispatch`)
 //! - [`mission`]: the missions (`:mission`, `:test`, `:audit`, F3, `:missions`) and their archive
+//! - [`memory`]: what magi remembers of the project (`:project`, `:goal`, `:missed`)
 //! - `guide`: the project's `MAGI.md`
 //! - [`copy`]: the text on screen without the rest (`:copy`, F4)
 
@@ -20,8 +23,10 @@ pub mod copy;
 mod deliberation;
 pub mod dispatch;
 pub mod editor;
+pub mod entrance;
 mod guide;
 mod input;
+pub mod memory;
 pub mod mission;
 mod questions;
 mod supervision;
@@ -29,10 +34,13 @@ pub mod view;
 
 pub use copy::Plain;
 pub use editor::LineEditor;
+pub use entrance::{Entrance, Next};
 pub use input::Key;
 pub use mission::{AgentRun, Mission, MissionMsg, Stage, Tab};
 
-use magi_angels::{Angel, Casting, Choir, Course};
+use dispatch::Weighed;
+use entrance::{Lead, RequestMsg};
+use magi_angels::{Angel, Choir, Course, Want};
 use magi_backends::{Place, Reply};
 use magi_config::Config;
 use magi_council::engine::Responder;
@@ -54,9 +62,9 @@ const MAX_LOG: usize = 200;
 pub enum Msg {
     Shell(ShellEvent),
     Vote { case_id: u32, node: NodeId, result: Result<(Vote, Reply), String>, place: Place },
-    Answer { by: Responder, question: String, context: String, result: Result<Reply, String>, place: Place },
+    Request { id: u32, msg: RequestMsg },
     Ruling { target: Target, alarms: Vec<Alarm>, result: Result<(Ruling, Reply), String>, place: Place },
-    Dispatch { request: String, result: Result<Box<Casting>, String> },
+    Dispatch { request: String, result: Result<Weighed, String> },
     Mission { id: u32, msg: MissionMsg },
 }
 
@@ -213,13 +221,20 @@ impl Screen {
 #[derive(Clone, Debug)]
 pub enum Mode {
     Command,
-    Question,
+    /// It goes in by the one entrance, with what its words leave no doubt about.
+    Ask(Option<Want>),
     /// With the course, when the user names it (`:test`, `:audit`).
     Mission(Option<Course>),
     /// A mission on magi itself.
     Base,
     /// Metatron's analysis alone.
     Dispatch,
+    /// To an archangel that has asked something.
+    Answer,
+    /// Something to get to in several missions.
+    Goal,
+    /// The user says that magi took a request for something else.
+    Missed,
     Bypass,
     /// The council will vote before it runs.
     Risky(Risk),
@@ -234,6 +249,7 @@ pub struct App {
     pub session: Session,
     pub screen: Screen,
     pub editor: LineEditor,
+    pub entrance: Entrance,
     pub usage: Usage,
     pub running: Option<Running>,
     pub running_since: Instant,
@@ -281,6 +297,7 @@ impl App {
             },
             screen: Screen { show_council: true, ..Screen::default() },
             editor: LineEditor::default(),
+            entrance: Entrance::default(),
             usage: Usage::default(),
             running: None,
             running_since: Instant::now(),
@@ -330,11 +347,22 @@ impl App {
 
     /// What Enter would do with the line as it is now.
     pub fn mode(&self) -> Mode {
+        let sure = |request: &str| {
+            let own = magi_router::own_words(request, &self.entrance.pasted);
+            magi_angels::sure(request, &own)
+        };
         match magi_router::classify(self.editor.text()) {
-            Intent::Ask(_) => Mode::Question,
+            Intent::Ask(request) => Mode::Ask(sure(&request)),
+            Intent::Mission { brief, course: None } => match sure(&brief) {
+                None | Some(Want::Work) => Mode::Mission(None),
+                less => Mode::Ask(less),
+            },
             Intent::Mission { course, .. } => Mode::Mission(course),
             Intent::Base(_) => Mode::Base,
             Intent::Dispatch(_) => Mode::Dispatch,
+            Intent::Answer(_) => Mode::Answer,
+            Intent::Goal(_) => Mode::Goal,
+            Intent::Missed(_) => Mode::Missed,
             Intent::Bypass(_) => Mode::Bypass,
             Intent::Shell { risk: Some(risk), .. } => Mode::Risky(risk),
             Intent::Shell { .. } | Intent::Empty => Mode::Command,
@@ -347,7 +375,9 @@ impl App {
             && !self.quit_armed
         {
             self.quit_armed = true;
-            let what = if m.running() {
+            let what = if m.again {
+                "is being fixed: leaving stops that, and keeps the copy as it was"
+            } else if m.running() {
                 "is running: leaving cancels it and removes its copy"
             } else {
                 "is waiting for your decision: leaving keeps its copy"
@@ -387,7 +417,10 @@ impl App {
 
     fn execute(&mut self, cmd: String) {
         let prog = magi_shell::program(&cmd);
-        if magi_shell::needs_terminal(&cmd, &self.cfg.interactive) {
+        // The command that magi has just found, with the user's data in it.
+        let lead = self.entrance.lead.take().filter(|l| magi_shell::same_start(&l.cmd, &cmd));
+        let typing = lead.as_ref().is_some_and(|l| l.typing);
+        if typing || magi_shell::needs_terminal(&cmd, &self.cfg.interactive) {
             self.screen.log(vec![Seg::new(format!("{prog} → real terminal"), Ink::Soft)]);
             self.pending_direct = Some(cmd);
             return;
@@ -397,6 +430,7 @@ impl App {
             Ok(r) => {
                 self.running = Some(r);
                 self.running_since = Instant::now();
+                self.entrance.running = lead.map(|l| Lead { cmd, ..l });
             }
             Err(e) => {
                 self.screen.say(format!("magi: cannot start {}: {e}", self.cfg.shell), Ink::Alert);
@@ -435,6 +469,11 @@ impl App {
                     }
                 }
                 self.session.branch = magi_git::branch(&self.session.cwd);
+                if let Some(l) = self.entrance.running.take() {
+                    let next = Next::Tell { request: l.request, cmd: l.cmd };
+                    self.screen.push(Row::one(format!("F5: {}", next.label()), Ink::Muted).note());
+                    self.entrance.next = Some(next);
+                }
             }
         }
     }
@@ -445,9 +484,7 @@ impl App {
             match msg {
                 Msg::Shell(e) => self.on_shell(e),
                 Msg::Vote { case_id, node, result, place } => self.on_vote(case_id, node, result, place),
-                Msg::Answer { by, question, context, result, place } => {
-                    self.on_answer(by, question, context, result, place)
-                }
+                Msg::Request { id, msg } => self.on_request(id, msg),
                 Msg::Ruling { target, alarms, result, place } => self.on_ruling(target, alarms, result, place),
                 Msg::Dispatch { request, result } => self.on_dispatch(request, result),
                 Msg::Mission { id, msg } => self.on_mission(id, msg),

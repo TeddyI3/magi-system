@@ -4,10 +4,11 @@ use super::{Mission, MissionMsg};
 use crate::view::{Ink, Row, Seg};
 use crate::{App, Msg};
 use magi_mission::archive::Archive;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
+/// How long magi waits, on leaving, for the CLIs to stop and the copies to go.
+const LEAVING: Duration = Duration::from_secs(8);
 /// How many missions that are over stay in memory with their whole view.
 const SHELF: usize = 40;
 
@@ -20,12 +21,14 @@ impl App {
     /// A mission is over: it goes to the archive, and to the shelf for F3.
     pub(super) fn shelve(&mut self, mut m: Mission, outcome: String) {
         let archive = self.archive();
+        let (brief, project) = (m.brief.clone(), m.project.clone());
         match m.close(outcome, archive.as_ref()) {
             Ok(()) if archive.is_none() => {}
             Ok(()) => self.screen.log(vec![Seg::new(format!("任務 {} archived · F3", m.label()), Ink::Soft)]),
             Err(e) => self.screen.say(format!("◆ mission not archived: {e}"), Ink::Alert),
         }
         self.put_away(m);
+        self.step_over(&brief, &project);
     }
 
     fn put_away(&mut self, m: Mission) {
@@ -95,6 +98,21 @@ impl App {
     /// Before leaving: a running mission is cancelled (and its copy removed), a
     /// ready one leaves its copy. Either way it is archived. Returns what to tell the user.
     pub fn shutdown(&mut self) -> Vec<String> {
+        self.entrance.stop();
+        let told = self.leave_mission();
+        // Whoever was answering stops, and takes its copy of the project away.
+        let deadline = Instant::now() + LEAVING;
+        while self.entrance.busy() && Instant::now() < deadline {
+            match self.rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(msg) => self.entrance.gone(&msg),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(_) => break,
+            }
+        }
+        told
+    }
+
+    fn leave_mission(&mut self) -> Vec<String> {
         let Some(mut m) = self.mission.take() else { return Vec::new() };
         let label = m.label();
         if let Some(worktree) = m.worktree.take() {
@@ -102,9 +120,9 @@ impl App {
             self.shelve(m, format!("left when magi closed: the copy stays in {}", path.display()));
             return vec![format!("magi: the copy of mission {label} stays in {}", path.display())];
         }
-        m.cancel.store(true, Ordering::Relaxed);
+        m.stop();
         // Wait for the thread to stop the CLI and remove the copy (a few seconds at most).
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + LEAVING;
         while Instant::now() < deadline {
             match self.rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(Msg::Mission { msg: MissionMsg::Done(result), .. }) => {
@@ -115,7 +133,16 @@ impl App {
                     self.shelve(m, "cancelled when magi closed".into());
                     return vec![format!("magi: mission {label} cancelled")];
                 }
-                Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                // It was one more round on a work that was ready: that work stays.
+                Ok(Msg::Mission { msg: MissionMsg::Again(done, _), .. }) => {
+                    let (report, worktree) = *done;
+                    m.restore(report);
+                    let path = worktree.keep();
+                    self.shelve(m, format!("left when magi closed: the copy stays in {}", path.display()));
+                    return vec![format!("magi: the copy of mission {label} stays in {}", path.display())];
+                }
+                Ok(msg) => self.entrance.gone(&msg),
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(_) => break,
             }
         }

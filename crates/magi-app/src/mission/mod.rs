@@ -1,8 +1,9 @@
 //! Missions in the app. `:mission request` (or `:test`, `:audit`) starts, in a thread, the
 //! copy of the project and [`magi_mission::run`]; the events feed the mission view (F3).
-//! At the end the user decides: apply, keep the copy, discard. Nothing enters the project
-//! by itself, and never as a commit. When no file changed (most audits, some tests) there
-//! is nothing to decide: the mission ends in its report.
+//! When an archangel asks something the mission waits: a digit in the view, or `:answer`.
+//! At the end the user decides: apply, keep the copy, discard, or have what is left fixed.
+//! Nothing enters the project by itself, and never as a commit. When no file changed (most
+//! audits, some tests) there is nothing to decide: the mission ends in its report.
 //!
 //! However it ends, a mission goes to the shelf and to the archive
 //! ([`magi_mission::archive`]) under its id (`dev_261218`): F3 opens the last one again,
@@ -27,11 +28,16 @@ use magi_council::seele::{Alarm, Ruling};
 use magi_mission::archive;
 use magi_mission::diff::{self, DiffLine};
 use magi_mission::record::{Part, Record};
+use magi_mission::register;
 use magi_mission::review::strictest;
-use magi_mission::{Casting, Course, Event, Finding, Kind, Plan, Report, Review, Tokens, Trial, Verdict, Worktree};
+use magi_mission::{
+    Brief, Casting, Course, Event, Finding, Kind, Left, Plan, Question, Report, Review, Settled, Tokens, Trial,
+    Verdict, Worktree,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant, SystemTime};
 
 /// How much of the diff the view holds, at most.
@@ -92,7 +98,7 @@ impl Tab {
         match self {
             Tab::Activity => &[Part::Activity],
             Tab::Angels => &[Part::Casting, Part::Agents],
-            Tab::Plan => &[Part::Plan, Part::Exploration],
+            Tab::Plan => &[Part::Settled, Part::Plan, Part::Exploration],
             Tab::Files => &[Part::Files],
             Tab::Review => &[Part::Audit, Part::Troubles, Part::Seele, Part::Tests, Part::Reviews, Part::Work],
             Tab::Diff => &[],
@@ -102,9 +108,15 @@ impl Tab {
 
 /// What arrives from the mission's thread.
 pub enum MissionMsg {
-    Prepared { copy: PathBuf, carried: magi_mission::Carried, created: bool },
+    Prepared {
+        copy: PathBuf,
+        carried: magi_mission::Carried,
+        created: bool,
+    },
     Event(Event),
     Done(Result<Box<(Report, Worktree)>, String>),
+    /// One more round on a work that was ready: if it did not go, the work is as it was.
+    Again(Box<(Report, Worktree)>, Result<(), String>),
 }
 
 /// An agent of the mission, at work or done.
@@ -169,6 +181,14 @@ pub struct Mission {
     /// What every call cost together, Metatron's and SEELE's aside.
     pub tokens: Tokens,
     pub findings: Vec<Finding>,
+    /// What an archangel asks: the mission waits for the user.
+    pub question: Option<Question>,
+    /// The answer Enter would give, from 0: at first what the archangel would do.
+    pub picked: usize,
+    /// Where the answer goes, as long as somebody may be waiting for one.
+    answers: Option<Sender<String>>,
+    /// What the archangels lacked, and how it was settled.
+    pub settled: Vec<Settled>,
     pub plan: Option<Plan>,
     /// The folder of the copy, once it exists.
     pub copy: Option<PathBuf>,
@@ -187,6 +207,10 @@ pub struct Mission {
     pub report: Option<Report>,
     /// The copy that holds the work, while the user decides.
     worktree: Option<Worktree>,
+    /// The request as the models read it, to take the work up again.
+    task: Option<Brief>,
+    /// The work was ready, and one more round is under way.
+    pub again: bool,
     pub diff: Vec<DiffLine>,
     /// The patch of a mission of an earlier session; otherwise it is in the report.
     patch: String,
@@ -226,6 +250,10 @@ impl Mission {
             agents: Vec::new(),
             tokens: Tokens::default(),
             findings: Vec::new(),
+            question: None,
+            picked: 0,
+            answers: None,
+            settled: Vec::new(),
             plan: None,
             copy: None,
             files: Vec::new(),
@@ -237,6 +265,8 @@ impl Mission {
             timeline: Vec::new(),
             report: None,
             worktree: None,
+            task: None,
+            again: false,
             diff: Vec::new(),
             patch: String::new(),
             open: false,
@@ -271,6 +301,32 @@ impl Mission {
         self.stage != Stage::Ready && self.closed.is_none()
     }
 
+    /// Stops it. Whoever was waiting for an answer waits no more.
+    fn stop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        (self.question, self.answers) = (None, None);
+    }
+
+    fn pick(&mut self, i: usize) {
+        if self.question.as_ref().is_some_and(|q| i < q.options.len()) {
+            self.picked = i;
+        }
+    }
+
+    /// The user has answered: the mission goes on.
+    fn answer(&mut self, answer: String) {
+        self.question = None;
+        if let Some(to) = &self.answers {
+            let _ = to.send(answer);
+        }
+    }
+
+    /// What one more round would do, once the work is ready and something stands in its way.
+    pub fn left(&self) -> Option<Left> {
+        let ready = self.stage == Stage::Ready && self.worktree.is_some();
+        self.report.as_ref().filter(|_| ready).and_then(Report::left)
+    }
+
     /// What it is for: as the user said, as Metatron understood, or something to make.
     pub fn course(&self) -> Course {
         let read = self.casting.as_ref().map(|c| c.reading.course);
@@ -289,16 +345,7 @@ impl Mission {
 
     /// The line that asks for it again.
     fn command(&self) -> String {
-        let word = match self.asked {
-            Some(Course::Test) => ":test",
-            Some(Course::Audit) => ":audit",
-            _ if magi_mission::base::is_magi(&self.project) => ":base",
-            _ => ":mission",
-        };
-        if self.brief == magi_mission::base::IMPROVE {
-            return word.to_string();
-        }
-        format!("{word} {}", self.brief)
+        register::command(self.asked, &self.project, &self.brief)
     }
 
     /// Does `job` with everything there is to tell about it.
@@ -308,6 +355,7 @@ impl Mission {
         job(&Record {
             id,
             kind: self.sort(),
+            course: self.course(),
             brief: &self.brief,
             project: &self.project,
             started: self.started_at,
@@ -317,6 +365,7 @@ impl Mission {
             agents: &agents,
             tokens: self.tokens,
             findings: &self.findings,
+            settled: &self.settled,
             plan: self.plan.as_ref(),
             report: self.report.as_ref(),
             reviews: &self.reviews,
@@ -360,8 +409,16 @@ impl Mission {
 
     /// How it went, in Markdown, without what led there: for whoever has no pages to turn.
     pub fn results(&self) -> String {
-        const RESULTS: [Part; 7] =
-            [Part::Audit, Part::Work, Part::Tests, Part::Reviews, Part::Troubles, Part::Seele, Part::Files];
+        const RESULTS: [Part; 8] = [
+            Part::Audit,
+            Part::Settled,
+            Part::Work,
+            Part::Tests,
+            Part::Reviews,
+            Part::Troubles,
+            Part::Seele,
+            Part::Files,
+        ];
         self.told("", |r| r.parts(&RESULTS))
     }
 

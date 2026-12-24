@@ -209,7 +209,7 @@ mod tests {
         let row = Row::one("word ".repeat(30), Ink::Soft)
             .gutter(Ink::Good)
             .hang(3)
-            .right(Seg::new("complexity 0.50", Ink::Muted));
+            .right(Seg::new("a short note", Ink::Muted));
         for width in 20..90 {
             for l in row_lines(&row, width) {
                 assert!(l.width() <= width, "{} > {width}: {l}", l.width());

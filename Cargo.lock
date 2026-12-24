@@ -722,9 +722,11 @@ name = "magi-backends"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "magi-text",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

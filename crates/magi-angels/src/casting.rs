@@ -4,13 +4,15 @@
 //!
 //! - to create: Uriel explores, Gabriel plans, Michael writes, Remiel tests, Raguel
 //!   reviews, Raphael (whoever wrote) fixes; a small request gets only Michael and Raguel;
+//!   when the answer is outside the project, a Uriel goes on the web: without one a
+//!   research does not even start;
 //! - to test: Remiel leads, and on more than a small request a Raguel checks the report;
 //! - to audit: several Raguels of different families, who then check each other's findings.
 
-use crate::advantage::{Analysis, Choice, Scales};
+use crate::advantage::{Analysis, Choice, SEARCHES, Scales};
 use crate::choir::Choir;
 use crate::reading::{self, Reading, Request, Size};
-use crate::{Agent, Angel, Crew, Difficulty};
+use crate::{Agent, Angel, Crew, Difficulty, Entry, Web};
 use magi_backends::quota::{self, Quota};
 use magi_config::{Config, Seat};
 use magi_council::Node;
@@ -39,22 +41,68 @@ pub fn cast(
     cancel: &AtomicBool,
 ) -> Result<Casting, String> {
     // The plans are read while Metatron thinks: nobody waits for them.
-    let (reading, quotas) = std::thread::scope(|s| {
+    let (mut reading, quotas) = std::thread::scope(|s| {
         let quotas = s.spawn(|| if cfg.metatron.quota { plans(nodes, cancel) } else { [None; 3] });
         let reading = reading::read(request, &choir.metatron, cancel);
         (reading, quotas.join().unwrap_or([None; 3]))
     });
-    let scales = Scales { nodes, quotas, kind: Some(reading.trade), difficulty: reading.difficulty, cfg, choir };
+    // What an earlier mission found comes along: the web only if the request cannot do without.
+    if request.recalled && reading.web == Web::Useful {
+        reading.web = Web::No;
+    }
+    let scales = Scales {
+        nodes,
+        quotas,
+        kind: Some(reading.trade),
+        web: reading.web,
+        shell: false,
+        difficulty: reading.difficulty,
+        cfg,
+        choir,
+    };
     let (mut crew, mut choices) = settle(&scales, reading.course, reading.size)?;
     if request.explored {
         crew.uriel.clear();
-        choices.retain(|c| c.angel != Angel::Uriel);
+        choices.retain(|c| c.angel != Angel::Uriel || c.job == SEARCHES);
     }
     Ok(Casting { crew, reading, analysis: Analysis { standing: scales.standing(), choices } })
 }
 
+/// Who answers a question, and why: whoever reads best, or whoever designs best when it takes
+/// some thought; on the web, whoever searches best. `quotas`: the plans, as far as they are
+/// known (a question does not wait for them). `failed`: who has tried in vain; whoever is on
+/// the same plan would too.
+pub fn answerer(
+    entry: &Entry,
+    nodes: &[Node; 3],
+    cfg: &Config,
+    choir: &Choir,
+    quotas: [Option<Quota>; 3],
+    failed: Option<&Agent>,
+) -> Result<(Agent, String), String> {
+    let (angel, difficulty) =
+        if entry.hard { (Angel::Gabriel, Difficulty::Medium) } else { (Angel::Uriel, Difficulty::Easy) };
+    let angel = if entry.web { Angel::Uriel } else { angel };
+    let scales = Scales { nodes, quotas, kind: None, web: Web::No, shell: false, difficulty, cfg, choir };
+    let choice = scales.choose(angel, entry.web, if failed.is_some() { nodes.len() } else { 1 }, &[]);
+    let other = |a: &Agent| failed.is_none_or(|f| plan_of(&a.node) != plan_of(&f.node));
+    let best = choice.seats.iter().map(|id| scales.agent(angel, entry.web, *id)).find(other);
+    // A model that opens no file can answer too: it knows their names, and says what it could
+    // not check.
+    let blind = || nodes.iter().filter(|n| !n.backend.is_mock()).map(|n| scales.agent(angel, false, n.id)).find(other);
+    let found = match best {
+        Some(agent) => Some((agent, choice.why)),
+        None if entry.web => return Err(scales.nobody_searches()),
+        None => blind().map(|agent| (agent, "nobody who opens files is free".to_string())),
+    };
+    let (mut agent, why) = found.ok_or("no node can answer: see magi --nodes")?;
+    // Somebody is waiting for it at the prompt: the time of an answer, not of a mission.
+    agent.node.timeout = Duration::from_secs(cfg.timeout_secs);
+    Ok((agent, failed.map_or(why, |f| format!("in place of {}, which failed", f.id().name()))))
+}
+
 /// What the plans behind the nodes have left, each CLI asked once, side by side.
-fn plans(nodes: &[Node; 3], cancel: &AtomicBool) -> [Option<Quota>; 3] {
+pub fn plans(nodes: &[Node; 3], cancel: &AtomicBool) -> [Option<Quota>; 3] {
     let mut families: BTreeMap<String, &Node> = BTreeMap::new();
     for n in nodes {
         families.entry(plan_of(n)).or_insert(n);
@@ -76,7 +124,16 @@ fn plan_of(n: &Node) -> String {
 
 /// The full crew when only the skills and the fixed seats decide.
 pub(crate) fn by_skill(nodes: &[Node; 3], cfg: &Config, choir: &Choir) -> Result<Crew, String> {
-    let scales = Scales { nodes, quotas: [None; 3], kind: None, difficulty: Difficulty::Medium, cfg, choir };
+    let scales = Scales {
+        nodes,
+        quotas: [None; 3],
+        kind: None,
+        web: Web::No,
+        shell: false,
+        difficulty: Difficulty::Medium,
+        cfg,
+        choir,
+    };
     settle(&scales, Course::Create, Size::Large).map(|(crew, _)| crew)
 }
 
@@ -86,15 +143,15 @@ fn settle(s: &Scales, course: Course, size: Size) -> Result<(Crew, Vec<Choice>),
     let a = s.cfg.angels.bounded();
     check_fixed_seats(s, course)?;
     let mut choices: Vec<Choice> = Vec::new();
-    let mut give = |angel: Angel, wanted: usize, doers: &[&Agent]| -> Vec<Agent> {
+    let mut seat = |angel: Angel, abroad: bool, wanted: usize, doers: &[&Agent]| -> Vec<Agent> {
         if wanted == 0 {
             return Vec::new();
         }
-        let mut choice = s.choose(angel, wanted, doers);
+        let mut choice = s.choose(angel, abroad, wanted, doers);
         if course == Course::Audit {
             choice.job = "audits";
         }
-        let agents: Vec<Agent> = choice.seats.iter().map(|id| s.agent(angel, *id)).collect();
+        let agents: Vec<Agent> = choice.seats.iter().map(|id| s.agent(angel, abroad, *id)).collect();
         if let Some(a) = agents.first().filter(|a| !a.is_mock()) {
             choice.why.push_str(&format!(" · {} effort", a.node.effort));
         }
@@ -106,13 +163,26 @@ fn settle(s: &Scales, course: Course, size: Size) -> Result<(Crew, Vec<Choice>),
     let mut crew = Crew { rounds: 1, parts: 1, ..Crew::empty() };
     match course {
         Course::Create => {
-            let scouts = if large { a.scouts } else { a.scouts.min(1) };
-            crew.uriel = give(Angel::Uriel, if small { 0 } else { scouts.into() }, &[]);
+            // When the answer is out there, one look at the project is enough.
+            let scouts = if large && s.web != Web::Needed { a.scouts } else { a.scouts.min(1) };
+            let searchers = match s.web {
+                Web::Needed if large => a.scouts.max(1),
+                Web::Needed => 1,
+                Web::Useful => a.scouts.min((!small).into()),
+                Web::No => 0,
+            };
+            let mut uriels = |abroad, wanted: u8| seat(Angel::Uriel, abroad, wanted.into(), &[]);
+            crew.uriel = uriels(false, if small { 0 } else { scouts });
+            crew.abroad = uriels(true, searchers);
+            if s.web == Web::Needed && crew.abroad.is_empty() {
+                return Err(s.nobody_searches());
+            }
+            let mut give = |angel, wanted, doers: &[&Agent]| seat(angel, false, wanted, doers);
             let plans = s.cfg.mission.plan.unwrap_or(!small);
             crew.gabriel = give(Angel::Gabriel, plans.into(), &[]).pop();
             let michael = give(Angel::Michael, 1, &[]).pop().ok_or(NO_WRITER)?;
             let raphael = match s.cfg.angels.raphael {
-                Seat::Auto => Agent { angel: Angel::Raphael, ..s.agent(Angel::Raphael, michael.id()) },
+                Seat::Auto => s.agent(Angel::Raphael, false, michael.id()),
                 _ => give(Angel::Raphael, 1, &[]).pop().ok_or(NO_WRITER)?,
             };
             crew.remiel = give(Angel::Remiel, (a.tests && !small).into(), &[&michael]).pop();
@@ -124,6 +194,7 @@ fn settle(s: &Scales, course: Course, size: Size) -> Result<(Crew, Vec<Choice>),
             crew.parts = if large { a.parts } else { 1 };
         }
         Course::Test => {
+            let mut give = |angel, wanted, doers: &[&Agent]| seat(angel, false, wanted, doers);
             crew.uriel = give(Angel::Uriel, if large { a.scouts.min(1).into() } else { 0 }, &[]);
             let remiel = give(Angel::Remiel, 1, &[]).pop().ok_or(NO_WRITER)?;
             crew.raguel = give(Angel::Raguel, (!small).into(), &[&remiel]);
@@ -131,7 +202,7 @@ fn settle(s: &Scales, course: Course, size: Size) -> Result<(Crew, Vec<Choice>),
         }
         Course::Audit => {
             let auditors = if large { a.auditors } else { a.auditors.min(2) };
-            crew.raguel = give(Angel::Raguel, auditors.into(), &[]);
+            crew.raguel = seat(Angel::Raguel, false, auditors.into(), &[]);
             // Whoever audits reads the project: a node that cannot is of no use here.
             crew.raguel.retain(|r| r.node.backend.reads_files() || r.is_mock());
             if crew.raguel.is_empty() {
@@ -169,7 +240,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::Kind;
     use NodeId::*;
-    use magi_backends::{Backend, Probe};
+    use magi_backends::{Backend, Probe, Tools};
     use magi_config::Skill;
     use magi_council::NodeId;
 
@@ -193,33 +264,38 @@ pub(crate) mod tests {
     }
 
     /// Percent left of each plan.
-    fn left(percent: [u8; 3]) -> [Option<Quota>; 3] {
-        percent.map(|p| Some(Quota { hours: Some(100 - p), week: Some(0) }))
+    pub(crate) fn left(percent: [u8; 3]) -> [Option<Quota>; 3] {
+        percent.map(|p| Some(Quota { hours: Some(100 - p), week: Some(0), ..Default::default() }))
     }
 
-    struct Case {
-        nodes: [Node; 3],
-        quotas: [Option<Quota>; 3],
-        kind: Kind,
-        cfg: Config,
+    pub(crate) struct Case {
+        pub nodes: [Node; 3],
+        pub quotas: [Option<Quota>; 3],
+        pub kind: Kind,
+        web: Web,
+        pub cfg: Config,
     }
 
     impl Case {
-        fn new(kind: Kind) -> Case {
-            Case { nodes: usual(), quotas: [None; 3], kind, cfg: Config::default() }
+        pub fn new(kind: Kind) -> Case {
+            Case { nodes: usual(), quotas: [None; 3], kind, web: kind.web(), cfg: Config::default() }
         }
 
-        fn settle(&self, course: Course, size: Size) -> Result<(Crew, Vec<Choice>), String> {
-            let choir = Choir::demo();
-            let scales = Scales {
+        pub fn scales<'a>(&'a self, choir: &'a Choir) -> Scales<'a> {
+            Scales {
                 nodes: &self.nodes,
                 quotas: self.quotas,
                 kind: Some(self.kind),
+                web: self.web,
+                shell: false,
                 difficulty: Difficulty::Medium,
                 cfg: &self.cfg,
-                choir: &choir,
-            };
-            settle(&scales, course, size)
+                choir,
+            }
+        }
+
+        pub fn settle(&self, course: Course, size: Size) -> Result<(Crew, Vec<Choice>), String> {
+            settle(&self.scales(&Choir::demo()), course, size)
         }
 
         fn crew(&self, course: Course, size: Size) -> Crew {
@@ -309,14 +385,93 @@ pub(crate) mod tests {
     fn nobody_explores_what_is_empty_or_already_known() {
         let (nodes, cfg, choir) =
             (usual().map(|n| Node { backend: Backend::Mock, ..n }), Config::default(), Choir::demo());
-        let scouts = |explored| {
-            let request =
-                Request { text: "an app for recipes", project: "0 files", asked: None, explored, itself: false };
+        let scouts = |text, explored, recalled| {
+            let request = Request { text, project: "0 files", asked: None, explored, recalled, itself: false };
             let c = cast(&request, &nodes, &cfg, &choir, &AtomicBool::new(false)).unwrap();
-            (c.crew.uriel.len(), c.analysis.choices.iter().any(|x| x.angel == Angel::Uriel), c.crew.gabriel.is_some())
+            let shown = c.analysis.choices.iter().filter(|x| x.angel == Angel::Uriel).count();
+            assert_eq!(shown, c.crew.uriel.len() + c.crew.abroad.len(), "the table shows who works");
+            (c.crew.uriel.len(), c.crew.abroad.len(), c.crew.gabriel.is_some())
         };
-        assert_eq!(scouts(false), (1, true, true));
-        assert_eq!(scouts(true), (0, false, true), "the plan is still worth it");
+        assert_eq!(scouts("an app for recipes", false, false), (1, 0, true));
+        assert_eq!(scouts("an app for recipes", true, false), (0, 0, true), "the plan is still worth it");
+        let study = "research the best formats for recipes";
+        assert_eq!(scouts(study, true, false), (0, 1, true), "an empty folder says nothing about the world");
+        assert_eq!(scouts(study, true, true), (0, 1, true), "a research goes back to the sources");
+        let notes = "learn how recipes are written";
+        assert_eq!((scouts(notes, true, false).1, scouts(notes, true, true).1), (1, 0), "already brought");
+    }
+
+    #[test]
+    fn a_research_sends_somebody_on_the_web() {
+        let count = |kind, size, scouts| {
+            let mut case = Case::new(kind);
+            case.cfg.angels.scouts = scouts;
+            let c = case.crew(Course::Create, size);
+            assert!(c.abroad.iter().all(|a| a.abroad && a.tools() == Tools::Web));
+            (c.uriel.len(), c.abroad.len())
+        };
+        assert_eq!(count(Kind::Res, Size::Small, 2), (0, 1), "without the web there is no answer");
+        assert_eq!(count(Kind::Res, Size::Normal, 2), (1, 1));
+        assert_eq!(count(Kind::Res, Size::Large, 2), (1, 2));
+        assert_eq!(count(Kind::Res, Size::Large, 0), (0, 1));
+        assert_eq!(count(Kind::Rnd, Size::Small, 2), (0, 0), "useful, not needed");
+        assert_eq!(count(Kind::Rnd, Size::Large, 2), (2, 1));
+        assert_eq!(count(Kind::Rnd, Size::Large, 0), (0, 0), "the user wants no scouts");
+        assert_eq!(count(Kind::Dev, Size::Large, 2), (2, 0));
+
+        let mut case = Case::new(Kind::Res);
+        case.quotas = left([90, 90, 1]);
+        let (crew, choices) = case.settle(Course::Create, Size::Normal).unwrap();
+        assert_ne!(ids(&crew.abroad), [Casper], "a search on a plan used up only fails");
+        assert_eq!(choices.iter().filter(|c| c.job == SEARCHES).count(), 1);
+    }
+
+    #[test]
+    fn a_question_goes_to_whoever_answers_it_best() {
+        let (cfg, choir) = (Config::default(), Choir::demo());
+        let asked = |web, hard| Entry { web, hard, ..Entry::question() };
+        let who = |nodes: &[Node; 3], entry: &Entry, quotas, failed: Option<&Agent>| {
+            answerer(entry, nodes, &cfg, &choir, quotas, failed).map(|(a, why)| (a.angel, a.id(), why))
+        };
+        let (angel, id, _) = who(&usual(), &asked(false, false), [None; 3], None).unwrap();
+        assert_eq!((angel, id), (Angel::Uriel, Casper), "whoever reads best");
+        let (angel, id, _) = who(&usual(), &asked(false, true), [None; 3], None).unwrap();
+        assert_eq!((angel, id), (Angel::Gabriel, Melchior), "some thought: whoever designs best");
+        let (angel, id, _) = who(&usual(), &asked(false, true), left([1, 90, 90]), None).unwrap();
+        assert!(angel == Angel::Gabriel && id != Melchior, "a plan that is used up answers nobody");
+
+        let first = answerer(&asked(false, false), &usual(), &cfg, &choir, [None; 3], None).unwrap().0;
+        assert_eq!(first.node.timeout, Duration::from_secs(cfg.timeout_secs), "somebody waits at the prompt");
+        let (_, id, why) = who(&usual(), &asked(false, false), [None; 3], Some(&first)).unwrap();
+        assert!(id != Casper && why == "in place of CASPER-3, which failed", "{why}");
+
+        // Only a command without files: it answers all the same, but it does not go on the web.
+        let argv = vec!["llm".to_string()];
+        let cmd =
+            Backend::Cmd { name: "llm".into(), spec: magi_backends::CommandSpec { argv, stdin: true, local: true } };
+        let blind = nodes([Backend::Mock, cmd, Backend::Mock]);
+        assert_eq!(who(&blind, &asked(false, false), [None; 3], None).unwrap().1, Balthasar);
+        assert!(who(&blind, &asked(true, false), [None; 3], None).is_err());
+    }
+
+    #[test]
+    fn a_research_without_anybody_for_the_web_does_not_start() {
+        let mut case = Case::new(Kind::Res);
+        case.nodes[0].backend = Backend::Ollama { model: "x".into() };
+        case.quotas = left([100, 0, 1]);
+        // Not a whole number of hours, so the clock is never a minute off while testing.
+        let soon = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 + 5400;
+        case.quotas[1] = Some(Quota { hours_end: Some(soon), ..case.quotas[1].unwrap() });
+        let err = case.settle(Course::Create, Size::Small).unwrap_err();
+        assert!(
+            err.starts_with("this request needs the web") && err.contains("MELCHIOR cannot search the web"),
+            "{err}"
+        );
+        let again = case.quotas[1].unwrap().starts_again_label(soon - 5400).unwrap();
+        assert!(err.contains(&format!("BALTHASAR has used up its plan (it starts again at {again})")), "{err}");
+        assert!(err.ends_with("CASPER has used up its plan"), "{err}");
+        case.web = Web::Useful;
+        assert!(case.crew(Course::Create, Size::Normal).abroad.is_empty(), "useful: the work goes on without");
     }
 
     #[test]
@@ -381,14 +536,7 @@ pub(crate) mod tests {
         let mut case = Case::new(Kind::Dev);
         case.quotas = left([71, 85, 92]);
         let choir = Choir::demo();
-        let scales = Scales {
-            nodes: &case.nodes,
-            quotas: case.quotas,
-            kind: Some(case.kind),
-            difficulty: Difficulty::Medium,
-            cfg: &case.cfg,
-            choir: &choir,
-        };
+        let scales = case.scales(&choir);
         let (_, choices) = settle(&scales, Course::Create, Size::Normal).unwrap();
         let analysis = Analysis { standing: scales.standing(), choices };
         let lines = analysis.lines(80);
@@ -409,19 +557,12 @@ pub(crate) mod tests {
     #[test]
     fn the_documents_show_the_table_the_code_makes() {
         let mut case = Case::new(Kind::Dev);
-        let week = |used| Some(Quota { hours: Some(0), week: Some(used) });
+        let week = |used| Some(Quota { hours: Some(0), week: Some(used), ..Default::default() });
         case.quotas = [left([71; 3])[0], week(15), week(8)];
         let probe =
             Probe { programs: ["claude", "codex", "agy"].map(String::from).to_vec(), ollama_models: None, cage: true };
         let choir = Choir::assemble(&case.cfg, &probe, &case.nodes);
-        let scales = Scales {
-            nodes: &case.nodes,
-            quotas: case.quotas,
-            kind: Some(case.kind),
-            difficulty: Difficulty::Medium,
-            cfg: &case.cfg,
-            choir: &choir,
-        };
+        let scales = case.scales(&choir);
         let (_, choices) = settle(&scales, Course::Create, Size::Normal).unwrap();
         let table = Analysis { standing: scales.standing(), choices }.lines(110).join("\n");
         for doc in ["README.md", "docs/SKILLS.md"] {

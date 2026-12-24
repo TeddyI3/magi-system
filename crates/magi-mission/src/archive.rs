@@ -3,14 +3,17 @@
 //!
 //! One folder a mission, named by its id: the kind's code and the local date,
 //! `dev_261218`, then `dev_261218_2` for a second one of that kind on the same day.
-//! Inside: `mission.json` (what the list shows), `report.md` (everything that
-//! happened, readable without magi) and `diff.patch` (the work, if any). Folders 0700,
-//! files 0600: the diff and the models' texts may hold what the project holds.
+//! Inside: `mission.json` (what the list shows, and what [`crate::register`] remembers),
+//! `report.md` (everything that happened, readable without magi) and `diff.patch` (the
+//! work, if any). Next to the missions: `goals/` ([`crate::goal`]) and `misread.jsonl`
+//! ([`crate::misread`]). Folders 0700, files 0600: the diff and the models' texts may hold
+//! what the project holds.
 
 pub use crate::record::Record;
 
-use crate::Report;
-use magi_angels::Kind;
+use crate::needs::{How, Settled};
+use crate::{Issue, Report};
+use magi_angels::{Course, Kind};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -39,7 +42,7 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// A mission in the list.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Entry {
     pub id: String,
     pub brief: String,
@@ -49,6 +52,17 @@ pub struct Entry {
     pub outcome: String,
     /// `2 files · +42 −0`, or empty without work.
     pub stat: String,
+    /// What it was for. Records before December 24th 2026 do not say.
+    pub course: Option<Course>,
+    /// The problems it met and did not mend, as the agents write them; `None` when the
+    /// record does not say.
+    pub open: Option<Vec<String>>,
+    /// Problems known before, that it no longer found.
+    pub gone: Vec<String>,
+    /// What the user answered on the way.
+    pub decided: Vec<String>,
+    /// Problems that the user does not want mended.
+    pub aside: Vec<String>,
 }
 
 /// A mission read back from the archive.
@@ -95,6 +109,8 @@ impl Archive {
         let folder = self.dir.join(r.id);
         private_dir(&self.dir, true).and_then(|()| private_dir(&folder, true)).map_err(|e| e.to_string())?;
         let stat = r.report.map(Report::stat).unwrap_or_default();
+        let wire = |all: Vec<Issue>| all.iter().map(Issue::wire).collect::<Vec<_>>();
+        let decided = |s: &&Settled| matches!(s.how, How::Decided(_));
         let meta = json!({
             "id": r.id,
             "kind": r.kind.code(),
@@ -104,6 +120,10 @@ impl Archive {
             "seconds": r.took.as_secs(),
             "outcome": r.outcome,
             "stat": stat,
+            "course": r.course.key(),
+            "open": wire(r.report.map(Report::open).unwrap_or_default()),
+            "gone": wire(r.report.map(Report::gone).unwrap_or_default()),
+            "decided": r.settled.iter().filter(decided).map(Settled::line).collect::<Vec<_>>(),
         });
         let patch = r.report.map(|rep| rep.snapshot.patch.clone()).unwrap_or_default();
         let write = |name: &str, bytes: &[u8]| private_file(&folder.join(name), bytes);
@@ -112,6 +132,26 @@ impl Archive {
             .and_then(|()| if patch.is_empty() { Ok(()) } else { write(PATCH, &patch) })
             .map_err(|e| format!("{}: {e}", folder.display()))?;
         Ok(folder)
+    }
+
+    /// Writes a small file next to the missions: a goal, what the user said of a request.
+    pub(crate) fn keep(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        let folder = path.parent().unwrap_or(&self.dir);
+        private_dir(&self.dir, true)
+            .and_then(|()| private_dir(folder, true))
+            .and_then(|()| private_file(path, bytes))
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Changes what the user set aside of what the mission `id` met.
+    pub(crate) fn amend(&self, id: &str, change: impl FnOnce(&mut Vec<String>)) -> Result<(), String> {
+        let path = self.dir.join(id).join(META);
+        let read = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut meta: Value = serde_json::from_str(&read).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut aside = self.entry(id).aside;
+        change(&mut aside);
+        meta["aside"] = json!(aside);
+        self.keep(&path, serde_json::to_string_pretty(&meta).unwrap_or_default().as_bytes())
     }
 
     /// Every mission, the newest first.
@@ -139,6 +179,10 @@ impl Archive {
         });
         let outcome = if meta.is_null() { "no record: magi closed before the end".into() } else { text("outcome") };
         let took = meta["seconds"].as_u64().map(Duration::from_secs);
+        let lines = |k: &str| {
+            let all = meta[k].as_array()?;
+            Some(all.iter().filter_map(|l| l.as_str().map(String::from)).collect::<Vec<_>>())
+        };
         Entry {
             id: id.to_string(),
             brief: text("brief"),
@@ -147,6 +191,11 @@ impl Archive {
             took,
             outcome,
             stat: text("stat"),
+            course: Course::from_key(&text("course")),
+            open: lines("open"),
+            gone: lines("gone").unwrap_or_default(),
+            decided: lines("decided").unwrap_or_default(),
+            aside: lines("aside").unwrap_or_default(),
         }
     }
 
@@ -181,8 +230,10 @@ pub(crate) fn found(report: &str) -> String {
     for part in report.split("\n## ").skip(1) {
         let title = part.lines().next().unwrap_or_default();
         if ["Audit", "Tests", "Reviews"].contains(&title) {
-            // What was refuted, or only looked at, is not to be fixed.
-            let end = ["\n### Refuted", "\n### Examined"].iter().filter_map(|t| part.find(t)).min();
+            // What was refuted, is gone, or was only looked at, is not to be fixed.
+            const OVER: [&str; 5] =
+                ["\n### Refuted", "\n### Gone", "\n### Set aside", "\n### Not looked at", "\n### Examined"];
+            let end = OVER.iter().filter_map(|t| part.find(t)).min();
             out.push(part[..end.unwrap_or(part.len())].trim_end());
         }
     }
@@ -248,6 +299,7 @@ mod tests {
         Record {
             id,
             kind: Kind::Dev,
+            course: Course::Create,
             brief: "add a slugify function",
             project,
             started: SystemTime::now(),
@@ -257,6 +309,7 @@ mod tests {
             agents: &[],
             tokens: Tokens::default(),
             findings: &[],
+            settled: &[],
             plan: None,
             report: None,
             reviews: &[],
@@ -304,6 +357,7 @@ mod tests {
         let stored = a.load(&id).unwrap();
         assert_eq!(stored.entry.outcome, "discarded");
         assert_eq!(stored.entry.brief, "add a slugify function");
+        assert_eq!((stored.entry.course, stored.entry.open), (Some(Course::Create), Some(Vec::new())));
         assert!(stored.report.starts_with(&format!("# {id} · development")));
         assert!(stored.report.contains("> add a slugify function"));
         assert!(stored.report.contains("copying the project at its last commit"));

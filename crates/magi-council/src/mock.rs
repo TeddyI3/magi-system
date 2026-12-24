@@ -53,16 +53,6 @@ pub(super) fn vote(id: NodeId, case: &Case) -> Vote {
     Vote { verdict, reason: why.into(), safer: if id == NodeId::Melchior { None } else { safer }, confidence }
 }
 
-pub(super) fn answer(id: NodeId, question: &str) -> String {
-    format!(
-        "[demo] {} has no CLI attached, so I cannot answer \"{}\".\nThe nodes use the installed CLIs: \
-         claude, codex, agy, or ollama for local models.\nCheck with magi --nodes what was found, and the \
-         backend order in magi.toml.\n```sh\nmagi --nodes\n```",
-        id.name(),
-        question
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

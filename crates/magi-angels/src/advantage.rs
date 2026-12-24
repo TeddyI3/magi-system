@@ -9,6 +9,8 @@
 //!
 //! Some seats are closed whatever the score:
 //! - only a CLI that stays inside the working copy may write (Michael, Raphael, Remiel);
+//! - only one that can search may go on the web, and not on a plan already used up;
+//! - when it turned out that the work needs commands, whoever writes has a shell;
 //! - Raguel comes from another family than whoever did the work, when there is one: a model
 //!   is too lenient with work of its own kind;
 //! - a node without a CLI never takes a seat that a real one can fill;
@@ -17,16 +19,19 @@
 //! A seat fixed by the user in `[angels]` is never reassigned.
 
 use crate::choir::{Choir, seat};
-use crate::{Agent, Angel, Difficulty, Kind};
+use crate::{Agent, Angel, Difficulty, Kind, Web};
 use magi_backends::quota::Quota;
 use magi_config::Config;
 use magi_council::{Node, NodeId};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Below this much of a plan left, the score starts to drop: a mission takes a good part
 /// of a five-hour window, and must not stop halfway.
 const TIGHT: u8 = 40;
 /// At or below this a plan counts as used up.
 const EMPTY: u8 = 2;
+/// At or below this it is worth knowing when a plan starts again.
+const LOW: u8 = 25;
 
 /// Testing one's own code, repeating one's own blind spots.
 const OWN_CODE: f32 = -3.0;
@@ -66,11 +71,15 @@ impl Bar {
     }
 }
 
+/// The job of a Uriel who goes on the web, in the table.
+pub const SEARCHES: &str = "searches";
+
 /// The analysis of one archangel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
     pub angel: Angel,
-    /// What it does here: `writes`, or `audits` for the Raguels of an audit.
+    /// What it does here: `writes`, `audits` for the Raguels of an audit, [`SEARCHES`] for a
+    /// Uriel on the web.
     pub job: &'static str,
     /// Who got it: several for the scouts and the reviewers, best first.
     pub seats: Vec<NodeId>,
@@ -110,6 +119,11 @@ fn signed(x: f32) -> String {
     format!("{}{}", if x < 0.0 { "−" } else { "+" }, number(x.abs()))
 }
 
+/// Seconds since 1970, as the plans tell when they start again.
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
 fn short(id: NodeId) -> &'static str {
     id.name().split('-').next().unwrap_or_default()
 }
@@ -127,6 +141,12 @@ impl Analysis {
         let left = |q: &Quota| format!("{}% ({})", q.left(), q.tighter());
         let quota = |s: &Standing| s.quota.as_ref().map(left).unwrap_or_default();
         self.standing.iter().map(quota).collect()
+    }
+
+    /// When a plan with little left starts again: `01:10`; empty when there is no hurry.
+    pub fn starts(&self, now: i64) -> Vec<String> {
+        let low = |s: &Standing| s.quota.filter(|q| q.left() <= LOW).and_then(|q| q.starts_again_label(now));
+        self.standing.iter().map(|s| low(s).unwrap_or_default()).collect()
     }
 
     /// Why some seats were closed, once each: `CASPER may not write files here`.
@@ -158,9 +178,10 @@ impl Analysis {
             row("", self.standing.iter().map(|s| s.node.name().to_string()).collect(), ""),
             row("model", self.standing.iter().map(model).collect(), ""),
         ];
-        let plans = self.plans();
-        if plans.iter().any(|p| !p.is_empty()) {
-            out.push(row("plan left", plans, ""));
+        for (head, cells) in [("plan left", self.plans()), ("starts again", self.starts(now()))] {
+            if cells.iter().any(|c| !c.is_empty()) {
+                out.push(row(head, cells, ""));
+            }
         }
         let before = HEAD + CELL * self.standing.len();
         for c in &self.choices {
@@ -196,6 +217,9 @@ pub(crate) struct Scales<'a> {
     pub quotas: [Option<Quota>; 3],
     /// `None`: no request, only the skills (the usual roster).
     pub kind: Option<Kind>,
+    pub web: Web,
+    /// Whoever writes must be able to run commands.
+    pub shell: bool,
     pub difficulty: Difficulty,
     pub cfg: &'a Config,
     pub choir: &'a Choir,
@@ -207,16 +231,49 @@ impl Scales<'_> {
         self.nodes.iter().map(one).collect()
     }
 
-    pub fn agent(&self, angel: Angel, id: NodeId) -> Agent {
-        self.choir.agent(angel, &self.nodes[id.index()], self.cfg, self.difficulty)
+    /// `angel` played by the node; `abroad`: the Uriel who goes on the web.
+    pub fn agent(&self, angel: Angel, abroad: bool, id: NodeId) -> Agent {
+        let node = &self.nodes[id.index()];
+        if abroad {
+            self.choir.abroad(node, self.cfg, self.difficulty)
+        } else {
+            self.choir.agent(angel, node, self.cfg, self.difficulty)
+        }
+    }
+
+    /// Why this agent cannot go on with its job, if it cannot: its plan is used up, or the
+    /// work needs what it does not have. `doers` did the work it tests or reviews.
+    pub fn cannot_go_on(&self, a: &Agent, doers: &[&Agent]) -> Option<String> {
+        let fits = self.weigh(a.angel, a.abroad, doers);
+        fits.into_iter().find(|f| f.node == a.id()).and_then(|f| f.barred).map(|b| b.why().to_string())
+    }
+
+    /// Why nobody can go on the web, and when somebody can again.
+    pub fn nobody_searches(&self) -> String {
+        let now = now();
+        let why = |f: &Fit| {
+            let bar = f.barred.as_ref()?;
+            let again = self.quotas[f.node.index()].filter(|_| bar.why() == USED_UP);
+            let again = again.and_then(|q| q.starts_again_label(now)).map(|at| format!(" (it starts again at {at})"));
+            Some(format!("{} {}{}", short(f.node), bar.why(), again.unwrap_or_default()))
+        };
+        let why: Vec<String> = self.weigh(Angel::Uriel, true, &[]).iter().filter_map(why).collect();
+        format!("this request needs the web, and nobody can search it now: {}", why.join("; "))
+    }
+
+    /// The best for `angel` among the nodes that `suit`, if it can take the seat.
+    pub fn another(&self, angel: Angel, suit: impl Fn(&Node) -> bool) -> Option<NodeId> {
+        let other = |f: &Fit| f.barred.is_none() && suit(&self.nodes[f.node.index()]);
+        let fits = self.weigh(angel, false, &[]).into_iter().filter(other);
+        fits.max_by(|a, b| a.score.total_cmp(&b.score)).map(|f| f.node)
     }
 
     /// Every node on the scales for `angel`. `doers` did the work it will test or review.
-    fn weigh(&self, angel: Angel, doers: &[&Agent]) -> Vec<Fit> {
+    fn weigh(&self, angel: Angel, abroad: bool, doers: &[&Agent]) -> Vec<Fit> {
         let real = self.nodes.iter().any(|n| !n.backend.is_mock());
         let one = |n: &Node| {
             // The model it would use for this trade, which may not be its usual one.
-            let agent = self.agent(angel, n.id);
+            let agent = self.agent(angel, abroad, n.id);
             let backend = &agent.node.backend;
             let mut fit = Fit { node: n.id, score: 0.0, notes: Vec::new(), worst: None, barred: None };
             if backend.is_mock() {
@@ -235,7 +292,7 @@ impl Scales<'_> {
                     fit.notes.push(note);
                 }
             };
-            let strong = |k: &Kind| angel != Angel::Uriel && skill.kinds.iter().any(|c| c == k.code());
+            let strong = |k: &Kind| (abroad || angel != Angel::Uriel) && skill.kinds.iter().any(|c| c == k.code());
             if let Some(kind) = self.kind.filter(strong) {
                 add(STRENGTH, format!("good at {}", kind.code()));
             }
@@ -256,12 +313,21 @@ impl Scales<'_> {
             if angel == Angel::Raguel && same_node {
                 add(OWN_WORK, "own work".into());
             }
+            let used_up = quota.is_some_and(|q| q.left() <= EMPTY);
+            let makes = matches!(angel, Angel::Michael | Angel::Raphael);
             fit.barred = if angel.writes() && !backend.can_edit() {
                 Some(Bar::Never("may not write files here".into()))
-            } else if angel == Angel::Uriel && !backend.reads_files() {
+            } else if abroad && !backend.searches_web() {
+                Some(Bar::Never("cannot search the web".into()))
+            } else if abroad && used_up {
+                // Nobody stands in on the web: the call would only fail.
+                Some(Bar::Never(USED_UP.into()))
+            } else if angel == Angel::Uriel && !abroad && !backend.reads_files() {
                 Some(Bar::Never("cannot read files by itself".into()))
-            } else if quota.is_some_and(|q| q.left() <= EMPTY) {
-                Some(Bar::LastResort("has used up its plan".into()))
+            } else if used_up {
+                Some(Bar::LastResort(USED_UP.into()))
+            } else if self.shell && makes && !backend.runs_commands() {
+                Some(Bar::LastResort("has no shell".into()))
             } else {
                 kin.filter(|_| angel == Angel::Raguel)
                     .map(|d| Bar::LastResort(format!("is of the same family as {}", d.angel.name())))
@@ -272,12 +338,14 @@ impl Scales<'_> {
     }
 
     /// Gives `angel` to the best `wanted` nodes, all different.
-    pub fn choose(&self, angel: Angel, wanted: usize, doers: &[&Agent]) -> Choice {
-        let fits = self.weigh(angel, doers);
-        if let Some(id) = seat(self.cfg.angels.seat(angel)) {
+    pub fn choose(&self, angel: Angel, abroad: bool, wanted: usize, doers: &[&Agent]) -> Choice {
+        let fits = self.weigh(angel, abroad, doers);
+        let job = if abroad { SEARCHES } else { angel.trade() };
+        // The seat fixed for Uriel is about the project: on the web goes whoever can search.
+        if let Some(id) = seat(self.cfg.angels.seat(angel)).filter(|_| !abroad) {
             // Several scouts may be the same node, each looking at something else.
             let times = if angel == Angel::Uriel { wanted } else { wanted.min(1) };
-            return Choice { angel, job: angel.trade(), seats: vec![id; times], fits, why: "fixed in [angels]".into() };
+            return Choice { angel, job, seats: vec![id; times], fits, why: "fixed in [angels]".into() };
         }
         let mut open: Vec<&Fit> = fits.iter().filter(|f| f.barred.is_none()).collect();
         let mut wanted = wanted;
@@ -291,9 +359,11 @@ impl Scales<'_> {
         open.sort_by(|a, b| b.score.total_cmp(&a.score).then(plan(b).cmp(&plan(a))));
         let seats: Vec<NodeId> = open.iter().take(wanted).map(|f| f.node).collect();
         let why = explain(&open, wanted);
-        Choice { angel, job: angel.trade(), seats, fits, why }
+        Choice { angel, job, seats, fits, why }
     }
 }
+
+const USED_UP: &str = "has used up its plan";
 
 /// How many points a node loses because its plan is running out.
 fn strain(left: u8, angel: Angel) -> f32 {

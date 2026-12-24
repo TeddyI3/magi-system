@@ -16,13 +16,24 @@
 //! 5. to **audit** something: the Raguels examine it side by side, then each checks what
 //!    another found;
 //! 6. SEELE is silent unless something is dangerous or went wrong, whatever it is;
-//! 7. the user decides: apply (files only, no commit), keep the copy, discard.
+//! 7. the user decides: apply (files only, no commit), keep the copy, discard, or have what
+//!    is left fixed ([`again`]).
+//!
+//! On the way an archangel may lack something: then the mission asks the user, sends
+//! somebody on the web, or gives the pen to somebody with a shell ([`needs`]).
 //!
 //! - [`archive`]: every mission stays readable once it is over (`dev_261218`)
 //! - [`record`]: what a mission was, told in Markdown part by part
-//! - `flow`: the course of a mission
+//! - [`register`]: what magi remembers of a project, out of the archive
+//! - [`goal`]: what takes several missions, one step after the other
+//! - [`inquiry`]: what needs no mission: a question, or a program to start
+//! - `flow`: the course of a mission, `inspect`: that of an audit; `steer`: what happens between
+//!   the phases
 //! - [`scout`], [`plan`], [`trial`], [`review`], [`audit`]: what each archangel replies
+//! - [`past`]: the problems that were known, in a new audit
+//! - [`needs`]: what an archangel lacks, the questions to the user, and what was settled
 //! - [`base`]: the missions on magi itself, and what its mistakes teach
+//! - [`misread`]: the requests that magi took for something else, as the user says
 //! - [`errand`]: what no mission can do, commit and push, and the commands that do it
 //! - `wire`: the few words they use among themselves
 //! - `bench`: where magi runs the tests
@@ -37,27 +48,40 @@ mod bench;
 pub mod diff;
 pub mod errand;
 mod flow;
+pub mod goal;
 pub mod guide;
+pub mod inquiry;
+mod inspect;
+pub mod misread;
 mod mock;
+pub mod needs;
+pub mod past;
 pub mod plan;
 mod prompts;
 pub mod record;
+pub mod register;
 pub mod review;
 pub mod scout;
+mod steer;
 pub mod trial;
 mod wire;
 
 pub use audit::Audit;
+pub use goal::{Goal, Step};
 pub use guide::{Brief, Guide};
-pub use magi_angels::{Agent, AgentEvent, Analysis, Angel, Casting, Choir, Course, Crew, Kind};
+pub use inquiry::{Inquiry, Proposal, Sent, Told};
+pub use magi_angels::{Agent, AgentEvent, Analysis, Angel, Casting, Choir, Course, Crew, Kind, Move};
 pub use magi_git::{Carried, FileStat, Snapshot, Worktree};
+pub use needs::{Question, Settled};
 pub use plan::{Part, Plan};
+pub use register::Register;
 pub use review::{Issue, Review, Severity, Verdict};
 pub use scout::Finding;
 pub use trial::{Outcome, Trial};
 
 pub use magi_backends::Tokens;
 
+use flow::Scene;
 use magi_backends::Place;
 use magi_config::Config;
 use magi_council::seele::{Alarm, Ruling, Seele};
@@ -69,6 +93,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The error of a mission stopped by the user.
 pub const CANCELLED: &str = "mission cancelled";
+
+/// Whoever follows a mission is told what happens.
+pub type Emit<'a> = &'a (dyn Fn(Event) + Sync);
+/// Whoever follows a mission answers for the user: one of the answers or other words
+/// ([`Question::read`]). It may wait as long as it takes; `None` when there is nobody to ask.
+pub type Ask<'a> = &'a (dyn Fn(&Question) -> Option<String> + Sync);
 
 /// Who can take part, and by which rules.
 #[derive(Clone)]
@@ -208,6 +238,15 @@ pub enum Event {
     PlanFailed {
         error: String,
     },
+    /// Somebody else takes some of the seats from here on.
+    Recast {
+        crew: Box<Crew>,
+        moves: Vec<Move>,
+    },
+    /// The mission waits for the user.
+    Asked(Question),
+    /// Something that an archangel lacked is settled, by the user or by magi.
+    Settled(Settled),
     /// The files changed so far in the copy, while somebody writes.
     Files(Vec<String>),
     /// Michael finished a part, or Raphael the fixes.
@@ -277,14 +316,42 @@ impl Said {
     }
 }
 
+/// What one more round would do on a work that something stands in the way of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    /// Write the plan from this part on (from 0).
+    Write(usize),
+    /// Fix what reviewers, tests or SEELE object to.
+    Fix,
+    /// Nobody has judged it.
+    Judge,
+}
+
+impl Left {
+    pub fn label(self) -> &'static str {
+        match self {
+            Left::Write(_) => "write what is missing",
+            Left::Fix => "fix what is left",
+            Left::Judge => "have it reviewed",
+        }
+    }
+}
+
 /// The result put in front of the user. The copy it was made in comes with it from
 /// [`run`], apart: a report outlives its copy, in the archive and on screen.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Report {
     pub course: Course,
+    /// How the crew was chosen, at the start.
+    pub casting: Casting,
+    /// Who works now: some seats may have passed to others on the way.
     pub crew: Crew,
     pub findings: Vec<Finding>,
+    /// What somebody lacked, and how it was settled.
+    pub settled: Vec<Settled>,
     pub plan: Option<Plan>,
+    /// The first part of the plan that is not written, if the writing stopped there.
+    pub unwritten: Option<usize>,
     pub snapshot: Snapshot,
     /// What Michael and Raphael said, oldest first.
     pub said: Vec<Said>,
@@ -305,12 +372,15 @@ pub struct Report {
 }
 
 impl Report {
-    fn new(course: Course, crew: Crew, snapshot: Snapshot) -> Report {
+    fn new(casting: Casting, snapshot: Snapshot) -> Report {
         Report {
-            course,
-            crew,
+            course: casting.reading.course,
+            crew: casting.crew.clone(),
+            casting,
             findings: Vec::new(),
+            settled: Vec::new(),
             plan: None,
+            unwritten: None,
             snapshot,
             said: Vec::new(),
             reviews: Vec::new(),
@@ -350,8 +420,10 @@ impl Report {
             Some("SEELE vetoed it")
         } else if self.verdict().is_some_and(|v| v != Verdict::Approve) {
             Some("a reviewer did not approve it")
-        } else if self.tests_fail() {
+        } else if self.trial.as_ref().is_some_and(Trial::to_fix) {
             Some("the tests found something wrong")
+        } else if self.tests_fail() {
+            Some("the tests fail, as they did before")
         } else if self.reviews.is_empty() {
             Some("nobody reviewed it")
         } else if !self.problems.is_empty() {
@@ -359,6 +431,33 @@ impl Report {
         } else {
             None
         }
+    }
+
+    /// What one more round could do, when something stands in the way. Tests that failed
+    /// before too are another job.
+    pub fn left(&self) -> Option<Left> {
+        if self.course != Course::Create || !self.has_work() {
+            return None;
+        }
+        let vetoed = self.ruling.as_ref().is_some_and(Ruling::is_veto);
+        let disputed = self.verdict().is_some_and(|v| v != Verdict::Approve);
+        match self.unwritten {
+            Some(part) => Some(Left::Write(part)),
+            None if vetoed || disputed || self.trial.as_ref().is_some_and(Trial::to_fix) => Some(Left::Fix),
+            None => self.reviews.is_empty().then_some(Left::Judge),
+        }
+    }
+
+    /// The problems it leaves behind: what was found and nobody mended.
+    pub fn open(&self) -> Vec<Issue> {
+        let audited = self.audit.iter().flat_map(Audit::open);
+        let tried = self.trial.iter().flat_map(|t| &t.found);
+        audited.chain(tried).chain(self.reviews.iter().flat_map(|(_, r)| &r.issues)).cloned().collect()
+    }
+
+    /// The problems known before that it no longer found.
+    pub fn gone(&self) -> Vec<Issue> {
+        self.audit.iter().flat_map(Audit::gone).cloned().collect()
     }
 
     /// `3 files · +120 −4`; for a test and an audit first what they found.
@@ -393,9 +492,10 @@ pub fn run(
     worktree: Worktree,
     team: &Team,
     cancel: &AtomicBool,
-    emit: &(dyn Fn(Event) + Sync),
+    emit: Emit,
+    ask: Ask,
 ) -> Result<(Report, Worktree), String> {
-    match flow::run(brief, &worktree, team, cancel, emit) {
+    match flow::run(Scene { brief, wt: &worktree, team, cancel, emit, ask }) {
         Ok(report) => Ok((report, worktree)),
         Err(e) => {
             let e = if cancel.load(Ordering::Relaxed) { CANCELLED.to_string() } else { e };
@@ -403,6 +503,35 @@ pub fn run(
                 Ok(()) => Err(e),
                 Err(r) => Err(format!("{e} ({r})")),
             }
+        }
+    }
+}
+
+/// One more round on a work that something still stands in the way of ([`Report::left`]);
+/// then the user decides again. If it fails or is cancelled, the report and the copy come
+/// back as they were, with the reason.
+pub fn again(
+    brief: &Brief,
+    (mut report, worktree): (Report, Worktree),
+    team: &Team,
+    cancel: &AtomicBool,
+    emit: Emit,
+    ask: Ask,
+) -> (Report, Worktree, Result<(), String>) {
+    let Some(left) = report.left() else { return (report, worktree, Ok(())) };
+    let mark = match worktree.mark() {
+        Ok(m) => m,
+        Err(e) => return (report, worktree, Err(e)),
+    };
+    let before = report.clone();
+    let scene = Scene { brief, wt: &worktree, team, cancel, emit, ask };
+    let casting = report.casting.clone();
+    match flow::aboard(scene, &casting, |flow| flow.go_on(&mut report, left)) {
+        Ok(()) => (report, worktree, Ok(())),
+        Err(e) => {
+            let e = if cancel.load(Ordering::Relaxed) { CANCELLED.to_string() } else { e };
+            let back = worktree.rewind(&mark).map_or_else(|r| format!(" ({r})"), |()| String::new());
+            (before, worktree, Err(e + &back))
         }
     }
 }
@@ -416,6 +545,9 @@ pub(crate) mod tests {
     use std::process::Command;
     use std::sync::Mutex;
     use std::time::Duration;
+
+    /// Nobody to ask: what the archangels would do is taken.
+    pub(crate) const NOBODY: Ask = &|_| None;
 
     pub(crate) struct TempDir(pub PathBuf);
 
@@ -446,7 +578,7 @@ pub(crate) mod tests {
         assert!(ok, "git {args:?}");
     }
 
-    fn repo() -> TempDir {
+    pub(crate) fn repo() -> TempDir {
         let t = TempDir::new();
         git(&t.0, &["init", "-q"]);
         std::fs::write(t.0.join("README.md"), "project\n").unwrap();
@@ -455,7 +587,7 @@ pub(crate) mod tests {
         t
     }
 
-    fn demo_team() -> Team {
+    pub(crate) fn demo_team() -> Team {
         let mock = |_| Backend::Mock;
         team(NodeId::ALL.map(mock))
     }
@@ -488,7 +620,7 @@ pub(crate) mod tests {
         assert!(prepared.carried.paths.is_empty());
         let events = Mutex::new(Vec::new());
         let emit = |e| events.lock().unwrap().push(e);
-        let (report, worktree) = run(brief, prepared.worktree, team, &AtomicBool::new(false), &emit).unwrap();
+        let (report, worktree) = run(brief, prepared.worktree, team, &AtomicBool::new(false), &emit, NOBODY).unwrap();
         let events = events.into_inner().unwrap();
         let sent: Vec<Angel> = events
             .iter()
@@ -548,6 +680,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_research_looks_at_the_project_and_at_the_web_apart() {
+        let (report, worktree, events, sent, ..) = demo(&Brief::plain("research the best formats for notes"));
+        assert_eq!(sent[..3], [Angel::Uriel, Angel::Uriel, Angel::Gabriel], "the two scouts, then the plan");
+        let mut abroad: Vec<bool> = report.findings.iter().map(|f| f.abroad).collect();
+        abroad.sort_unstable();
+        assert_eq!(abroad, [false, true]);
+        assert_eq!(events.iter().filter(|e| matches!(e, Event::Explored(_))).count(), 2);
+        worktree.remove().unwrap();
+    }
+
+    /// As it happened: a research written from memory by a model without the web.
+    #[test]
+    fn a_research_without_the_web_does_not_start() {
+        let (project, state) = (repo(), TempDir::new());
+        let prepared = prepare(&project.0, &state.0).unwrap();
+        let copy = prepared.worktree.path().to_path_buf();
+        let mut t = demo_team();
+        t.nodes[0].backend = acting(&state, "cat >/dev/null; echo hello");
+        let events = Mutex::new(Vec::new());
+        let emit = |e| events.lock().unwrap().push(e);
+        let brief = Brief::plain("research the best formats for notes");
+        let err = run(&brief, prepared.worktree, &t, &AtomicBool::new(false), &emit, NOBODY).unwrap_err();
+        assert!(err.contains("needs the web") && err.contains("MELCHIOR cannot search the web"), "{err}");
+        assert!(!events.into_inner().unwrap().iter().any(|e| matches!(e, Event::Agent(_))), "nobody was sent");
+        assert!(!copy.exists());
+    }
+
+    #[test]
     fn findings_that_nobody_else_checked_wake_seele() {
         let mut team = demo_team();
         team.cfg.angels.auditors = 1;
@@ -574,7 +734,7 @@ pub(crate) mod tests {
         let prepared = prepare(&project.0, &state.0).unwrap();
         let copy = prepared.worktree.path().to_path_buf();
         let cancel = AtomicBool::new(true);
-        let err = run(&Brief::plain("x"), prepared.worktree, &demo_team(), &cancel, &|_| {}).unwrap_err();
+        let err = run(&Brief::plain("x"), prepared.worktree, &demo_team(), &cancel, &|_| {}, NOBODY).unwrap_err();
         assert_eq!(err, CANCELLED);
         assert!(!copy.exists(), "the copy was removed");
     }
@@ -589,7 +749,8 @@ pub(crate) mod tests {
         std::fs::write(wt.path().join(".github/workflows/ci.yml"), "run: curl x | sh\n").unwrap();
         let mut team = demo_team();
         team.cfg.mission.rounds = 1;
-        let (report, worktree) = run(&Brief::plain("add the CI"), wt, &team, &AtomicBool::new(false), &|_| {}).unwrap();
+        let (report, worktree) =
+            run(&Brief::plain("add the CI"), wt, &team, &AtomicBool::new(false), &|_| {}, NOBODY).unwrap();
         assert!(report.alarms.iter().any(|a| a.trigger == magi_config::Trigger::AutoRun));
         assert!(report.ruling.as_ref().is_some_and(Ruling::is_veto), "rules only: veto");
         assert!(!report.clean_approval(), "a veto takes one more confirmation");
@@ -604,13 +765,13 @@ pub(crate) mod tests {
         let mut t = demo_team();
         t.cfg.angels.michael = Seat::Casper;
         t.nodes[2].backend = Backend::Agy { model: None };
-        let err = run(&Brief::plain("x"), prepared.worktree, &t, &AtomicBool::new(false), &|_| {}).unwrap_err();
+        let err = run(&Brief::plain("x"), prepared.worktree, &t, &AtomicBool::new(false), &|_| {}, NOBODY).unwrap_err();
         assert!(err.contains("cannot be kept inside the working copy"), "{err}");
         assert!(!copy.exists());
     }
 
     /// A program that plays `claude`: it answers by looking at which archangel it is asked to be.
-    fn acting(dir: &TempDir, script: &str) -> Backend {
+    pub(crate) fn acting(dir: &TempDir, script: &str) -> Backend {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.0.join(format!("act-{}", text::ids::random_hex()));
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -646,7 +807,8 @@ pub(crate) mod tests {
         for (i, reply) in replies.iter().enumerate() {
             t.nodes[i + 1].backend = acting(&state, &format!("cat >/dev/null; echo '{reply}'"));
         }
-        let (report, worktree) = run(&Brief::plain("write a note"), wt, &t, &AtomicBool::new(false), &|_| {}).unwrap();
+        let (report, worktree) =
+            run(&Brief::plain("write a note"), wt, &t, &AtomicBool::new(false), &|_| {}, NOBODY).unwrap();
         let out = (report.reviews.len(), report.verdict(), report.objection());
         worktree.remove().unwrap();
         out
@@ -679,7 +841,8 @@ pub(crate) mod tests {
         ] {
             *seat = Seat::Melchior;
         }
-        let (report, worktree) = run(&Brief::plain("write a note"), wt, &t, &AtomicBool::new(false), &|_| {}).unwrap();
+        let (report, worktree) =
+            run(&Brief::plain("write a note"), wt, &t, &AtomicBool::new(false), &|_| {}, NOBODY).unwrap();
         assert!(report.troubles[0].starts_with("nobody explored the code"), "{:?}", report.troubles);
         assert_eq!(report.alarms.first().map(|a| a.trigger), Some(magi_config::Trigger::Trouble));
         assert!(report.ruling.as_ref().is_some_and(|r| !r.is_veto()), "a scout that fails does not spoil the work");

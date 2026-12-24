@@ -10,9 +10,10 @@ use magi_angels::Angel;
 use magi_app::view::markdown;
 use magi_app::{AgentRun, Mission, Stage, Tab, dispatch};
 use magi_council::{NodeId, seele};
-use magi_mission::audit::{self, Audit, Found};
+use magi_mission::audit::{self, Audit, Extent, Found};
 use magi_mission::diff::{DiffKind, DiffLine};
-use magi_mission::{FileStat, Issue, Outcome, Severity, Trial};
+use magi_mission::past::{self, Now, Past};
+use magi_mission::{FileStat, Issue, Severity, Trial};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
@@ -168,6 +169,22 @@ fn findings(m: &Mission, width: usize, out: &mut Lines) {
     }
 }
 
+/// What was missing on the way, and how it was settled: the plan follows from it.
+fn settled(m: &Mission, width: usize, out: &mut Lines) {
+    if m.settled.is_empty() {
+        return;
+    }
+    out.push(section("SETTLED ON THE WAY", "what the archangels lacked", width as u16));
+    for s in &m.settled {
+        let line = vec![
+            Span::styled("  · ", fg(DIM)),
+            Span::styled(format!("{} ", s.angel.name()), bold(node_color(s.node))),
+            Span::styled(s.line(), fg(TEXT)),
+        ];
+        out.extend(wrap(line, width, 4));
+    }
+}
+
 fn plan(m: &Mission, width: usize) -> Lines {
     let Some(p) = &m.plan else {
         let why = match &m.casting {
@@ -179,10 +196,17 @@ fn plan(m: &Mission, width: usize) -> Lines {
             _ => "There is no plan: the writer worked from the request.",
         };
         let mut out = dim(why);
+        if !m.settled.is_empty() {
+            gap(&mut out);
+            settled(m, width, &mut out);
+        }
         findings(m, width, &mut out);
         return out;
     };
-    let mut out = wrap(vec![Span::styled(p.approach.clone(), fg(TEXT))], width, 0);
+    let mut out = Vec::new();
+    settled(m, width, &mut out);
+    gap(&mut out);
+    out.extend(wrap(vec![Span::styled(p.approach.clone(), fg(TEXT))], width, 0));
     let w = width as u16;
     let mut n = 0;
     for (i, part) in p.parts.iter().enumerate() {
@@ -261,10 +285,10 @@ fn file_line(x: &FileStat, most: u32, width: usize) -> Line<'static> {
 }
 
 pub(super) fn trial_color(t: &Trial) -> Color {
-    match (&t.outcome, t.failed()) {
-        (_, true) => RED,
-        (Outcome::Passed, _) => TEAL,
-        _ => AMBER,
+    match t.good() {
+        Some(false) => RED,
+        Some(true) => TEAL,
+        None => AMBER,
     }
 }
 
@@ -297,11 +321,29 @@ fn audited(a: &Audit, width: usize, out: &mut Lines) {
         issue(&f.issue, f.refuted(), width, out);
         out.extend(wrap(checked(f), width, 4));
     }
-    if a.found.is_empty() {
-        out.push(Line::styled("The auditors found nothing.", fg(TEAL)));
+    // Nothing found where nobody looked is no news.
+    if a.found.is_empty() && a.whole() {
+        let new = if a.past.is_empty() { "" } else { " new" };
+        out.push(Line::styled(format!("The auditors examined everything and found nothing{new}."), fg(TEAL)));
+    }
+    if !a.past.is_empty() {
+        gap(out);
+        out.push(section("KNOWN BEFORE", "what earlier missions had found, looked at again", w));
+    }
+    for p in a.past.iter().filter(|p| p.now != Now::Untold) {
+        issue(&p.issue, p.now != Now::Still, width, out);
+        out.extend(wrap(looked_at_again(p), width, 4));
+    }
+    if let Some(untold) = past::untold(&a.past) {
+        out.push(Line::raw(""));
+        let line = vec![
+            Span::styled(Now::Untold.label(), bold(DIM)),
+            Span::styled(format!(": {untold} · :project lists them"), fg(DIM)),
+        ];
+        out.extend(wrap(line, width, 2));
     }
     gap(out);
-    examined(&a.reports, width, out);
+    examined(&a.reports, &a.missing, width, out);
 }
 
 /// `  confirmed by CASPER-3: …`
@@ -324,16 +366,45 @@ fn checked(f: &Found) -> Vec<Span<'static>> {
     line
 }
 
-fn examined(reports: &[audit::Report], width: usize, out: &mut Lines) {
+/// `  gone, says CASPER-3: …`
+fn looked_at_again(p: &Past) -> Vec<Span<'static>> {
+    let color = match p.now {
+        Now::Still => AMBER,
+        Now::Gone => TEAL,
+        Now::Untold | Now::Aside => DIM,
+    };
+    let by = p.by.map(|id| format!(", says {}", id.name())).unwrap_or_default();
+    let note = if p.note.is_empty() { String::new() } else { format!(": {}", p.note) };
+    vec![Span::raw("  "), Span::styled(p.now.label(), bold(color)), Span::styled(format!("{by}{note}"), fg(DIM))]
+}
+
+fn examined(reports: &[audit::Report], missing: &[String], width: usize, out: &mut Lines) {
     if reports.is_empty() {
         return;
     }
+    let extent = |e: Extent| {
+        let color = match e {
+            Extent::Whole => TEAL,
+            Extent::Part => AMBER,
+            Extent::Nothing => RED,
+        };
+        Span::styled(e.label(), bold(color))
+    };
     out.push(section("EXAMINED", "what each auditor looked at, and what it left out", width as u16));
     for r in reports {
         let line = vec![
             Span::styled(r.by.name(), bold(node_color(r.by))),
-            Span::styled(format!(" {}: ", r.area), fg(TEXT)),
-            Span::styled(r.covered.clone(), fg(SOFT)),
+            Span::styled(format!(" {} · ", r.area), fg(TEXT)),
+            extent(r.extent),
+            Span::styled(format!(": {}", r.covered), fg(SOFT)),
+        ];
+        out.extend(wrap(line, width, 2));
+    }
+    for area in missing {
+        let line = vec![
+            Span::styled(format!("{area} · "), fg(TEXT)),
+            extent(Extent::Nothing),
+            Span::styled(": its auditor gave no report", fg(SOFT)),
         ];
         out.extend(wrap(line, width, 2));
     }
@@ -347,10 +418,11 @@ fn tests(t: &Trial, width: usize, out: &mut Lines) {
         out.extend(wrap(vec![Span::styled(t.covered.clone(), fg(SOFT))], width, 0));
     }
     t.found.iter().for_each(|i| issue(i, false, width, out));
-    if let Outcome::Failed { lines, .. } = &t.outcome {
+    let output = t.output();
+    if !output.is_empty() {
         out.push(Line::raw(""));
-        for l in lines {
-            out.extend(wrap(vec![Span::raw("  "), Span::styled(l.clone(), fg(RED))], width, 4));
+        for l in output {
+            out.extend(wrap(vec![Span::raw("  "), Span::styled(l, fg(RED))], width, 4));
         }
     }
     out.push(Line::raw(""));

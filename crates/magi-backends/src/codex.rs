@@ -7,21 +7,23 @@
 //!   folder and in a private temporary one (the shared /tmp, which the sandbox
 //!   would leave writable, is excluded), without network. Verified. One limit of
 //!   codex remains: commands in the sandbox can *read* files outside.
+//! - Who only answers, or only searches the web, has no shell ([`NO_FILES`]), so there
+//!   is nothing it can read. Verified: asked for a file, it finds no tool for it.
 //! - What a call never uses is switched off ([`LIGHT`]): each tool codex offers its
 //!   model is described to it at every call, and those descriptions are most of what a
 //!   short call costs (measured: 15,060 tokens before, 9,300 after). The user's MCP
-//!   servers stay out too, as claude's already do.
+//!   servers stay out too, as claude's already do: each by its name ([`servers`]).
 
 use super::process::{Job, Output, PrivateDir, run};
 use super::{Call, Reply, Tools, fail, strings};
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The parts of codex that a vote, an answer or an archangel has no use for.
-const LIGHT: [&str; 13] = [
+const LIGHT: [&str; 11] = [
     "--disable",
     "plugins",
     "--disable",
@@ -33,13 +35,37 @@ const LIGHT: [&str; 13] = [
     "--disable",
     "image_generation",
     "--no-subagents",
-    "-c",
-    "mcp_servers={}",
 ];
+
+/// The tools of codex that read this machine's files.
+const NO_FILES: [&str; 6] = ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "view_image"];
 
 /// This machine's codex does not know one of those switches (another version): from
 /// then on it is started without them.
 static PLAIN: AtomicBool = AtomicBool::new(false);
+
+/// The MCP servers in the user's `config.toml`. They are switched off one by one, because
+/// `mcp_servers={}` adds to that table and takes nothing out of it: they used to start all
+/// the same, and one of them (the JavaScript engine that comes with the app) reads files
+/// even where codex has no shell. It obeyed the sandbox: no writing, no network.
+fn servers(config: &str) -> Vec<String> {
+    let table = config.parse::<toml::Table>().unwrap_or_default();
+    let named = table.get("mcp_servers").and_then(toml::Value::as_table);
+    named.into_iter().flat_map(|t| t.keys()).map(|k| quoted(k)).collect()
+}
+
+/// A name as it is written in a dotted key.
+fn quoted(key: &str) -> String {
+    let bare = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+    if bare { key.to_string() } else { toml::Value::from(key).to_string() }
+}
+
+/// What the user's codex is configured with. The file holds no login.
+fn config() -> String {
+    let home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+    let home = home.or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")));
+    home.and_then(|h| std::fs::read_to_string(h.join("config.toml")).ok()).unwrap_or_default()
+}
 
 pub(super) fn effort(e: &str) -> &'static str {
     match e {
@@ -49,21 +75,28 @@ pub(super) fn effort(e: &str) -> &'static str {
     }
 }
 
+/// `light`: the user's MCP servers to leave out, or `None` for a codex that does not know
+/// the switches.
 pub(super) fn argv(
     model: Option<&str>,
     call: &Call,
     out_file: &Path,
     schema_file: Option<&Path>,
     tmp: &Path,
-    light: bool,
+    light: Option<&[String]>,
 ) -> Vec<String> {
     let sandbox = if call.tools == Tools::Edit { "workspace-write" } else { "read-only" };
     let mut a = strings(["codex", "exec", "--skip-git-repo-check", "--sandbox", sandbox, "--ephemeral", "--json"]);
-    if light {
+    if let Some(servers) = light {
         a.extend(strings(LIGHT));
-        if !call.web {
-            a.extend(strings(["-c", "web_search=\"disabled\""]));
+        for s in servers {
+            a.extend(["-c".into(), format!("mcp_servers.{s}.enabled=false")]);
         }
+        if matches!(call.tools, Tools::None | Tools::Web) {
+            a.extend(strings(NO_FILES));
+        }
+        let web = if call.tools == Tools::Web { "live" } else { "disabled" };
+        a.extend(["-c".into(), format!("web_search=\"{web}\"")]);
     }
     if call.tools == Tools::Edit {
         a.extend(strings([
@@ -133,8 +166,13 @@ pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path, dir: &Priva
     if call.tools == Tools::Edit {
         std::fs::DirBuilder::new().mode(0o700).create(&tmp)?;
     }
+    let servers = servers(&config());
     let ask = |light: bool| {
-        let argv = argv(model, call, &out_file, schema_file.as_deref(), &tmp, light);
+        if !light && call.tools == Tools::Web {
+            // Without its switches it would have the web and the shell together.
+            bail!("codex: this version cannot search the web without reading files too: update it");
+        }
+        let argv = argv(model, call, &out_file, schema_file.as_deref(), &tmp, light.then_some(&servers[..]));
         let job = Job::new(&argv, cwd, call.timeout).stdin(&prompt).cancel(call.cancel);
         run(&if call.tools == Tools::Edit { job.env("TMPDIR", tmp.display().to_string()) } else { job })
     };
@@ -172,10 +210,9 @@ mod tests {
             workdir: Workdir::Isolated,
             timeout: Duration::from_secs(1),
             tools: Tools::None,
-            web: false,
             cancel: None,
         };
-        let a = argv(None, &call, Path::new("/x/out"), None, Path::new("/x/tmp"), true);
+        let a = argv(None, &call, Path::new("/x/out"), None, Path::new("/x/tmp"), Some(&[]));
         assert!(a.windows(2).any(|w| w[0] == "--sandbox" && w[1] == "read-only"));
         assert!(a.contains(&"model_reasoning_effort=\"high\"".to_string()));
         assert_eq!(a.last().map(String::as_str), Some("-"));
@@ -193,10 +230,9 @@ mod tests {
             workdir: Workdir::Project(Path::new("/copy")),
             timeout: Duration::from_secs(1),
             tools: Tools::Edit,
-            web: false,
             cancel: None,
         };
-        let a = argv(None, &call, Path::new("/x/out"), None, Path::new("/x/tmp"), true);
+        let a = argv(None, &call, Path::new("/x/out"), None, Path::new("/x/tmp"), Some(&[]));
         let pair = |k: &str, v: &str| a.windows(2).any(|w| w[0] == k && w[1] == v);
         assert!(pair("--sandbox", "workspace-write"));
         assert!(pair("-c", "sandbox_workspace_write.exclude_slash_tmp=true"), "no shared /tmp");
@@ -206,29 +242,40 @@ mod tests {
     }
 
     #[test]
-    fn unused_parts_are_switched_off_and_the_web_only_on_request() {
-        let call = |web| Call {
+    fn unused_parts_are_switched_off_and_the_web_goes_without_files() {
+        let call = |tools| Call {
             system: "S",
             user: "U",
             effort: "low",
             schema: None,
             workdir: Workdir::Isolated,
             timeout: Duration::from_secs(1),
-            tools: Tools::Read,
-            web,
+            tools,
             cancel: None,
         };
-        let has = |web, light, x: &str| {
+        let servers = ["node_repl".to_string()];
+        let has = |tools, light: bool, x: &str| {
             let (out, tmp) = (Path::new("/x/out"), Path::new("/x/tmp"));
-            argv(None, &call(web), out, None, tmp, light).iter().any(|a| a == x)
+            argv(None, &call(tools), out, None, tmp, light.then_some(&servers[..])).iter().any(|a| a == x)
         };
-        assert!(has(false, true, "mcp_servers={}") && has(false, true, "--no-subagents"));
-        assert!(has(false, true, "web_search=\"disabled\"") && !has(true, true, "web_search=\"disabled\""));
-        assert!(!has(false, false, "--no-subagents"), "a codex that does not know them starts all the same");
+        assert!(has(Tools::Read, true, "mcp_servers.node_repl.enabled=false"));
+        assert!(has(Tools::Read, true, "--no-subagents") && has(Tools::Read, true, "web_search=\"disabled\""));
+        assert!(!has(Tools::Read, true, "shell_tool"), "who reads the project needs the shell");
+        assert!(has(Tools::Web, true, "web_search=\"live\"") && has(Tools::Web, true, "shell_tool"));
+        assert!(has(Tools::None, true, "web_search=\"disabled\"") && has(Tools::None, true, "shell_tool"));
+        assert!(!has(Tools::Read, false, "--no-subagents"), "a codex that does not know them starts all the same");
         let o = |stderr: &str| Output { stdout: String::new(), stderr: stderr.into(), ok: false, code: Some(1) };
         assert!(unknown_switch(&o("Error: Unknown feature flag: apps")));
         assert!(unknown_switch(&o("error: unexpected argument '--no-subagents' found")));
         assert!(!unknown_switch(&o("You've hit your usage limit")));
+    }
+
+    #[test]
+    fn the_users_mcp_servers_are_named_one_by_one() {
+        let config = "model = \"x\"\n[mcp_servers.node_repl]\ncommand = \"a\"\n[mcp_servers.node_repl.env]\nA = \"1\"\n\
+                      [mcp_servers.\"my server\"]\ncommand = \"b\"\n[tui]\nx = 1\n";
+        assert_eq!(servers(config), ["\"my server\"", "node_repl"]);
+        assert!(servers("").is_empty() && servers("not = = toml").is_empty() && servers("mcp_servers = 3").is_empty());
     }
 
     #[test]

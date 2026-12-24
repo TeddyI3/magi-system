@@ -1,0 +1,223 @@
+# What people write to magi and what they want: the wants that are right, the best first, a
+# tab, the request. The words (`want.rs`) may leave a request to a model, never be wrong; the
+# model (`local_trial … want`) may be wrong, but never read work where nobody asked for any.
+#
+# The first 48 are those the rules were written with.
+run	testa con username luna42
+run	fai dei test con un cognome e un telefono e preparami una sintesi in markdown
+run	lancia il programma sul dominio example.com e dimmi cosa trova
+run/work	avvia i test e dimmi se passano
+run	start the server and tell me if it answers
+run	prova il programma con il dominio di casa mia
+run	esegui lo script di backup e fammi sapere se finisce
+run	try the scanner on 192.0.2.10
+run	fammi vedere cosa esce se cerco la mail mario@example.com
+answer	che cosa controlla src/menu.py quando l'utente scrive un URL?
+answer	perché fallisce il test test_rejects_bad_url?
+answer	qual è la differenza tra rdap e whois?
+answer	come faccio a vedere le porte aperte?
+answer	how many modules need an API key?
+answer	what does the engine do when a module fails?
+answer	dove vengono salvati i risultati?
+answer	quanti test ci sono?
+answer	mi spieghi come funziona il motore?
+answer	which module is the slowest?
+answer	why does the export create two files?
+answer	serve una chiave per usare stripe?
+resume	continue
+resume	resta acceso finché non puoi riprendere la missione
+resume	go on with the previous task
+resume	riprendi da dove eri rimasto
+resume	vai avanti
+resume	finish what you started yesterday
+resume	completa la missione di prima
+work	per ogni missione voglio un documento finale che riassuma cosa si è ottenuto
+work	aggiungi l'esportazione in PDF
+work	correggi il test che fallisce
+work	riscrivi il README in inglese
+work	fix the login bug
+work	make a landing page for my shop
+work	voglio che il menu accetti anche i numeri di telefono esteri
+work	translate the interface into Italian
+work	togli la dipendenza da lodash
+work	the export crashes on empty files, repair it
+work	mi serve una pagina che mostri lo storico delle scansioni
+work	verifica che l'esportazione funzioni anche con file vuoti
+work	controlla con dei test che l'importazione regga file da 1 GB
+work	test the parser with broken input
+work	cerca se ci sono vulnerabilità nel progetto
+work	review the code of the engine and give me your opinion
+work	look for ways to read another user's invoices
+work/answer	dimmi se il codice è scritto bene
+work/answer	can someone read the database without permission?
+work	controlla la sicurezza dell'esportazione
+# These were written afterwards, before any rule saw them.
+answer/run	quanto è grande il database in questo momento?
+answer	is there a way to change the output folder?
+answer	che differenza c'è tra modalità attiva e passiva?
+answer	voglio capire come vengono scelti i moduli
+answer	does the config support comments?
+answer	spiegami cosa fa engine.py riga per riga
+answer	posso usare il programma senza chiavi?
+answer	what would happen if I deleted the cache folder?
+answer	chi chiama la funzione parse_target?
+answer	dimmi quali file toccherebbe un cambio di formato del report
+answer	is it safe to run two scans at the same time?
+answer	mi fai un riassunto di come è organizzato il codice?
+answer/work	non capisco perché il menu esce subito
+answer	which licence does this project have?
+run	fammi partire il programma
+run	lancialo su example.org
+run	run it on example.org and save what it finds
+run	provalo con il mio numero di telefono
+run	esegui una scansione di prova su 198.51.100.7
+run/work	open the app and check the menu shows up
+run	fai una scansione del dominio example.net
+run	launch the demo
+run	scan example.com with every module
+run	cerca informazioni su luna42 con il programma
+run	make a test run with my email address
+run/answer	che risultati dà se gli passo example.org?
+resume	ok continua
+resume	riprendi la missione di ieri
+resume	pick up where you left off
+resume	continua con quello che stavi facendo
+resume	keep going
+resume	go ahead and finish it
+resume	finisci il lavoro lasciato a metà
+resume	porta a termine la missione precedente
+resume	let's continue from yesterday
+resume/work	continue the audit
+resume	non fermarti, vai avanti
+resume	carry on with the mission
+work	il menu si chiude da solo, sistemalo
+work	vorrei poter scegliere la lingua all'avvio
+work	the report should list the sources too
+work	add a progress bar and run the tests
+work/resume	continue the migration to SQLite
+work	completa la documentazione dei moduli
+work	finish the export feature: the PDF part is missing
+work	make the scan start faster
+work	crea uno script che lancia il programma ogni notte
+work	manca un modo per fermare una scansione
+work	controlla che ogni modulo gestisca il timeout
+work	fammi un confronto tra tre librerie per i grafici
+work	why don't you add a --quiet option?
+work	spiega nel README come si installa
+work	run the linter and fix what it reports
+work	write down what the program does in a document
+work	il programma deve poter cercare anche per targa
+work	start using ruff instead of flake8
+work	esamina il modulo web e dimmi che problemi ha
+work	try a different layout for the home page
+# Traps: they look like something else. A complaint may be answered first: why it happens.
+work/answer	quando avvio il programma il menu si blocca
+work/answer	when I run the export it crashes
+work	start the server automatically at login
+work	esegui la migrazione a SQLite
+work	esegui il refactoring del parser
+work	I think the export is broken, can you fix it?
+work/answer	sono sicuro che il parser sia rotto, lo sistemi?
+work	I need a resume for the job at the bakery
+work	come da accordi aggiungi la pagina dei contatti
+work/answer	what you wrote in the README is wrong
+work	the user should be able to continue a stopped scan
+work	mi fai una pagina con i contatti?
+work/answer	si può rendere più veloce la scansione?
+answer	is it possible to have the report in PDF?
+answer	ha senso aggiungere una cache?
+answer	come aggiungo un modulo nuovo?
+answer	which files should I change to add a module?
+answer	cosa manca per finire il progetto?
+answer	how do I run the tests?
+answer	che comando devo lanciare per vedere i risultati?
+answer	what does "resume" do in the menu?
+answer	dimmi se conviene riscrivere il parser
+answer	explain the last commit
+answer	qual è l'ultima versione stabile di ruff?
+answer	what are people saying about the new Python release?
+answer	cosa hai fatto nell'ultima missione?
+answer	perché non continui?
+run	mostrami cosa trova su example.org
+run	lancia i test
+run	run the benchmark with 8 threads
+run	avvia il server sulla porta 9000
+run	fammi un giro di prova con luna42
+run	apri il programma
+resume	continua pure
+resume	continue from where you stopped
+resume	riprova la missione che è fallita
+resume	ricomincia da dove ti sei interrotto
+resume	proceed
+resume	finish the mission
+# Written after the rules, to measure them on something they had not seen.
+run	lancia lo scanner su example.org e salvami il risultato
+run	start the app
+run	fai girare il programma con la mail mario@example.com
+run	prova a cercare luna42
+run	esegui il comando di backup
+run	usa il programma per cercare example.net
+run	scan this ip: 198.51.100.4
+run/work	fai partire i test
+run	launch it with the demo data
+run	cerca mario rossi con lo strumento
+run	check example.com with the tool
+run	give luna42 to the program and show me the output
+answer	dove trovo i log?
+answer	che versione di python serve?
+answer	how do I add a new command?
+answer	cosa succede se premo ctrl c durante una scansione?
+answer	spiegami la struttura del progetto
+answer	who wrote this module?
+answer	mi dici quanto spazio occupa la cartella dei dati?
+answer	conviene usare sqlite o postgres per questo progetto?
+answer	what's the difference between the two parsers?
+answer	non ho capito a cosa serve la cache
+answer	show me the list of commands
+answer	elenca i moduli che usano la rete
+answer	che tempo fa domani a roma?
+answer	qual è il modo migliore per fare i backup?
+answer	is the parser thread-safe?
+answer	a che punto siamo?
+answer	ricordami come si avvia
+answer	summarize the last report
+answer/work	dammi un parere sull'architettura
+answer	trova dove viene definita la funzione main
+answer	quali sono le novità di rust 1.95?
+answer	c'è qualche file che non serve più?
+answer/work	il programma è lento, come mai?
+answer/work	ci sono problemi di sicurezza nel progetto?
+resume	continua la missione
+resume	ok vai
+resume	sì procedi
+resume	perfetto, continua così
+resume	dai continua
+resume	keep working on it
+resume	riparti da ieri
+resume	finisci quello che avevi iniziato
+resume	let's go on
+resume/work	finisci il report
+work	mettici anche la data
+work	il bottone deve essere blu
+work	non mi piace il menu, rifallo
+work	sposta la config in un file toml
+work	make it work on windows too
+work	trasforma lo script in un pacchetto
+work	ho bisogno di un file di configurazione
+work	vorrei un tema scuro
+work	the tests are too slow, speed them up
+work	convert the readme to asciidoc
+work	voglio un'app per le ricette
+work	mi fai un sito per il mio negozio?
+work	prova tutti i comandi e dimmi quali non vanno
+work	fai un audit di sicurezza
+work	check the login for holes
+work	audit the export
+work	verifica che il backup si possa ripristinare
+work	metti i colori nell'output
+work	semplifica il codice del motore
+work	write tests for the parser
+work	rimetti il vecchio logo
+work	drop support for python 3.9
+work	ci vorrebbe un comando per esportare tutto
+work	raddoppia il timeout

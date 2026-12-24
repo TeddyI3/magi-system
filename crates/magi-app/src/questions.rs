@@ -1,154 +1,124 @@
-//! The `??` questions: the plan (who answers, what is redacted) comes from
-//! [`engine::plan_question`]; the answer is cleaned, shown and, if an alarm fires,
-//! its suggestion is held until SEELE has ruled.
+//! What comes back to a request that needs no mission: an answer, or the command that starts
+//! a program. Both are cleaned and shown with who said them; when an alarm fires, what they
+//! suggest is held until SEELE has ruled. Nothing runs by itself: a command goes on the
+//! command line, and Enter is the user's.
 
+use super::entrance::{Asking, Lead, Next};
 use super::view::{self, Ink, Row, Seg};
-use super::{App, Lamp, Msg, NodeState, Suggestion};
-use magi_backends::{Place, Reply};
-use magi_council::engine::{self, QuestionPlan, Responder};
+use super::{App, Lamp, NodeState, Suggestion};
+use magi_backends::Place;
+use magi_council::engine::{self, Responder};
 use magi_council::seele;
-
-/// Terminal lines sent as context together with the question.
-const CONTEXT_LINES: usize = 40;
+use magi_mission::inquiry::Sees;
+use magi_mission::{Proposal, Sent, Told};
 
 impl App {
-    pub(super) fn ask(&mut self, question: String) {
-        if question.is_empty() {
-            return;
+    /// Says who has the request, what they can look at and why it is them.
+    pub(super) fn announce(&mut self, s: &Sent) {
+        match s.by {
+            Responder::Node(id) => self.node_state[id.index()] = NodeState::Thinking,
+            Responder::Seele => self.supervisor.lamp = Lamp::Answering,
         }
-        if magi_router::looks_like_work(&question) {
-            let tip = "  tip: to have code written and reviewed by different nodes, use :mission <request>";
-            self.screen.push(Row::one(tip, Ink::Muted).note());
-        }
-        let context = self.context();
-        let plan = engine::plan_question(
-            &question,
-            &context,
-            &self.nodes,
-            &self.supervisor.seele,
-            self.cfg.complexity_threshold,
-        );
-        self.announce(&plan);
-        let place = match plan.responder {
-            Responder::Node(id) => {
-                self.node_state[id.index()] = NodeState::Thinking;
-                self.node(id).backend.place()
-            }
-            Responder::Seele => {
-                self.supervisor.lamp = Lamp::Answering;
-                self.supervisor.seele.backend.place()
-            }
+        let place = match s.place {
+            Place::Cloud => "cloud",
+            Place::Local => "nothing leaves this machine",
+            Place::Demo => "demo",
         };
-        let (nodes, seele, cwd, tx) =
-            (self.nodes.clone(), self.supervisor.seele.clone(), self.session.cwd.clone(), self.tx.clone());
-        std::thread::spawn(move || {
-            let result = engine::answer(&plan, &nodes, &seele, &cwd).map_err(|e| format!("{e:#}"));
-            let _ = tx.send(Msg::Answer {
-                by: plan.responder,
-                question: plan.question,
-                context: plan.context,
-                result,
-                place,
-            });
-        });
-    }
-
-    /// Folder, branch, last exit code and last lines of the terminal.
-    fn context(&self) -> String {
-        let rows = &self.screen.rows;
-        let recent: Vec<String> = rows[rows.len().saturating_sub(CONTEXT_LINES)..].iter().map(Row::text).collect();
-        format!(
-            "directory: {}\ngit branch: {}\nlast exit code: {}\nlast terminal lines:\n{}",
-            self.session.short_cwd(),
-            self.session.branch.as_deref().unwrap_or("-"),
-            self.session.last_exit,
-            recent.join("\n")
-        )
-    }
-
-    /// Says, in the transcript and in the log, where the question goes and why.
-    fn announce(&mut self, plan: &QuestionPlan) {
-        match plan.responder {
-            Responder::Seele => {
-                let why = plan.local_reason.clone().unwrap_or_default();
-                let label = self.supervisor.seele.label();
-                self.screen.push(
-                    Row::new(vec![
-                        Seg::new("◆ ROUTER ", Ink::Muted),
-                        Seg::new(format!("{why} → "), Ink::Muted),
-                        Seg::new("SEELE", Ink::Seele).bold(),
-                        Seg::new(format!(" ({label} · local, nothing leaves this machine)"), Ink::Muted),
-                    ])
-                    .note(),
-                );
-            }
-            Responder::Node(id) => {
-                let node = self.node(id).clone();
-                if plan.redacted > 0 {
-                    self.screen.log(vec![
-                        Seg::new("BALTHASAR ", Ink::Privacy),
-                        Seg::new(format!("{} secrets redacted before the cloud", plan.redacted), Ink::Soft),
-                    ]);
-                }
-                self.screen.push(
-                    Row::new(vec![
-                        Seg::new(id.name(), Ink::Who(plan.responder)).bold(),
-                        Seg::new(format!(" · {} · {}", node.backend.label(), node.backend.place_label()), Ink::Muted),
-                    ])
-                    .gutter(Ink::Who(plan.responder))
-                    .note()
-                    .right(Seg::new(format!("complexity {:.2}", plan.complexity), Ink::Muted)),
-                );
-            }
+        let mut segs = vec![
+            Seg::new(s.who(), Ink::Who(s.by)).bold(),
+            Seg::new(format!(" · {} · {place} · ", s.model), Ink::Muted),
+            // Whoever sees less than the project may know less than it takes.
+            Seg::new(s.sees.label(), if s.sees == Sees::Project { Ink::Muted } else { Ink::Soft }),
+        ];
+        if !s.why.is_empty() {
+            segs.push(Seg::new(format!(" · {}", s.why), Ink::Muted));
         }
-        let who = plan.responder;
-        self.screen.log(vec![Seg::new("?? → ", Ink::Soft), Seg::new(who.name(), Ink::Who(who))]);
+        if s.redacted > 0 {
+            let secrets = if s.redacted == 1 { "1 secret".to_string() } else { format!("{} secrets", s.redacted) };
+            segs.push(Seg::new(format!(" · {secrets} redacted"), Ink::Privacy));
+        }
+        self.screen.push(Row::new(segs).gutter(Ink::Who(s.by)).note());
+        self.screen.log(vec![Seg::new("→ ", Ink::Soft), Seg::new(s.who(), Ink::Who(s.by))]);
     }
 
-    pub(super) fn on_answer(
-        &mut self,
-        by: Responder,
-        question: String,
-        context: String,
-        result: Result<Reply, String>,
-        place: Place,
-    ) {
-        match by {
-            Responder::Node(id) => self.node_state[id.index()] = NodeState::Idle,
-            Responder::Seele => self.supervisor.lamp = Lamp::Asleep,
-        }
-        let reply = match result {
-            Ok(reply) => reply,
-            Err(e) => {
-                if let Responder::Node(id) = by {
-                    self.node_state[id.index()] = NodeState::Error;
-                }
-                self.screen.push(Row::one(magi_text::one_line(&e, 300), Ink::Alert).gutter(Ink::Alert));
-                if magi_backends::refused(&e) {
-                    self.screen.say(
-                        "  often a false positive (cybersecurity, biology): ↑ recalls the question so you can rephrase it",
-                        Ink::Accent,
-                    );
-                }
-                return;
-            }
+    pub(super) fn on_answer(&mut self, asked: Asking, result: Result<Told<String>, String>) {
+        let told = match result {
+            Ok(told) => told,
+            Err(e) => return self.nobody_answered(&asked, &e),
         };
-        self.usage.count(place);
-        let body = magi_text::clean(&reply.text);
-        self.render_answer(by, &body, magi_text::plain(&reply.text));
-        if reply.output_tokens > 0 {
-            self.screen.push(Row::one(reply.tokens().label(), Ink::Muted).gutter(Ink::Who(by)).note());
-        }
+        let by = told.from.by;
+        self.usage.count(told.from.place);
+        let body = magi_text::clean(&told.what);
+        self.render_answer(by, &body, magi_text::plain(&told.what));
         let found = engine::suggestion(&body);
-        // The council's answers go through SEELE's rules; its own do not.
-        let alarms = match by {
-            Responder::Node(_) => seele::answer_alarms(&self.supervisor.seele, &context, &body, found.as_deref()),
-            Responder::Seele => Vec::new(),
-        };
-        let held =
-            (!alarms.is_empty()).then(|| self.wake_for_answer(by, question, body.clone(), found.clone(), alarms));
+        let held = self.held(by, &asked, &body, found.clone());
         if let Some(cmd) = found {
+            let request = asked.request.clone();
+            self.entrance.lead = Some(Lead { request, cmd: cmd.clone(), typing: false });
             self.suggestion = Some(Suggestion { by, cmd, held });
+        }
+        self.leads_to(&told, Next::Do { request: asked.request, answer: body });
+    }
+
+    /// The command goes on the command line, with the cursor where there is something to
+    /// write; if the user is typing, or SEELE looks at it first, Tab takes it.
+    pub(super) fn on_found(&mut self, asked: Asking, result: Result<Told<Proposal>, String>) {
+        let told = match result {
+            Ok(told) => told,
+            Err(e) => return self.nobody_answered(&asked, &e),
+        };
+        let (by, p) = (told.from.by, &told.what);
+        self.usage.count(told.from.place);
+        if p.command.is_empty() {
+            let why = if p.why.is_empty() { "nothing here does it" } else { &p.why };
+            self.screen.push(Row::one(why, Ink::Soft).gutter(Ink::Who(by)));
+            let answer = format!("Nothing here does it yet: {why}");
+            return self.leads_to(&told, Next::Do { request: asked.request, answer });
+        }
+        self.screen.push(Row::one(p.why.clone(), Ink::Soft).gutter(Ink::Who(by)));
+        self.screen.push(Row::new(vec![Seg::new(format!(" {} ", p.command), Ink::Code)]).gutter(Ink::Who(by)));
+        if !p.missing.is_empty() {
+            let text = format!("to write between the quotes: {}", p.missing.join(", "));
+            self.screen.push(Row::one(text, Ink::Accent).gutter(Ink::Who(by)).note());
+        }
+        let (cmd, typing) = (p.command.clone(), p.typing);
+        let held = self.held(by, &asked, &p.why, Some(cmd.clone()));
+        self.entrance.lead = Some(Lead { request: asked.request.clone(), cmd: cmd.clone(), typing });
+        if held.is_some() || !self.offer(cmd.clone()) {
+            self.suggestion = Some(Suggestion { by, cmd: cmd.clone(), held });
+        } else {
+            self.screen.push(Row::one("Enter runs it · Ctrl+U clears the line", Ink::Muted).note());
+        }
+        let answer = format!("magi found this command, which does not do what is wanted: {cmd}\n{}", told.what.why);
+        self.leads_to(&told, Next::Do { request: asked.request, answer });
+    }
+
+    /// SEELE's rules on what a node of the council said; its own words do not go through them.
+    fn held(&mut self, by: Responder, asked: &Asking, said: &str, cmd: Option<String>) -> Option<u32> {
+        let Responder::Node(_) = by else { return None };
+        let alarms = seele::answer_alarms(&self.supervisor.seele, &asked.context, said, cmd.as_deref());
+        (!alarms.is_empty()).then(|| self.wake_for_answer(by, asked.request.clone(), said.to_string(), cmd, alarms))
+    }
+
+    /// What it cost, and what F5 does with it.
+    fn leads_to<T>(&mut self, told: &Told<T>, next: Next) {
+        let cost = if told.tokens.output > 0 { format!("{} · ", told.tokens.label()) } else { String::new() };
+        let text = format!("{cost}F5: {}", next.label());
+        self.screen.push(Row::one(text, Ink::Muted).gutter(Ink::Who(told.from.by)).note());
+        self.entrance.next = Some(next);
+    }
+
+    pub(super) fn nobody_answered(&mut self, asked: &Asking, e: &str) {
+        if let Some(Responder::Node(id)) = asked.by {
+            self.node_state[id.index()] = NodeState::Error;
+        }
+        self.screen.push(Row::one(magi_text::one_line(e, 300), Ink::Alert).gutter(Ink::Alert));
+        if magi_backends::refused(e) {
+            self.screen.say(
+                "  often a false positive (cybersecurity, biology): ↑ recalls the request so you can rephrase it, or \
+                 give the archangel to another node in [angels]",
+                Ink::Accent,
+            );
         }
     }
 
@@ -157,7 +127,7 @@ impl App {
     fn render_answer(&mut self, by: Responder, body: &str, source: String) {
         let mut in_code = false;
         let mut source = Some(source.trim().to_string());
-        for raw in body.lines() {
+        for raw in body.trim().lines() {
             if raw.trim_start().starts_with("```") {
                 in_code = !in_code;
                 continue;

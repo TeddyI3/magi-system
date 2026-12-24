@@ -55,7 +55,7 @@ The most important architectural decision is taken here:
 - [ ] Persistent history (`~/.local/share/magi/history`) with Ctrl+R search
 - [x] Completion from the session's history (fish style)
 - [ ] Completion: paths, commands on `$PATH`, then suggestions from CASPER in grey
-- [ ] Natural language detection: if the first token is not a command and the line "looks like" a sentence, offer `??`
+- [ ] Natural language detection: if the first token is not a command and the line "looks like" a sentence, offer `??` (what comes after `??` is understood: question, run, "go on" or work)
 - [ ] Hot reload of `magi.toml`
 - [ ] Mode without colours and ASCII hexagons for limited terminals
 
@@ -148,10 +148,6 @@ The most important architectural decision is taken here:
 - **Hardware.** The RX 9070 XT (16 GB) handles a 12–14B model quantised to 4 bits well; check Ollama's
   support for the GPU (ROCm or Vulkan).
 
-## Next three concrete steps
+## Next steps
 
-1. Use missions on real work and measure: bugs found by the reviewer, rounds of fixes, time and quota,
-   against the same request given to claude alone.
-2. Live with the local SEELE for a while and note its needless vetoes: every real one is a new case for
-   `local_trial`.
-3. Take the A/B decision of Phase 1 and start from the PTY.
+What comes next, in order, and what becomes of the points still open above: [FUTURE.md](FUTURE.md).

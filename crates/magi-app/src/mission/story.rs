@@ -9,11 +9,13 @@ use magi_council::NodeId;
 use magi_council::engine::Responder;
 use magi_council::seele;
 use magi_mission::archive::Archive;
+use magi_mission::audit::Extent;
 use magi_mission::{
-    self as mission, Carried, Casting, Course, Event, Outcome, Phase, Report, Review, Severity, Tokens, Trial, Verdict,
+    self as mission, Carried, Casting, Course, Event, Left, Phase, Report, Review, Severity, Tokens, Trial, Verdict,
     diff,
 };
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 fn verdict_ink(v: Verdict) -> Ink {
@@ -25,10 +27,10 @@ fn verdict_ink(v: Verdict) -> Ink {
 }
 
 fn trial_ink(t: &Trial) -> Ink {
-    match (&t.outcome, t.failed()) {
-        (_, true) => Ink::Alert,
-        (Outcome::Passed, _) => Ink::Good,
-        _ => Ink::Accent,
+    match t.good() {
+        Some(false) => Ink::Alert,
+        Some(true) => Ink::Good,
+        None => Ink::Accent,
     }
 }
 
@@ -138,6 +140,31 @@ impl Mission {
                 let why = magi_text::one_line(&error, 200);
                 self.remark(format!("no plan ({why}): the writer works from the request"), Ink::Accent);
             }
+            Event::Recast { crew, moves } => {
+                for x in moves {
+                    let mut segs = who(x.angel, x.to);
+                    segs.push(Seg::new(format!(" takes over from {}: {}", x.from.name(), x.why), Ink::Accent));
+                    self.note(segs);
+                }
+                let tester = self.casting.as_ref().is_some_and(|c| c.crew.remiel.is_some());
+                if tester && crew.remiel.is_none() {
+                    self.remark("only documents changed: there are no tests to write", Ink::Soft);
+                }
+                if let Some(c) = &mut self.casting {
+                    c.crew = *crew;
+                }
+            }
+            Event::Asked(q) => {
+                let mut segs = who(q.angel, q.node);
+                segs.push(Seg::new(format!(" asks: {}", q.text), Ink::Accent).bold());
+                self.note(segs);
+                (self.question, self.picked) = (Some(q), 0);
+            }
+            Event::Settled(s) => {
+                self.question = None;
+                self.remark(s.line(), Ink::Soft);
+                self.settled.push(s);
+            }
             // The models choose the names: cleaned before they reach the terminal.
             Event::Files(files) => {
                 self.files = files.iter().map(|f| magi_text::one_line(f, 300)).collect();
@@ -159,6 +186,7 @@ impl Mission {
             Event::Tested { by, trial, .. } => {
                 let mut segs = match by {
                     Some(id) => who(Angel::Remiel, id),
+                    None if self.trial.is_none() => vec![Seg::new("the project's own tests", Ink::Muted)],
                     None => vec![Seg::new("the same tests again", Ink::Muted)],
                 };
                 segs.push(Seg::new(format!(" {}", trial.headline()), trial_ink(&trial)).bold());
@@ -188,8 +216,17 @@ impl Mission {
             }
             Event::Audited(r) => {
                 let mut segs = who(Angel::Raguel, r.by);
-                let found = plural(r.issues.len(), "finding");
-                segs.push(Seg::new(format!(" examined {}: {found}", r.area), Ink::Soft));
+                let mut found = plural(r.issues.len(), "finding");
+                if !r.known.is_empty() {
+                    let gone = r.known.iter().filter(|w| w.gone).count();
+                    found.push_str(&format!(", of those known {} still there, {gone} gone", r.known.len() - gone));
+                }
+                let said = magi_text::one_line(&r.covered, 200);
+                segs.push(match r.extent {
+                    Extent::Whole => Seg::new(format!(" examined {}: {found}", r.area), Ink::Soft),
+                    Extent::Part => Seg::new(format!(" examined {} only in part: {found}", r.area), Ink::Accent),
+                    Extent::Nothing => Seg::new(format!(" did not examine {}: {said}", r.area), Ink::Alert),
+                });
                 self.note(segs);
                 self.audited.push(r);
                 self.show(Tab::Review);
@@ -271,7 +308,8 @@ impl Mission {
             }
             AgentEvent::Ended { id, place, error, tokens, .. } => {
                 self.tokens += tokens;
-                if let Some(a) = self.agents.iter_mut().find(|a| a.id == id) {
+                // Taken up again, the work counts its agents anew: the last one is meant.
+                if let Some(a) = self.agents.iter_mut().rfind(|a| a.id == id) {
                     a.took = Some(a.started.elapsed());
                     a.error = error.map(|e| magi_text::one_line(&e, 300));
                     a.tokens = tokens;
@@ -289,10 +327,36 @@ impl Mission {
 
     /// The work is back: from here on the clock is still.
     pub fn finish(&mut self, report: Report) {
-        self.stage = Stage::Ready;
+        (self.stage, self.again) = (Stage::Ready, false);
+        (self.question, self.answers) = (None, None);
         self.ended = Some(self.started.elapsed());
         self.diff = diff::lines(&report.snapshot.text(), DIFF_BYTES);
         self.report = Some(report);
+    }
+
+    /// One more round went nowhere: what it said no longer counts.
+    pub fn restore(&mut self, report: Report) {
+        self.reviews.retain(|(round, ..)| *round <= report.rounds);
+        (self.trial, self.alarms, self.ruling) = (report.trial.clone(), report.alarms.clone(), report.ruling.clone());
+        (self.settled, self.findings, self.round) = (report.settled.clone(), report.findings.clone(), report.rounds);
+        if let Some(c) = &mut self.casting {
+            c.crew = report.crew.clone();
+        }
+        self.cancel = Arc::default();
+        self.finish(report);
+    }
+
+    /// The work is taken up again: the clock goes on from where it was.
+    pub fn resume(&mut self, left: Left) {
+        self.remark(format!("you: {}", left.label()), Ink::Accent);
+        self.started = Instant::now().checked_sub(self.elapsed()).unwrap_or_else(Instant::now);
+        let stage = if left == Left::Judge { Stage::Reviewing } else { Stage::Writing };
+        (self.stage, self.again, self.ended) = (stage, true, None);
+        self.rounds = self.rounds.max(self.round + 1);
+        // SEELE says it again, if it still objects.
+        (self.alarms, self.ruling) = (Vec::new(), None);
+        (self.confirm, self.refused, self.tab_chosen) = (false, false, false);
+        self.show(Tab::Activity);
     }
 
     /// Takes its id in the archive, now that its kind is known.
@@ -318,6 +382,7 @@ impl Mission {
         self.closed = Some(outcome);
         self.ended.get_or_insert_with(|| self.started.elapsed());
         (self.open, self.confirm, self.refused) = (false, false, false);
+        (self.question, self.answers) = (None, None);
         let Some(a) = archive else { return Ok(()) };
         if self.name.is_none() {
             self.name = Some(a.reserve(self.sort(), self.started_at)?);

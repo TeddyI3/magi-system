@@ -40,19 +40,23 @@ what is done with it, the kinds it can be, whether it may go on the web and who 
                                └─────────────────────┘
 ```
 
+Before the map there is the entrance (`??`): a question, a program to start and "go on" need no unit, and no mission.
+Only work is sorted. See [One way in](../README.md#one-way-in).
+
 ## The units
 
 | Unit | Ask yourself | For example | Does | Web | Kinds |
 |---|---|---|---|---|---|
-| **R&D** | Is something new made, or something outside studied? | "add an export to PDF", "compare three PDF libraries" | create | for `res`, `rnd`, `lrn` | `dev` `dsn` `res` `rnd` `lrn` |
+| **R&D** | Is something new made, or something outside studied? | "add an export to PDF", "compare three PDF libraries" | create | needed for `res`, useful for `rnd`, `lrn` | `dev` `dsn` `res` `rnd` `lrn` |
 | **Base Development** | Is what is there looked after? Is it about magi itself? | "bring the README in line with the code", `:base` | create | no ¹ | `ref` `prf` `doc` `cfg` `ops` `dat` `aut` `mag` |
 | **Medical** | Is something broken? | "the export crashes on empty files" | create | no | `fix` `sec` |
 | **Combat** | Do I want to know whether it works? | "does the backup really restore everything?" | test | no | `tst` |
 | **Intel** | Do I want to know whether someone can get in? | "can one enter the panel without a password?" | audit | no | `int` |
 | **Audit** | Do I want a judgement? | "read the parser and give me your opinion" | audit | no | `aud` `rev` |
-| **Support** | Is it not software? | "plan a weekend in Naples" | create | yes, not `org` | `wri` `pln` `trv` `buy` `fin` `hom` `hlt` `fod` `adm` `evt` `job` `car` `crt` `org` `fun` |
+| **Support** | Is it not software? | "plan a weekend in Naples" | create | needed for `trv`, `buy`; useful for `fin` `hom` `hlt` `adm` `car` `fun` | `wri` `pln` `trv` `buy` `fin` `hom` `hlt` `fod` `adm` `evt` `job` `car` `crt` `org` `fun` |
 
-¹ Research about magi itself keeps its web. What each kind means is in [MISSIONS.md](MISSIONS.md#units-and-kinds).
+The web goes to a Uriel who does not see the project; the others work from what it brings back. ¹ Research about magi itself
+keeps its web, and any archangel can ask you to have something looked up. What each kind means is in [MISSIONS.md](MISSIONS.md#units-and-kinds).
 
 The kind begins the id of the mission: `dev_261223` is development of 23 December 2026.
 
@@ -93,7 +97,8 @@ goes is small and hard.
              then they swap       then they swap                  then they swap
 ```
 
-*Create* also has Raphael, who corrects what the tests and the reviews found, once at most. *They swap*: each
+*Create* also has Raphael, who corrects what the tests and the reviews found: once, and again each time you press `f`. When
+only documents change there is no Remiel: magi runs the tests that are there. *They swap*: each
 finding is checked by another auditor. These are the most that are called: a node that cannot do the job, or a
 limit in `[angels]`, makes them fewer.
 
@@ -122,7 +127,8 @@ See [SKILLS.md](SKILLS.md).
     Remiel tries it, magi runs the tests, Raguel checks the report → a report, and the new tests if any
 
 :base                                           → Base Development · create · … · mag
-    magi reads what went wrong in its missions and corrects one cause → you apply it, then install it
+    magi reads what went wrong in its missions, and what you said of the requests it misread, and corrects
+    one cause → you apply it, then install it
 ```
 
 Size, kind and difficulty in the examples are what METATRON is expected to say: `:dispatch <request>` shows what it
@@ -130,7 +136,8 @@ says for yours, without starting anything.
 
 ## If it goes to the wrong unit
 
-METATRON is a small model and can misread. `:dispatch` shows the unit first; `:test` and `:audit` settle the use, and
+METATRON is a small model and can misread. Then press `n` on the mission's page and say what you wanted: `:base` reads it.
+`:dispatch` shows the unit first; `:test` and `:audit` settle the use, and
 a verb at the beginning ("fix", "add", "compare") leaves no doubt. In any case the work is done in a copy, and
 nothing enters the project without your yes.
 

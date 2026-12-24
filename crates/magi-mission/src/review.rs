@@ -64,7 +64,7 @@ impl Severity {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issue {
     pub severity: Severity,
     /// Empty when it concerns the whole work.
@@ -101,13 +101,18 @@ impl Issue {
 
 /// `2 low problems`, `4 problems: 1 high, 3 low`.
 pub(crate) fn tally<'a>(issues: impl IntoIterator<Item = &'a Issue>) -> String {
+    tally_of("problem", issues)
+}
+
+/// The same for what is called otherwise: `2 low new problems`.
+pub(crate) fn tally_of<'a>(noun: &str, issues: impl IntoIterator<Item = &'a Issue>) -> String {
     let all: Vec<Severity> = issues.into_iter().map(|i| i.severity).collect();
     let by: Vec<(usize, &str)> = [Severity::High, Severity::Medium, Severity::Low]
         .into_iter()
         .map(|s| (all.iter().filter(|x| **x == s).count(), s.label()))
         .filter(|(n, _)| *n > 0)
         .collect();
-    let noun = if all.len() == 1 { "problem" } else { "problems" };
+    let noun = if all.len() == 1 { noun.to_string() } else { format!("{noun}s") };
     match by.as_slice() {
         [(n, only)] => format!("{n} {only} {noun}"),
         _ => {

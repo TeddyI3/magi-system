@@ -68,7 +68,7 @@ pub fn banner(app: &mut App, s: &Startup) {
         );
     }
     for (key, what) in [
-        ("?? question", "ask the council"),
+        ("?? request", "an answer, a command to run, or work: METATRON tells which"),
         (":mission work", "the archangels make it in a copy, then you decide"),
         (":test  :audit", "try something, or look for its holes: a report"),
         ("F1", "everything else"),

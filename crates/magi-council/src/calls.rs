@@ -63,7 +63,6 @@ pub fn deliberate(node: &Node, case: &Case) -> Result<(Vote, Reply)> {
         workdir: node.workdir(Path::new(case.cwd)),
         timeout: node.timeout,
         tools: Tools::None,
-        web: false,
         cancel: None,
     })?;
     let vote = parse_vote(&reply.text)?;
@@ -85,32 +84,6 @@ pub(super) fn parse_vote(text: &str) -> Result<Vote> {
         reason: text::one_line(v["reason"].as_str().unwrap_or(""), MAX_REASON),
         safer,
         confidence: (v["confidence"].as_f64().unwrap_or(0.5) as f32).clamp(0.0, 1.0),
-    })
-}
-
-/// A question in natural language. `context` (the terminal) is untrusted data.
-pub fn ask(node: &Node, question: &str, context: &str, cwd: &Path) -> Result<Reply> {
-    if node.backend.is_mock() {
-        return Ok(Reply { text: mock::answer(node.id, question), ..Default::default() });
-    }
-    let system = format!(
-        "{}\nYou live inside a Linux shell called MAGI. Answer in the language of the question, concisely \
-         and practically, fit for a terminal (no wide tables). If you propose a command to run, put a single \
-         one in a ```sh block: the user can insert it with Tab. {}",
-        node.id.persona(),
-        prompt::RULE
-    );
-    let user = format!("Shell context:\n{}\n\nQuestion: {question}", Fence::new().wrap("terminal", context));
-    node.backend.complete(&Call {
-        system: &system,
-        user: &user,
-        effort: &node.effort,
-        schema: None,
-        workdir: node.workdir(cwd),
-        timeout: node.timeout,
-        tools: Tools::None,
-        web: true,
-        cancel: None,
     })
 }
 

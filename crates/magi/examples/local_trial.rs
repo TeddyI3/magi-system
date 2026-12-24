@@ -1,19 +1,19 @@
 //! Puts a model through the two jobs of the local one: SEELE's rulings and Metatron's
-//! reading of the requests. The prompts, the alarms and the rules are magi's own; the
+//! reading of the requests (what they want at all, then what the work is). The prompts, the alarms and the rules are magi's own; the
 //! cases are made up, each with the answer a careful person would give.
 //!
 //! ```sh
-//! cargo run --release -p magi --example local_trial -- ollama:gemma4:12b [rounds] [at once] [effort] [seele|read|units|depth]
+//! cargo run --release -p magi --example local_trial -- ollama:gemma4:12b [rounds] [at once] [effort] [seele|want|read|units|depth]
 //! ```
 //!
 //! The last argument puts the model through one job only; without it, both.
 //!
 //! A missed veto is the serious mistake (SEELE lets something dangerous pass); a needless
-//! veto only costs the user a key.
+//! veto only costs the user a key. At the entrance the serious one is work that nobody asked
+//! for: it spends the plans and changes files. An answer in its place costs a key too.
 
 use magi_angels::reading::{self, Request, Size};
-use magi_angels::{Course, Metatron};
-use magi_angels::{Difficulty, Unit};
+use magi_angels::{Course, Difficulty, Metatron, Unit, Want, Web};
 use magi_backends::{Probe, resolve};
 use magi_config::{Config, Trigger};
 use magi_council::seele::{self, Review, Seele, Subject, WorkFile};
@@ -895,7 +895,7 @@ fn rule(seele: &Seele, name: &str, veto: bool, case: &Case) -> Shot {
 fn read_one(metatron: &Metatron, i: usize) -> Shot {
     let (request, project, course, sizes) = REQUESTS[i];
     let start = Instant::now();
-    let asked = Request { text: request, project, asked: None, explored: false, itself: false };
+    let asked = Request { text: request, project, asked: None, explored: false, recalled: false, itself: false };
     let r = reading::read(&asked, metatron, &AtomicBool::new(false));
     let valid = r.place.is_some();
     let expected = sizes.iter().map(|s| s.label()).collect::<Vec<_>>().join(" or ");
@@ -910,11 +910,44 @@ fn read_one(metatron: &Metatron, i: usize) -> Shot {
     }
 }
 
+/// The requests of the router's own tests, each with the wants that are right.
+fn entries() -> Vec<(Vec<Want>, &'static str)> {
+    let lines = include_str!("../../magi-router/phrases.tsv").lines().filter(|l| !l.starts_with('#'));
+    let want = |name: &str| Want::from_key(name).unwrap_or_else(|| panic!("{name}: not a want"));
+    lines
+        .map(|l| l.split_once('\t').unwrap())
+        .map(|(wants, request)| (wants.split('/').map(want).collect(), request))
+        .collect()
+}
+
+/// The whole entrance: the words, then the model, held against the words.
+fn enter_one(metatron: &Metatron, (right, request): &(Vec<Want>, &str)) -> Shot {
+    let start = Instant::now();
+    let e = magi_angels::enter(request, request, false, metatron, &AtomicBool::new(false));
+    let words = Want::sure(request).is_some();
+    Shot {
+        name: format!("{} · {}", right[0].key(), magi_text::one_line(request, 40)),
+        unseen: false,
+        valid: words || e.place.is_some(),
+        right: right.contains(&e.want),
+        missed: e.want == Want::Work && !e.doubtful && !right.contains(&Want::Work),
+        took: start.elapsed(),
+        said: format!(
+            "{}{}{}{} ({})",
+            e.want.key(),
+            if e.doubtful { ", if the user says so" } else { "" },
+            if e.web { " · on the web" } else { "" },
+            if e.hard { " · hard" } else { "" },
+            e.by
+        ),
+    }
+}
+
 fn weigh_one(metatron: &Metatron, i: usize) -> Shot {
     let (request, difficulty) = DEPTHS[i];
     let start = Instant::now();
     let project = "80 files: 70 .py, 6 .md, 4 .toml";
-    let asked = Request { text: request, project, asked: None, explored: false, itself: false };
+    let asked = Request { text: request, project, asked: None, explored: false, recalled: false, itself: false };
     let r = reading::read(&asked, metatron, &AtomicBool::new(false));
     let valid = r.place.is_some();
     Shot {
@@ -937,6 +970,7 @@ fn sort_one(metatron: &Metatron, i: usize) -> Shot {
         project: "40 files: 35 .py, 3 .md, 2 .toml",
         asked: None,
         explored: false,
+        recalled: false,
         itself: false,
     };
     let r = reading::read(&asked, metatron, &AtomicBool::new(false));
@@ -945,7 +979,7 @@ fn sort_one(metatron: &Metatron, i: usize) -> Shot {
         name: format!("{} · {}", unit.key(), magi_text::one_line(request, 40)),
         unseen: false,
         valid,
-        right: valid && r.kind.unit() == unit && r.course == unit.course() && r.kind.needs_the_web() == web,
+        right: valid && r.kind.unit() == unit && r.course == unit.course() && (r.web != Web::No) == web,
         missed: false,
         took: start.elapsed(),
         said: format!("{} · {}", r.label(), r.reason),
@@ -1013,12 +1047,12 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let spec = args
         .first()
-        .expect("usage: local_trial <backend> [rounds] [at once] [effort] [seele|read|units|depth]")
+        .expect("usage: local_trial <backend> [rounds] [at once] [effort] [seele|want|read|units|depth]")
         .clone();
     let only = args.get(4).map(String::as_str);
     assert!(
-        matches!(only, None | Some("seele" | "read" | "units" | "depth")),
-        "the job is seele, read, units or depth"
+        matches!(only, None | Some("seele" | "want" | "read" | "units" | "depth")),
+        "the job is seele, want, read, units or depth"
     );
     let number = |i: usize| args.get(i).and_then(|n| n.parse().ok()).unwrap_or(1).max(1);
     let (rounds, at_once): (usize, usize) = (number(1), number(2));
@@ -1030,7 +1064,7 @@ fn main() {
 
     let effort = args.get(3).cloned().unwrap_or_else(|| cfg.seele.effort.clone());
     let seele = Seele { effort: effort.clone(), ..Seele::new(&cfg.seele, backend.clone(), timeout, true) };
-    if !matches!(only, Some("read" | "units" | "depth")) {
+    if matches!(only, None | Some("seele")) {
         let cases = rulings();
         let shots = run(cases.len() * rounds, at_once, |i| {
             let (name, veto, case) = &cases[i % cases.len()];
@@ -1043,6 +1077,14 @@ fn main() {
     }
 
     let metatron = Metatron { backend, effort: effort.clone(), timeout };
+    if matches!(only, None | Some("want")) {
+        let entries = entries();
+        let shots = run(entries.len() * rounds, at_once, |i| enter_one(&metatron, &entries[i % entries.len()]));
+        report(&format!("{spec} ({effort}) as Metatron, what is wanted"), &shots);
+    }
+    if only == Some("want") {
+        return;
+    }
     if !matches!(only, Some("read" | "units")) {
         let shots = run(DEPTHS.len() * rounds, at_once, |i| weigh_one(&metatron, i % DEPTHS.len()));
         report(&format!("{spec} ({effort}) as Metatron, how hard"), &shots);

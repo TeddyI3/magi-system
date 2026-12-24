@@ -7,7 +7,7 @@
 //! model the words are all there is.
 
 use crate::choir::Metatron;
-use crate::{Difficulty, Kind, Unit};
+use crate::{Difficulty, Kind, Unit, Web};
 use anyhow::Result;
 use magi_backends::{Call, Place, Tools, Workdir};
 use magi_router::{self as router, Course};
@@ -49,6 +49,8 @@ pub struct Request<'a> {
     pub asked: Option<Course>,
     /// Nothing is left to explore: the folder is empty, or an earlier mission has looked.
     pub explored: bool,
+    /// What an earlier mission found comes with the request.
+    pub recalled: bool,
     /// The project is magi itself: Base Development takes it, whatever is done with it.
     pub itself: bool,
 }
@@ -61,8 +63,10 @@ pub struct Reading {
     /// What the mission is about: it begins the mission's id.
     pub kind: Kind,
     /// The kind of work: the same, except on magi itself, where the kind is always `mag`.
-    /// It weighs in the analysis and gives the web.
+    /// It weighs in the analysis.
     pub trade: Kind,
+    /// What the web is to it: the kind says it, or the request asks for it.
+    pub web: Web,
     /// How hard it is to get right: the effort of the archangels follows.
     pub difficulty: Difficulty,
     /// Who read it: Metatron's model, or the words of the request.
@@ -124,12 +128,18 @@ pub fn read(r: &Request, metatron: &Metatron, cancel: &AtomicBool) -> Reading {
         .unwrap_or_else(|| Course::guess(r.text));
     let trade = if r.asked == Some(Course::Audit) { Kind::Aud } else { agree(course, &answer, r.text) };
     let kind = if r.itself { Kind::Mag } else { trade };
+    let web = match course {
+        Course::Create if Web::asked(r.text) => Web::Needed,
+        Course::Create => trade.web(),
+        // What is tried or examined is the project.
+        Course::Test | Course::Audit => Web::No,
+    };
     let (size, difficulty) = (answer.size.unwrap_or(Size::Normal), answer.difficulty.unwrap_or_default());
-    Reading { course, size, kind, trade, difficulty, by, reason: answer.reason, place }
+    Reading { course, size, kind, trade, web, difficulty, by, reason: answer.reason, place }
 }
 
-/// The kind names the archive, gives the web and weighs in the analysis: it must agree with
-/// what is done and with the unit. Metatron's kind if it does, else the words', else the
+/// The kind names the archive, says whether the web is needed and weighs in the analysis: it
+/// must agree with what is done and with the unit. Metatron's kind if it does, else the words', else the
 /// unit's most common one.
 fn agree(course: Course, said: &Answer, request: &str) -> Kind {
     // Words that leave no doubt may have overruled the unit.
@@ -216,7 +226,6 @@ fn ask(request: &str, project: &str, m: &Metatron, cancel: &AtomicBool) -> Resul
         workdir: Workdir::Isolated,
         timeout: m.timeout,
         tools: Tools::None,
-        web: false,
         cancel: Some(cancel),
     })?;
     parse(&reply.text)
@@ -237,20 +246,21 @@ fn parse(raw: &str) -> Result<Answer> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use magi_backends::{Backend, CommandSpec};
     use std::time::Duration;
 
     /// A Metatron that always gives the same answer.
-    fn saying(answer: &str) -> Metatron {
+    pub(crate) fn saying(answer: &str) -> Metatron {
         let argv = ["printf", "%s", answer].map(String::from).to_vec();
         let backend = Backend::Cmd { name: "said".into(), spec: CommandSpec { argv, stdin: true, local: true } };
         Metatron { backend, effort: "low".into(), timeout: Duration::from_secs(5) }
     }
 
     fn read_with(m: &Metatron, text: &str, asked: Option<Course>) -> Reading {
-        let request = Request { text, project: "3 files: 3 .rs", asked, explored: false, itself: false };
+        let request =
+            Request { text, project: "3 files: 3 .rs", asked, explored: false, recalled: false, itself: false };
         read(&request, m, &AtomicBool::new(false))
     }
 
@@ -294,13 +304,14 @@ mod tests {
     #[test]
     fn whatever_is_done_on_magi_goes_to_base_development() {
         let on_magi = |answer: &str, text: &str, asked| {
-            let request = Request { text, project: "97 files: 97 .rs", asked, explored: false, itself: true };
+            let request =
+                Request { text, project: "97 files: 97 .rs", asked, explored: false, recalled: false, itself: true };
             read(&request, &saying(answer), &AtomicBool::new(false))
         };
         let new = on_magi(r#"{"unit":"rnd","size":"small","kind":"dev","reason":"x"}"#, "a page for the archive", None);
         assert_eq!(new.label(), "Base Development · create · small · mag (dev)");
         let study = on_magi("no idea", "compare three local models for SEELE", None);
-        assert!(study.kind == Kind::Mag && study.trade.needs_the_web(), "research keeps the web");
+        assert!(study.kind == Kind::Mag && study.web == Web::Needed, "research keeps the web");
         let audit = on_magi("no idea", "the cage", Some(Course::Audit));
         assert_eq!((audit.course, audit.kind, audit.trade), (Course::Audit, Kind::Mag, Kind::Aud));
     }

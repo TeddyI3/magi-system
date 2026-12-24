@@ -1,5 +1,6 @@
 //! A mission on the whole page: the request, where it stands, the six pages (in `pages`)
-//! and, at the end, the decision.
+//! and, at the bottom, what it asks of the user: an answer on the way, the decision at the
+//! end.
 
 use super::pages;
 use super::text::{fit, truncate, wrap};
@@ -8,7 +9,7 @@ use super::{View, page_title};
 use crate::theme::*;
 use magi_angels::{Angel, Course};
 use magi_app::{Mission, Stage, Tab};
-use magi_mission::{Report, Verdict};
+use magi_mission::{Question, Report, Verdict};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Color;
@@ -19,6 +20,7 @@ use std::time::Duration;
 /// What the mission is doing, in a few words: the archangels at work say it best.
 pub(super) fn doing(m: &Mission) -> &'static str {
     match m.stage {
+        _ if m.question.is_some() => "waits for your answer",
         Stage::Preparing => "preparing",
         Stage::Casting => "METATRON weighs the request",
         Stage::Supervising => "SEELE is looking",
@@ -78,9 +80,10 @@ pub(super) fn steps(v: &View, m: &Mission, width: usize) -> Line<'static> {
     let crew = m.casting.as_ref().map(|c| &c.crew);
     let skips = |s: Stage| {
         crew.is_some_and(|c| match s {
-            Stage::Exploring => c.uriel.is_empty(),
+            Stage::Exploring => c.uriel.is_empty() && c.abroad.is_empty(),
             Stage::Planning => c.gabriel.is_none(),
-            Stage::Testing => c.remiel.is_none(),
+            // magi runs the project's own tests even when nobody writes new ones.
+            Stage::Testing => c.remiel.is_none() && m.trial.is_none() && m.stage != Stage::Testing,
             Stage::Reviewing => c.raguel.is_empty(),
             Stage::Checking => c.raguel.len() < 2,
             _ => false,
@@ -128,25 +131,27 @@ pub(super) fn steps(v: &View, m: &Mission, width: usize) -> Line<'static> {
 /// Returns how far the page can scroll.
 pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) -> usize {
     let Some(m) = v.app.shown() else { return 0 };
-    let width = area.width as usize;
-    let mut brief = wrap(vec![Span::styled(m.brief.clone(), fg(TEXT))], width, 0);
-    if brief.len() > 3 {
-        brief.truncate(3);
-        if let Some(last) = brief.last_mut() {
-            *last = Line::styled(truncate(&format!("{last} …"), width), fg(TEXT));
-        }
-    }
+    let (width, height) = (area.width as usize, area.height as usize);
+    let below = match &m.question {
+        // Around it stay one line of the request and the frame of the page.
+        Some(q) => question(q, m.picked, width, height.saturating_sub(6)),
+        None => decision(v, m, width),
+    };
+    let short = height < 14 + below.len();
+    let request = Span::styled(m.brief.replace('\n', " "), fg(TEXT));
+    let brief = cut(wrap(vec![request], width, 0), if short { 1 } else { 3 }, width);
+    let air = Constraint::Length(!short as u16);
     let [title, request, _, stepper, _, tabs, line, body, line2, bottom] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(brief.len() as u16),
+        air,
+        Constraint::Length(1),
+        air,
         Constraint::Length(1),
         Constraint::Length(1),
+        Constraint::Min(0),
         Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(2),
-        Constraint::Length(1),
-        Constraint::Length(2),
+        Constraint::Length(below.len() as u16),
     ])
     .areas(area);
     let mut right = Vec::new();
@@ -160,8 +165,53 @@ pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) -> usize {
     tab_bar(f, m, tabs, line);
     let max = pages::draw(f, v, m, body);
     f.render_widget(Paragraph::new(rule(line2.width)), line2);
-    f.render_widget(Paragraph::new(decision(v, m, width)), bottom);
+    f.render_widget(Paragraph::new(below), bottom);
     max
+}
+
+/// At most `most` lines; the last one tells that something was left out.
+fn cut(mut lines: Vec<Line<'static>>, most: usize, width: usize) -> Vec<Line<'static>> {
+    if lines.len() > most.max(1) {
+        lines.truncate(most.max(1));
+        if let Some(last) = lines.last_mut() {
+            let style = last.spans.first().map(|s| s.style).unwrap_or_default();
+            *last = Line::styled(truncate(&format!("{last} …"), width), style);
+        }
+    }
+    lines
+}
+
+/// What an archangel asks, the answers and the keys, in `room` lines. The first answer is
+/// what it would do by itself.
+fn question(q: &Question, picked: usize, width: usize, room: usize) -> Vec<Line<'static>> {
+    let who = vec![
+        Span::styled(q.angel.name(), bold(node_color(q.node))),
+        Span::styled(" asks: ", fg(AMBER)),
+        Span::styled(q.text.clone(), bold(TEXT)),
+    ];
+    let answer = |(i, text): (usize, &String)| {
+        let here = i == picked;
+        let line = vec![
+            Span::styled(format!("{} {} ", if here { "▸" } else { " " }, i + 1), bold(AMBER)),
+            Span::styled(text.clone(), if here { bold(AMBER) } else { fg(SOFT) }),
+        ];
+        wrap(line, width, 4)
+    };
+    let mut keys = key("Enter", &format!("answer {}", picked + 1), AMBER);
+    let numbers = if q.options.len() > 1 { format!("1-{}", q.options.len()) } else { "1".into() };
+    keys.extend(key(&numbers, "pick", DIM));
+    keys.extend(key("t", "in your words", DIM));
+    keys.extend(key("x", "cancel", DIM));
+    keys.extend(key("Esc", "later", DIM));
+    let keys = fit(Line::from(keys), width);
+
+    let mut answers: Vec<Vec<Line>> = q.options.iter().enumerate().map(answer).collect();
+    let mut asks = wrap(who, width, 2);
+    if asks.len() + answers.iter().map(Vec::len).sum::<usize>() + 1 > room {
+        answers = answers.into_iter().map(|a| cut(a, 1, width)).collect();
+        asks = cut(asks, room.saturating_sub(answers.len() + 1), width);
+    }
+    asks.into_iter().chain(answers.into_iter().flatten()).chain([keys]).collect()
 }
 
 /// The pages, with what each one holds; the current one is underlined.
@@ -177,7 +227,7 @@ fn tab_bar(f: &mut Frame, m: &Mission, area: Rect, under: Rect) {
             Tab::Plan => m.plan.as_ref().map(|p| p.steps().to_string()),
             Tab::Files => count(m.report.as_ref().map_or(m.files.len(), |r| r.snapshot.files.len())),
             Tab::Review => match m.report.as_ref().and_then(|r| r.audit.as_ref()) {
-                Some(a) => count(a.standing().count()),
+                Some(a) => count(a.open().count()),
                 None => m.verdict().map(|v| v.kanji().to_string()),
             },
             Tab::Diff => m
@@ -228,23 +278,26 @@ fn decision(v: &View, m: &Mission, width: usize) -> Vec<Line<'static>> {
         keys.push(Span::styled("   :missions lists them all", fg(DIM)));
         return vec![fit(Line::from(state), width), fit(Line::from(keys), width)];
     }
-    let state = match &m.report {
+    let state = match m.report.as_ref().filter(|_| !m.running()) {
+        None if m.cancelling() => {
+            let what = if m.again { "the work stays as it was…" } else { "the copy goes away…" };
+            vec![Span::styled(format!("stopping the CLIs: {what}"), fg(RED))]
+        }
         None => {
-            if m.cancelling() {
-                vec![Span::styled("cancelling: stopping the CLI and removing the copy…", fg(RED))]
-            } else {
-                keys.extend(if m.confirm {
-                    key("x", "press again to cancel: the copy goes away", RED)
-                } else {
-                    key("x", "cancel", DIM)
-                });
-                working(v, m)
-            }
+            keys.extend(match (m.confirm, m.again) {
+                (true, false) => key("x", "press again to cancel: the copy goes away", RED),
+                (true, true) => key("x", "press again to stop: the work stays as it was", RED),
+                (false, _) => key("x", "cancel", DIM),
+            });
+            working(v, m)
         }
         Some(r) => {
             if m.confirm {
                 keys.extend(key("x", "press again to discard the work", RED));
             } else {
+                if let Some(left) = m.left() {
+                    keys.extend(key("f", left.label(), AMBER));
+                }
                 keys.extend(if r.clean_approval() {
                     key("a", "apply to the project", TEAL)
                 } else {

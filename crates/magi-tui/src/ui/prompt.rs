@@ -6,7 +6,7 @@ use super::View;
 use super::text::{ends, fit, skip_width, spans, truncate};
 use super::widgets::{badge, spinner};
 use crate::theme::*;
-use magi_angels::Course;
+use magi_angels::{Course, Want};
 use magi_app::view::duration;
 use magi_app::{App, Mode};
 use ratatui::Frame;
@@ -59,7 +59,10 @@ pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) {
     let room = (inner.width as usize).saturating_sub(prefix + 1);
     let skip = typed.saturating_sub(room);
     if shown.is_empty() && app.running.is_none() {
-        line.push(Span::styled(truncate("a command, ?? a question, :mission :test :audit some work", room), fg(DIM)));
+        line.push(Span::styled(
+            truncate("a command, or ?? and what you want: to know, to run, to make", room),
+            fg(DIM),
+        ));
     } else {
         line.push(Span::styled(skip_width(&shown, skip), fg(TEXT)));
         if let Some(ghost) = app.editor.ghost() {
@@ -79,7 +82,16 @@ fn frame(v: &View) -> (ratatui::style::Color, Option<String>) {
     }
     match app.mode() {
         Mode::Command => (RULE, None),
-        Mode::Question => (VIOLET, Some("question for the council".into())),
+        Mode::Ask(want) => (
+            if want == Some(Want::Work) { AMBER } else { VIOLET },
+            Some(match want {
+                None => "METATRON reads it: a question, a program to start, or work".into(),
+                Some(Want::Answer) => "question · whoever answers can read the project, or the web".into(),
+                Some(Want::Run) => "a program to start · the command comes here, you run it".into(),
+                Some(Want::Resume) => "goes on from where the last mission here stopped".into(),
+                Some(Want::Work) => "mission · the archangels do it in a copy, then you decide".into(),
+            }),
+        ),
         Mode::Mission(None) => (AMBER, Some("mission · the archangels do it in a copy, then you decide".into())),
         Mode::Mission(Some(course)) => (
             AMBER,
@@ -91,6 +103,13 @@ fn frame(v: &View) -> (ratatui::style::Color, Option<String>) {
         ),
         Mode::Base => (AMBER, Some("Base Development · magi works on itself, in a copy; then you decide".into())),
         Mode::Dispatch => (TEXT, Some("METATRON · who would do it best, and why; nothing starts".into())),
+        Mode::Answer => {
+            let asked = app.mission.as_ref().and_then(|m| m.question.as_ref());
+            let text = |q: &magi_mission::Question| format!("to {}: {}", q.angel.name(), q.text);
+            (AMBER, Some(asked.map_or("nobody has asked anything".into(), text)))
+        }
+        Mode::Goal => (AMBER, Some("goal · split into missions; you start each one and approve it".into())),
+        Mode::Missed => (TEXT, Some("not what you asked · what you say here is read by :base".into())),
         Mode::Bypass => (RED, Some("runs without asking the council".into())),
         Mode::Risky(r) => {
             (RED, Some(format!("the council will vote · {}: {}", r.class.label().to_lowercase(), r.reasons.join("; "))))

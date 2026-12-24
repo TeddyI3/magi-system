@@ -1,18 +1,21 @@
 //! The course of a mission: who works, when, and on what. Readers (Uriel, Raguel) work
 //! side by side; whoever writes is alone ([`magi_angels::Host`] enforces it). What can be
 //! done without a model, magi does by itself: running the tests, comparing two versions,
-//! telling whether something went wrong.
+//! telling whether something went wrong. Between one phase and the next, `steer` is at the
+//! helm; an audit has its own course, in `inspect`.
 
-use crate::audit::{self, Audit};
 use crate::base;
 use crate::bench::{self, Bench};
-use crate::prompts::{self, ReviewRequest, TestRequest, WriteRequest};
+use crate::needs::{self, Voice};
+use crate::prompts::{self, FixRequest, PlanRequest, ReviewRequest, TestRequest, WriteRequest};
 use crate::review::{self, Review};
-use crate::scout::{self, FOCUS, Finding};
-use crate::trial::{self, Outcome, Trial};
-use crate::{Brief, CANCELLED, Event, Phase, Plan, Report, Said, Team, Verdict, diff, mock, plan, project_files, tree};
-use magi_angels::{Agent, AgentEvent, Casting, Course, Host, Order, Request, StandIn, cast};
-use magi_backends::{Place, Reply};
+use crate::scout::{self, ABROAD, FOCUS, Finding};
+use crate::trial::{self, Outcome, Suite, Trial};
+use crate::{
+    Ask, Brief, CANCELLED, Emit, Event, Phase, Plan, Report, Said, Team, Verdict, diff, mock, plan, project_files, tree,
+};
+use magi_angels::{Agent, AgentEvent, Angel, Casting, Course, Host, Order, Outlook, Request, StandIn, Web, cast};
+use magi_backends::{Place, Reply, refused};
 use magi_council::seele::{self, Ruling, Subject, Work};
 use magi_git::{Mark, Worktree};
 use magi_router as router;
@@ -30,23 +33,41 @@ const SEELE_DIFF: usize = 20_000;
 /// Tests that take longer than this do not run a second time on the project as it was.
 const SHORT_RUN: Duration = Duration::from_secs(120);
 
+/// Where a mission runs, and who follows it.
+#[derive(Clone, Copy)]
+pub(crate) struct Scene<'a> {
+    pub brief: &'a Brief,
+    pub wt: &'a Worktree,
+    pub team: &'a Team,
+    pub cancel: &'a AtomicBool,
+    pub emit: Emit<'a>,
+    pub ask: Ask<'a>,
+}
+
 /// A mission under way: what every phase needs.
-struct Flow<'a> {
-    brief: &'a Brief,
-    wt: &'a Worktree,
-    team: &'a Team,
-    cancel: &'a AtomicBool,
-    emit: &'a (dyn Fn(Event) + Sync),
-    host: Host<'a>,
+pub(crate) struct Flow<'a> {
+    pub(crate) brief: &'a Brief,
+    pub(crate) wt: &'a Worktree,
+    pub(crate) team: &'a Team,
+    pub(crate) cancel: &'a AtomicBool,
+    emit: Emit<'a>,
+    pub(crate) ask: Ask<'a>,
+    pub(crate) host: Host<'a>,
     bench: Bench,
     /// The project's files, as the agents read them.
-    files: String,
+    pub(crate) files: String,
+    /// What the web is to this request.
+    web: Web,
+    /// What the seats are weighed with from here on.
+    pub(crate) outlook: Mutex<Outlook<'a>>,
+    /// Somebody has just failed: its plan may have run out.
+    pub(crate) doubt: &'a AtomicBool,
     /// What went wrong on the way, for SEELE.
     troubles: &'a Mutex<Vec<String>>,
 }
 
 /// Text on its way to an agent: real secrets are redacted for the cloud, the code stays readable.
-fn hide(a: &Agent, s: &str) -> String {
+pub(crate) fn hide(a: &Agent, s: &str) -> String {
     if a.node.backend.place() == Place::Cloud { router::redact_code(s).0 } else { s.to_string() }
 }
 
@@ -68,36 +89,58 @@ pub(crate) fn dispatch(
         project: &project_files(paths),
         asked: brief.course,
         explored: paths.is_empty() || !brief.recalled.is_empty(),
+        recalled: !brief.recalled.is_empty(),
         itself: base::is_magi(root),
     };
     cast(&request, &team.nodes, &team.cfg, &team.choir, cancel)
 }
 
-pub(crate) fn run(
-    brief: &Brief,
-    wt: &Worktree,
-    team: &Team,
-    cancel: &AtomicBool,
-    emit: &(dyn Fn(Event) + Sync),
-) -> Result<Report, String> {
+pub(crate) fn run(scene: Scene) -> Result<Report, String> {
+    let Scene { brief, wt, team, cancel, emit, .. } = scene;
     let stopped = || cancel.load(Ordering::Relaxed);
     if stopped() {
         return Err(CANCELLED.into());
     }
-    let paths = wt.tracked();
     emit(Event::Phase(Phase::Casting, 1));
-    let casting = dispatch(brief, wt.path(), &paths, team, cancel)?;
+    let casting = dispatch(brief, wt.path(), &wt.tracked(), team, cancel)?;
     if stopped() {
         return Err(CANCELLED.into());
     }
     emit(Event::Cast(Box::new(casting.clone())));
 
-    let troubles = Mutex::new(Vec::new());
+    let mut report = Report::new(casting.clone(), wt.snapshot()?);
+    aboard(scene, &casting, |flow| {
+        match report.course {
+            Course::Create => flow.create(&mut report)?,
+            Course::Test => flow.prove(&mut report)?,
+            Course::Audit => flow.audit(&mut report)?,
+        }
+        flow.check_stop()?;
+        flow.close(&mut report);
+        flow.check_stop()
+    })?;
+    Ok(report)
+}
+
+/// Sets up what every phase needs, and has `job` done with it.
+pub(crate) fn aboard<T>(
+    scene: Scene,
+    casting: &Casting,
+    job: impl FnOnce(&Flow) -> Result<T, String>,
+) -> Result<T, String> {
+    let Scene { brief, wt, team, cancel, emit, ask } = scene;
+    let (troubles, doubt) = (Mutex::new(Vec::new()), AtomicBool::new(false));
     let agents = |e: AgentEvent| {
-        if let AgentEvent::StoodIn { angel, node, why, .. } = &e {
-            let what = format!("SEELE's model stood in for {} of {}", angel.name(), node.name());
-            let mut list = troubles.lock().unwrap_or_else(PoisonError::into_inner);
-            list.push(format!("{what} ({})", text::one_line(why, 160)));
+        match &e {
+            AgentEvent::StoodIn { angel, node, why, .. } => {
+                let what = format!("SEELE's model stood in for {} of {}", angel.name(), node.name());
+                let mut list = troubles.lock().unwrap_or_else(PoisonError::into_inner);
+                list.push(format!("{what} ({})", text::one_line(why, 160)));
+                doubt.store(true, Ordering::Relaxed);
+            }
+            // Whoever refuses has not run out of anything.
+            AgentEvent::Ended { error: Some(e), .. } if !refused(e) => doubt.store(true, Ordering::Relaxed),
+            _ => {}
         }
         emit(Event::Agent(e));
     };
@@ -106,34 +149,29 @@ pub(crate) fn run(
         (team.cfg.seele.stand_in && s.enabled && s.backend.place() == Place::Local && !s.backend.is_mock()).then(
             || StandIn { backend: s.backend.clone(), effort: s.effort.clone(), budget: team.cfg.seele.stand_in_chars },
         );
-    let host = Host::new(wt.path(), team.cfg.angels.bounded().at_once, cancel, &agents)
-        .with_stand_in(stand_in)
-        .with_web(casting.reading.trade.needs_the_web());
-    let bench = Bench::new(wt.repo(), wt.path());
-    let flow = Flow { brief, wt, team, cancel, emit, host, bench, files: tree(&paths), troubles: &troubles };
-    let mut report = Report::new(casting.reading.course, casting.crew, wt.snapshot()?);
-    match report.course {
-        Course::Create => flow.create(&mut report)?,
-        Course::Test => flow.prove(&mut report)?,
-        Course::Audit => flow.audit(&mut report)?,
-    }
-    flow.check_stop()?;
-    flow.close(&mut report);
-    flow.check_stop()?;
-    Ok(report)
+    let host = Host::new(wt.path(), team.cfg.angels.bounded().at_once, cancel, &agents).with_stand_in(stand_in);
+    let outlook = Mutex::new(Outlook::new(casting, &team.nodes, &team.cfg, &team.choir));
+    let (bench, files, web) = (Bench::new(wt.repo(), wt.path()), tree(&wt.tracked()), casting.reading.web);
+    let (doubt, troubles) = (&doubt, &troubles);
+    job(&Flow { brief, wt, team, cancel, emit, ask, host, bench, files, web, outlook, doubt, troubles })
 }
 
 impl Flow<'_> {
-    fn emit(&self, e: Event) {
+    pub(crate) fn emit(&self, e: Event) {
         (self.emit)(e)
     }
 
-    fn check_stop(&self) -> Result<(), String> {
+    pub(crate) fn check_stop(&self) -> Result<(), String> {
         if self.cancel.load(Ordering::Relaxed) { Err(CANCELLED.into()) } else { Ok(()) }
     }
 
-    fn trouble(&self, what: String) {
+    pub(crate) fn trouble(&self, what: String) {
         self.troubles.lock().unwrap_or_else(PoisonError::into_inner).push(text::one_line(&what, 300));
+    }
+
+    /// The request, with what was settled on the way.
+    fn task(&self, r: &Report) -> String {
+        needs::task(&self.brief.task, &r.settled)
     }
 
     /// Something is made: explore, plan, write; then test, review and fix, in rounds.
@@ -145,14 +183,13 @@ impl Flow<'_> {
         for round in 1..=r.crew.rounds {
             self.check_stop()?;
             if round == 1 {
-                self.write(r)?;
-            } else {
-                self.emit(Event::Phase(Phase::Fixing, round));
-                if let Err(e) = self.fix(r, round) {
-                    self.check_stop()?;
-                    r.problems.push(format!("the fix failed ({e}): the rulings are from the previous round"));
-                    break;
-                }
+                self.write(r, 0)?;
+            } else if let Err(e) = self.fix(r, round, "") {
+                self.check_stop()?;
+                // Half a fix is nobody's work: the copy goes back to what was reviewed.
+                seen.as_ref().map_or(Ok(()), |mark| self.wt.rewind(mark))?;
+                r.problems.push(format!("the fix failed ({e}): the rulings are from the previous round"));
+                break;
             }
             self.check_stop()?;
             r.rounds = round;
@@ -190,171 +227,154 @@ impl Flow<'_> {
         Ok(())
     }
 
-    /// Something is examined: the auditors, each on its share, then each on what another found.
-    fn audit(&self, r: &mut Report) -> Result<(), String> {
-        r.rounds = 1;
-        self.emit(Event::Phase(Phase::Auditing, 1));
-        let auditors = r.crew.raguel.clone();
-        let shares = audit::shares(auditors.len());
-        let work: Vec<(&Agent, &(String, String))> = auditors.iter().zip(&shares).collect();
-        let reports = self.host.together(&work, |_, (a, (name, share))| {
-            let report = self.host.send(a, name, |desk| {
-                if a.is_mock() {
-                    return Ok(mock::audit(a.id(), name));
-                }
-                let system = prompts::audit_system(a, share, auditors.len() > 1);
-                let user = prompts::explore_request(&self.brief.task, &self.files, &Fence::new());
-                let order = Order { system: &system, user: &user, schema: Some(&audit::schema()) };
-                audit::parse(&desk.call(&order)?.text, a.id(), name)
-            });
-            match &report {
-                Ok(found) => self.emit(Event::Audited(found.clone())),
-                Err(e) => self.trouble(format!("nobody examined {name} ({e})")),
-            }
-            report.ok()
-        });
-        self.check_stop()?;
-        let reports: Vec<audit::Report> = reports.into_iter().flatten().collect();
-        if reports.is_empty() {
-            return Err("no auditor gave a report: see what each one says above".into());
-        }
-        let missing = auditors.len() - reports.len();
-        if missing > 0 {
-            r.problems.push(format!("{missing} of {} auditors gave no report", auditors.len()));
-        }
-        let mut found = Audit::gather(reports);
-        let duties = found.duties(&auditors);
-        if !duties.is_empty() {
-            self.emit(Event::Phase(Phase::Checking, 1));
-        }
-        let answers = self.host.together(&duties, |_, duty| {
-            let (a, n) = (&duty.checker, duty.check.len());
-            let task = format!("{} found by others", trial::problems(n));
-            let answers = self.host.send(a, &task, |desk| {
-                if a.is_mock() {
-                    return Ok(mock::check(n));
-                }
-                let (theirs, own) = found.told(duty);
-                let user = prompts::check_request(&hide(a, &theirs), &hide(a, &own), &Fence::new());
-                let system = prompts::check_system(a, !own.is_empty());
-                let order = Order { system: &system, user: &user, schema: Some(&audit::check_schema()) };
-                audit::parse_checks(&desk.call(&order)?.text)
-            });
-            if let Ok(list) = &answers {
-                let refuted = list.iter().filter(|x| x.verdict == audit::Verdict::Refuted).count();
-                self.emit(Event::Checked { by: a.id(), findings: n, refuted });
-            }
-            answers
-        });
-        self.check_stop()?;
-        let mut why: Vec<String> = Vec::new();
-        let mut said = Vec::new();
-        for (duty, answers) in duties.into_iter().zip(answers) {
-            match answers {
-                Ok(list) => said.push((duty, list)),
-                Err(e) => why.push(format!("{}: {e}", duty.checker.name())),
-            }
-        }
-        found.settle(&said);
-        // A checker that failed, one that skipped some, or nobody else to ask.
-        let alone = found.found.iter().filter(|f| f.check.is_none()).count();
-        if alone > 0 {
-            let why = if why.is_empty() { String::new() } else { format!(" ({})", why.join("; ")) };
-            self.trouble(format!("{} checked by nobody else{why}", trial::problems(alone)));
-        }
-        r.audit = Some(found);
-        Ok(())
-    }
-
-    /// The Uriels, side by side, each looking at something else. A scout that comes back
-    /// empty-handed does not stop the mission.
+    /// The Uriels, side by side, each looking at something else, in the project or on the
+    /// web. The two never meet: who is on the web reads the request and no file, and what
+    /// it brings is all that the others know of the world outside. A scout that comes back
+    /// empty-handed does not stop the mission, unless the answer was out there.
     fn explore(&self, r: &mut Report) -> Result<(), String> {
-        if r.crew.uriel.is_empty() {
+        let near = r.crew.uriel.iter().zip(FOCUS.iter().cycle());
+        let far = r.crew.abroad.iter().zip(ABROAD.iter().cycle());
+        let scouts: Vec<(&Agent, &(&str, &str))> = near.chain(far).collect();
+        if scouts.is_empty() {
             return Ok(());
         }
         self.emit(Event::Phase(Phase::Exploring, 1));
-        let found: Vec<Option<Finding>> = self.host.together(&r.crew.uriel, |i, a| {
-            let (focus, what) = FOCUS[i % FOCUS.len()];
-            let found = self.host.send(a, focus, |desk| {
-                if a.is_mock() {
-                    return Ok(mock::explore(a.id(), focus));
-                }
-                let system = prompts::explore_system(a, what);
-                let user = prompts::explore_request(&self.brief.task, &self.files, &Fence::new());
-                let order = Order { system: &system, user: &user, schema: Some(&scout::schema()) };
-                scout::parse(&desk.call(&order)?.text, a.id(), focus)
-            });
-            match &found {
-                Ok(f) => self.emit(Event::Explored(f.clone())),
-                Err(e) => self.trouble(format!("nobody explored {focus} ({e})")),
-            }
-            found.ok()
-        });
+        let found = self.host.together(&scouts, |_, (a, focus)| self.scout(a, focus, None));
         self.check_stop()?;
         r.findings = found.into_iter().flatten().collect();
+        let outside = r.findings.iter().any(|f| f.abroad);
+        if self.web == Web::Needed && !outside {
+            return Err("the answer is on the web and nobody could look it up (see above): nothing was written, it \
+                        would have been made up"
+                .into());
+        }
+        let voice = |by, lack: &needs::Lack| Voice { angel: Angel::Uriel, node: by, lack: lack.clone() };
+        let voices = r.findings.iter().flat_map(|f| f.lacks.iter().map(|l| voice(f.by, l)));
+        // Whoever looked at the project does not know what the other one brought from the web.
+        let voices = voices.filter(|v| !(outside && matches!(v.lack, needs::Lack::Web(_)))).collect();
+        self.provide(r, voices)?;
         Ok(())
     }
 
-    /// The design, if the crew has a Gabriel. A failed plan does not stop the mission.
+    /// One Uriel. `only`: the one thing to look up, for whoever goes on the web later.
+    pub(crate) fn scout(&self, a: &Agent, (focus, what): &(&str, &str), only: Option<&str>) -> Option<Finding> {
+        let found = self.host.send(a, focus, |desk| {
+            if a.is_mock() {
+                return Ok(mock::explore(a, focus));
+            }
+            let (system, user) = if a.abroad {
+                // Not the whole task: the guide and what other missions found stay here.
+                let asked = router::redact(&self.brief.short).0;
+                (prompts::search_system(what), prompts::search_request(&asked, only))
+            } else {
+                let user = prompts::explore_request(&self.brief.task, &self.files, &Fence::new());
+                (prompts::explore_system(a, what), user)
+            };
+            let order = Order { system: &system, user: &user, schema: Some(&scout::schema(a.abroad)) };
+            scout::parse(&desk.call(&order)?.text, a, focus)
+        });
+        match &found {
+            Ok(f) => self.emit(Event::Explored(f.clone())),
+            Err(e) => self.trouble(format!("nobody explored {focus} ({e})")),
+        }
+        found.ok()
+    }
+
+    /// The design, if the crew has a Gabriel. He plans for what he would do; when something
+    /// he lacked turns out otherwise he plans once more, and what he asks then goes straight
+    /// to the writer. A failed plan does not stop the mission.
     fn plan(&self, r: &mut Report) -> Result<(), String> {
-        let Some(a) = &r.crew.gabriel else { return Ok(()) };
-        self.emit(Event::Phase(Phase::Planning, 1));
-        let plan: Result<Plan, String> = self.host.send(a, "the solution", |desk| {
+        self.look_again(r, &Angel::ALL);
+        for last in [false, true] {
+            let Some(a) = r.crew.gabriel.clone() else { break };
+            self.emit(Event::Phase(Phase::Planning, 1));
+            let plan = self.design(r, &a);
+            self.check_stop()?;
+            let lacks = match plan {
+                Ok(plan) => {
+                    self.emit(Event::Planned { by: a.id(), plan: plan.clone() });
+                    r.plan.insert(plan).lacks.clone()
+                }
+                Err(error) => {
+                    let without = if r.plan.is_none() { "without a plan" } else { "on the first plan" };
+                    self.trouble(format!("the work was written {without} ({error})"));
+                    self.emit(Event::PlanFailed { error });
+                    break;
+                }
+            };
+            let voices = lacks.into_iter().map(|lack| Voice { angel: a.angel, node: a.id(), lack }).collect();
+            let news = self.provide(r, voices)?;
+            if last || !(news || r.plan.as_ref().is_some_and(Plan::is_empty)) {
+                break;
+            }
+        }
+        // Nothing to carry out: the writer works from the request.
+        r.plan = r.plan.take().filter(|p| !p.is_empty());
+        Ok(())
+    }
+
+    fn design(&self, r: &Report, a: &Agent) -> Result<Plan, String> {
+        self.host.send(a, "the solution", |desk| {
             if a.is_mock() {
                 return Ok(mock::plan());
             }
             let system = prompts::plan_system(a, r.crew.parts);
-            let findings = hide(a, &scout::as_text(&r.findings));
-            let user = prompts::plan_request(&self.brief.task, first_line(&self.files), &findings, &Fence::new());
+            let request = PlanRequest {
+                brief: &self.task(r),
+                files: first_line(&self.files),
+                findings: &hide(a, &scout::as_text(&r.findings)),
+                sources: &hide(a, &scout::sources(&r.findings)),
+                memory: &hide(a, &self.brief.memory),
+                previous: r.plan.as_ref(),
+            };
+            let user = prompts::plan_request(&request, &Fence::new());
             let order = Order { system: &system, user: &user, schema: Some(&plan::schema()) };
             plan::parse(&desk.call(&order)?.text, r.crew.parts)
-        });
-        self.check_stop()?;
-        match plan {
-            Ok(plan) => {
-                self.emit(Event::Planned { by: a.id(), plan: plan.clone() });
-                r.plan = Some(plan);
-            }
-            Err(error) => {
-                self.trouble(format!("the work was written without a plan ({error})"));
-                self.emit(Event::PlanFailed { error });
-            }
-        }
-        Ok(())
+        })
     }
 
-    /// Michael, once for every part of the plan. Without the first part there is no work;
-    /// if a later one fails, what is there goes on and the user is told.
-    fn write(&self, r: &mut Report) -> Result<(), String> {
-        let a = r.crew.michael.clone().ok_or("nobody writes in this mission")?;
-        self.emit(Event::Phase(Phase::Writing, 1));
+    /// Michael, once for every part of the plan from `from` on. Without the first part there
+    /// is no work; if a later one fails, what is there goes on and the user is told.
+    pub(crate) fn write(&self, r: &mut Report, from: usize) -> Result<(), String> {
+        const AHEAD: [Angel; 4] = [Angel::Michael, Angel::Raphael, Angel::Remiel, Angel::Raguel];
+        self.emit(Event::Phase(Phase::Writing, r.rounds + 1));
         let titles: Vec<String> = r.plan.iter().flat_map(|p| &p.parts).map(|p| p.title.clone()).collect();
         let parts = titles.len().max(1);
-        for part in 0..parts {
-            let task = match titles.get(part) {
-                Some(title) if parts > 1 => format!("part {}/{parts}: {title}", part + 1),
-                _ => "the work".to_string(),
-            };
-            let written = self.change(&a, &task, |user| {
-                *user = prompts::write_request(
-                    &WriteRequest {
-                        brief: &self.brief.task,
-                        findings: &hide(&a, &scout::as_text(&r.findings)),
-                        plan: r.plan.as_ref(),
-                        part,
-                        parts,
-                        done: &all_said(&r.said),
-                    },
-                    &Fence::new(),
-                );
-                prompts::write_system(&a, r.crew.remiel.is_some())
-            });
+        r.unwritten = None;
+        for part in from..parts {
+            self.look_again(r, &AHEAD);
+            let mut written = self.write_part(r, part, &titles);
+            if let Err(e) = &written {
+                // The plan of whoever wrote may be used up: then the pen passes, once.
+                let failed = r.crew.michael.as_ref().map(Agent::id);
+                if !refused(e) && !self.cancel.load(Ordering::Relaxed) {
+                    self.look_again(r, &AHEAD);
+                }
+                if r.crew.michael.as_ref().map(Agent::id) != failed {
+                    written = self.write_part(r, part, &titles);
+                }
+            }
             self.check_stop()?;
+            if let Ok((a, said)) = &written
+                && r.plan.is_none()
+                && self.wt.changed().is_empty()
+            {
+                // Nobody had said yet what is missing.
+                let voice = |lack| Voice { angel: a.angel, node: a.id(), lack };
+                let voices: Vec<Voice> = needs::declared(said).into_iter().map(voice).collect();
+                if !voices.is_empty() {
+                    self.provide(r, voices)?;
+                    self.emit(Event::Phase(Phase::Writing, r.rounds + 1));
+                    written = self.write_part(r, part, &titles);
+                    self.check_stop()?;
+                }
+            }
             match written {
-                Ok(text) => r.said.push(Said::new(&a, 1, text)),
+                Ok((a, text)) => r.said.push(Said::new(&a, r.rounds + 1, text)),
                 Err(e) if part == 0 => return Err(e),
                 Err(e) => {
                     r.problems.push(format!("part {} of {parts} was not written ({e})", part + 1));
+                    r.unwritten = Some(part);
                     break;
                 }
             }
@@ -362,13 +382,48 @@ impl Flow<'_> {
         Ok(())
     }
 
-    /// Raphael, on what the tests and the reviews found.
-    fn fix(&self, r: &mut Report, round: u8) -> Result<(), String> {
+    /// One part, by whoever has the pen now.
+    fn write_part(&self, r: &Report, part: usize, titles: &[String]) -> Result<(Agent, String), String> {
+        let a = r.crew.michael.clone().ok_or("nobody writes in this mission")?;
+        let parts = titles.len().max(1);
+        let task = match titles.get(part) {
+            Some(title) if parts > 1 => format!("part {}/{parts}: {title}", part + 1),
+            _ => "the work".to_string(),
+        };
+        let text = self.change(&a, &task, |user| {
+            *user = prompts::write_request(
+                &WriteRequest {
+                    brief: &self.task(r),
+                    findings: &hide(&a, &scout::as_text(&r.findings)),
+                    sources: &hide(&a, &scout::sources(&r.findings)),
+                    memory: &hide(&a, &self.brief.memory),
+                    plan: r.plan.as_ref(),
+                    part,
+                    parts,
+                    done: &all_said(&r.said),
+                },
+                &Fence::new(),
+            );
+            prompts::write_system(&a, r.crew.remiel.is_some(), r.plan.is_none())
+        })?;
+        Ok((a, text))
+    }
+
+    /// Raphael, on what the tests and the reviews found, and on what SEELE objects to
+    /// (`veto`), when the user wants it fixed.
+    pub(crate) fn fix(&self, r: &mut Report, round: u8, veto: &str) -> Result<(), String> {
+        self.look_again(r, &[Angel::Raphael, Angel::Remiel, Angel::Raguel]);
+        self.emit(Event::Phase(Phase::Fixing, round));
         let a = r.crew.raphael.clone().ok_or("nobody fixes in this mission")?;
         let text = self.change(&a, "what tests and reviews found", |user| {
-            let reviews = r.reviews.iter().map(|(_, r)| r);
-            *user = prompts::fix_request(&self.brief.task, reviews, r.trial.as_ref(), &Fence::new());
-            *user = hide(&a, user);
+            let request = FixRequest {
+                brief: &self.task(r),
+                reviews: r.reviews.iter().map(|(_, r)| r).collect(),
+                trial: r.trial.as_ref(),
+                veto,
+                sources: &scout::sources(&r.findings),
+            };
+            *user = hide(&a, &prompts::fix_request(&request, &Fence::new()));
             prompts::fix_system(&a)
         })?;
         r.said.push(Said::new(&a, round, text));
@@ -377,33 +432,47 @@ impl Flow<'_> {
 
     /// Remiel, then magi's own run of the tests. After a fix the same tests run again
     /// without asking anybody, unless Remiel had something to say about the code. A tester
-    /// that fails is told, but it is not a fault of the work.
-    fn test(&self, r: &mut Report, round: u8) -> Result<(), String> {
-        let Some(a) = r.crew.remiel.clone() else { return Ok(()) };
+    /// that fails is told, but it is not a fault of the work. A small request has no
+    /// Remiel, nor one that changes only documents (the demo's note has, to show it), and
+    /// magi runs the project's whole suite all the same.
+    pub(crate) fn test(&self, r: &mut Report, round: u8) -> Result<(), String> {
+        self.look_again(r, &[Angel::Raphael, Angel::Remiel, Angel::Raguel]);
+        let idle = r.course == Course::Create && diff::only_documents(&r.snapshot.files);
+        if idle && r.crew.remiel.take_if(|a| !a.is_mock()).is_some() {
+            self.emit(Event::Recast { crew: Box::new(r.crew.clone()), moves: Vec::new() });
+        }
+        let usual = bench::usual(self.wt.path());
+        let nobody = r.crew.remiel.is_none();
+        if nobody && (usual.is_none() || !self.team.cfg.angels.tests) {
+            return Ok(());
+        }
         self.emit(Event::Phase(Phase::Testing, round));
         let previous = r.trial.take();
-        if let Some(mut again) = previous.clone().filter(|t| t.serious().next().is_none()) {
+        let again = previous.clone().filter(|t| t.serious().next().is_none());
+        if let Some(mut again) = again.or(nobody.then(Trial::default)) {
             self.run_tests(r.course, &mut again)?;
             self.emit(Event::Tested { by: None, round, trial: again.clone() });
             r.trial = Some(again);
             return Ok(());
         }
+        let Some(a) = r.crew.remiel.clone() else { return Ok(()) };
         let changed = diff::stat_text(&r.snapshot.files);
         let files = if r.course == Course::Test { &self.files } else { &changed };
         let said = if r.course == Course::Test { scout::as_text(&r.findings) } else { all_said(&r.said) };
+        let brief = self.task(r);
         let ask = |task: &str, previous: Option<&Trial>| {
             self.watching(|| {
                 self.host.send(&a, task, |desk| {
                     if a.is_mock() {
                         return Ok(mock::trial(r.course));
                     }
-                    let system = prompts::test_system(&a, r.course, &self.bench.lent());
-                    let request = TestRequest { brief: &self.brief.task, files, said: &hide(&a, &said), previous };
+                    let system = prompts::test_system(&a, r.course, &self.bench.lent(), usual);
+                    let request = TestRequest { brief: &brief, files, said: &hide(&a, &said), previous };
                     let user = prompts::test_request(&request, &Fence::new());
                     let order = Order { system: &system, user: &user, schema: Some(&trial::schema()) };
                     let mut t = trial::parse(&desk.call(&order)?.text)?;
                     if t.command.is_empty() && r.course == Course::Test {
-                        t.command = bench::usual(self.wt.path()).unwrap_or_default().to_string();
+                        t.command = usual.unwrap_or_default().to_string();
                     }
                     Ok(t)
                 })
@@ -440,38 +509,52 @@ impl Flow<'_> {
         Ok(())
     }
 
-    /// magi runs the tests by itself, and undoes whatever the run leaves in the copy. If
-    /// they fail they run once more on the project as it was: a failure that was already
-    /// there is not this work's.
+    /// magi runs the tests by itself: the ones the tester gave, then the project's whole
+    /// suite, unless those were all of it. No model is asked.
     fn run_tests(&self, course: Course, t: &mut Trial) -> Result<(), String> {
-        t.outcome = Outcome::Nothing;
-        if t.command.is_empty() {
+        (t.outcome, t.took) =
+            if t.command.is_empty() { (Outcome::Nothing, Duration::ZERO) } else { self.run_one(course, &t.command)? };
+        let whole = bench::usual(self.wt.path()).filter(|usual| !bench::runs_all(&t.command, usual));
+        let Some(command) = whole else {
+            t.suite = None;
             return Ok(());
+        };
+        // One that could not run a round ago (no time, something missing) cannot now either.
+        if !t.suite.as_ref().is_some_and(|s| s.command == command && matches!(s.outcome, Outcome::Impossible(_))) {
+            let (outcome, took) = self.run_one(course, command)?;
+            t.suite = Some(Suite { command: command.into(), outcome, took });
         }
-        self.emit(Event::Running(t.command.clone()));
+        Ok(())
+    }
+
+    /// Runs one command, and undoes whatever it leaves in the copy. If it fails it runs once
+    /// more on the project as it was: a failure that was already there is not this work's.
+    fn run_one(&self, course: Course, command: &str) -> Result<(Outcome, Duration), String> {
+        self.emit(Event::Running(command.to_string()));
         let work = self.wt.mark()?;
         let start = Instant::now();
-        t.outcome = self.bench.run(&t.command, self.cancel);
-        t.took = start.elapsed();
+        let mut outcome = self.bench.run(command, self.cancel);
+        let took = start.elapsed();
         self.wt.rewind(&work)?;
         self.check_stop()?;
-        if course == Course::Create && matches!(t.outcome, Outcome::Failed { .. }) && t.took < SHORT_RUN {
+        if course == Course::Create && matches!(outcome, Outcome::Failed { .. }) && took < SHORT_RUN {
             self.wt.rewind(&self.wt.start())?;
-            let old = self.bench.run(&t.command, self.cancel);
+            let old = self.bench.run(command, self.cancel);
             self.wt.rewind(&work)?;
             self.check_stop()?;
-            let same = bench::same_failure(&t.outcome, &old);
-            if let Outcome::Failed { before, .. } = &mut t.outcome {
+            let same = bench::same_failure(&outcome, &old);
+            if let Outcome::Failed { before, .. } = &mut outcome {
                 *before = same;
             }
         }
-        Ok(())
+        Ok((outcome, took))
     }
 
     /// The Raguels, side by side. The rulings of the ones who answered replace the
     /// previous ones: whoever does not answer never approves, and never hides the others.
     /// Whoever has seen the work before (`seen`) reads only what changed since.
-    fn judge(&self, r: &mut Report, round: u8, seen: Option<&Mark>) -> Result<(), String> {
+    pub(crate) fn judge(&self, r: &mut Report, round: u8, seen: Option<&Mark>) -> Result<(), String> {
+        self.look_again(r, &[Angel::Raphael, Angel::Raguel]);
         let Some(doer) = r.crew.lead().cloned().filter(|_| !r.crew.raguel.is_empty()) else { return Ok(()) };
         self.emit(Event::Phase(Phase::Reviewing, round));
         let whole = diff::excerpt(&r.snapshot.text(), REVIEW_DIFF);
@@ -484,6 +567,9 @@ impl Flow<'_> {
             Some(t) => t.headline(),
             None => String::new(),
         };
+        let fixes: Vec<Said> =
+            r.said.iter().filter(|s| s.angel == Angel::Raphael && s.round == round).cloned().collect();
+        let (brief, said) = (self.task(r), all_said(&fixes));
         let reviews = self.host.together(&r.crew.raguel, |_, a| {
             let previous = r.reviews.iter().find(|(id, _)| *id == a.id()).map(|(_, r)| r).filter(|_| news.is_some());
             let (text, truncated) = news.as_ref().filter(|_| previous.is_some()).unwrap_or(&whole);
@@ -493,13 +579,15 @@ impl Flow<'_> {
                     return Ok(mock::review(if r.course == Course::Test { 2 } else { round }));
                 }
                 let request = ReviewRequest {
-                    brief: &self.brief.task,
+                    brief: &brief,
                     approach: r.plan.as_ref().map_or("", |p| &p.approach),
+                    sources: &hide(a, &scout::sources(&r.findings)),
                     trial: &hide(a, &trial),
                     files: &diff::stat_text(&r.snapshot.files),
                     diff: &hide(a, text),
                     truncated: *truncated,
                     previous,
+                    said: &hide(a, &said),
                 };
                 let system = prompts::review_system(a, &doer, r.course);
                 let user = prompts::review_request(&request, &Fence::new());
@@ -527,13 +615,12 @@ impl Flow<'_> {
     fn change(&self, a: &Agent, task: &str, order: impl FnOnce(&mut String) -> String) -> Result<String, String> {
         let reply: Reply = self.watching(|| {
             self.host.send(a, task, |desk| {
-                if a.is_mock() {
-                    let fixes = a.angel == magi_angels::Angel::Raphael;
-                    let copy = self.wt.path();
-                    return if fixes { mock::fix(copy) } else { mock::write(copy, &self.brief.said) };
-                }
                 let mut user = String::new();
                 let system = order(&mut user);
+                if a.is_mock() {
+                    let (copy, fixes) = (self.wt.path(), a.angel == Angel::Raphael);
+                    return if fixes { mock::fix(copy) } else { mock::write(copy, &self.brief.said, &user) };
+                }
                 desk.call(&Order { system: &system, user: &user, schema: None })
             })
         })?;
@@ -570,7 +657,7 @@ impl Flow<'_> {
 
     /// The end of the mission: everything that went wrong is put together, and SEELE wakes
     /// if there is a reason.
-    fn close(&self, r: &mut Report) {
+    pub(crate) fn close(&self, r: &mut Report) {
         r.troubles = std::mem::take(&mut *self.troubles.lock().unwrap_or_else(PoisonError::into_inner));
         r.troubles.extend(r.problems.iter().cloned());
         // When the test is the job, finding a failure is the job done.
@@ -596,7 +683,7 @@ impl Flow<'_> {
         let mut verdict: Vec<String> =
             r.reviews.iter().map(|(by, r)| format!("{}: {} — {}", by.name(), r.verdict.label(), r.summary)).collect();
         verdict.extend(r.trial.as_ref().map(Trial::headline));
-        verdict.extend(r.audit.as_ref().map(Audit::headline));
+        verdict.extend(r.audit.as_ref().map(crate::Audit::headline));
         verdict.extend(r.problems.iter().cloned());
         if verdict.is_empty() {
             verdict.push("no ruling".into());
@@ -612,12 +699,12 @@ impl Flow<'_> {
             _ => all_said(&r.said),
         };
         let issues = match &r.audit {
-            Some(a) => review::wire_all(a.standing().map(|f| &f.issue)),
+            Some(a) => review::wire_all(a.open()),
             None => review::wire_all(r.reviews.iter().flat_map(|(_, r)| &r.issues)),
         };
         let work = Work {
             course: r.course,
-            brief: &self.brief.short,
+            brief: &needs::task(&self.brief.short, &r.settled),
             writer: &doer,
             reviewer: if judges.is_empty() { "nobody" } else { &judges },
             verdict: &verdict.join("\n"),

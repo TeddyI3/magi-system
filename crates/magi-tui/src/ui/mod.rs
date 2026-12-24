@@ -115,6 +115,8 @@ fn header(f: &mut Frame, v: &View, area: Rect) {
     let app = v.app;
     let state = if matches!(app.supervisor.lamp, Lamp::Reviewing | Lamp::Answering) {
         badge("SEELE 審査", CRIMSON)
+    } else if let Some(m) = app.mission.as_ref().filter(|m| m.question.is_some()) {
+        badge(if m.open && app.reading.is_none() { "任務 ASKS" } else { "任務 ASKS · F3" }, AMBER)
     } else if app.reading.is_some() {
         badge("任務 ARCHIVE", AMBER)
     } else if let Some(m) = &app.mission {
@@ -124,6 +126,8 @@ fn header(f: &mut Frame, v: &View, area: Rect) {
         }
     } else if app.running.is_some() {
         badge(&format!("{} RUNNING", spinner(v)), TEAL)
+    } else if app.entrance.busy() {
+        badge(&format!("{} LOOKING", spinner(v)), TEAL)
     } else {
         Span::raw("")
     };
@@ -142,10 +146,23 @@ fn header(f: &mut Frame, v: &View, area: Rect) {
 /// The keys that do something right now; those that do not fit are left out.
 fn footer(f: &mut Frame, v: &View, area: Rect) {
     let app = v.app;
+    // What the last answer leads to, or the way to stop the next one.
+    let further = app.entrance.next.as_ref().map(|n| ("F5", n.label()));
+    let stop = (app.entrance.busy() && app.editor.is_empty()).then_some(("Ctrl+C", "stop the request"));
+    let first = stop.or(further).filter(|_| !app.help && app.shown().is_none() && app.running.is_none());
     let keys: &[(&str, &str)] = if app.help {
         &[("any key", "back")]
+    } else if app.shown().is_some_and(|m| m.question.is_some()) {
+        // The digits are for the answer.
+        &[("Tab", "pages"), ("↑↓ PgUp PgDn", "scroll"), ("F4", "copy"), ("Esc", "back to the shell")]
     } else if app.shown().is_some() {
-        &[("1-6 Tab", "pages"), ("↑↓ PgUp PgDn", "scroll"), ("F4", "copy"), ("Esc", "back to the shell")]
+        &[
+            ("1-6 Tab", "pages"),
+            ("↑↓ PgUp PgDn", "scroll"),
+            ("F4", "copy"),
+            ("Esc", "back to the shell"),
+            ("n", "not what I asked"),
+        ]
     } else if app.running.is_some() {
         &[("Ctrl+C", "interrupt"), ("PgUp PgDn", "scroll"), ("F4", "copy"), ("F2", "council"), ("F3", "mission")]
     } else if app.mission.is_some() {
@@ -167,7 +184,7 @@ fn footer(f: &mut Frame, v: &View, area: Rect) {
     let room = (area.width as usize).saturating_sub(right[0].width() + 2);
     let mut left = vec![Span::raw(" ")];
     let mut used = 1;
-    for (k, label) in keys {
+    for (k, label) in first.iter().chain(keys) {
         let item = [Span::styled(k.to_string(), bold(AMBER)), Span::styled(format!(" {label}   "), fg(SOFT))];
         let w: usize = item.iter().map(|s| s.width()).sum();
         if used + w > room {
@@ -270,14 +287,39 @@ mod tests {
     fn the_shell_draws_at_every_size() {
         let state = PrivateDir::new().unwrap();
         let mut a = app(&state);
-        assert!(everywhere(&a).contains("a command, ?? a question"));
+        assert!(everywhere(&a).contains("a command, or ?? and what you want"));
         a.editor.set("rm -rf ./dist");
         assert!(everywhere(&a).contains("the council will vote · destructive"), "the frame warns while typing");
-        a.editor.set("?? ".to_string() + &"a very long question ".repeat(20));
-        assert!(everywhere(&a).contains("question for the council"));
+        for (request, said) in [
+            ("a very long question ".repeat(20), "METATRON reads it"),
+            ("why?".into(), "question · whoever answers"),
+            ("run the program".into(), "the command comes here"),
+            ("continue".into(), "goes on from where"),
+            ("add a menu".into(), "mission · the archangels"),
+        ] {
+            a.editor.set(format!("?? {request}"));
+            assert!(everywhere(&a).contains(said), "{request}");
+        }
+        for (line, said) in [(":goal a site", "goal · split into missions"), (":missed no", "is read by :base")] {
+            a.editor.set(line);
+            assert!(everywhere(&a).contains(said), "{line}");
+        }
         a.editor.clear();
         a.help = true;
-        assert!(everywhere(&a).contains("WHAT YOU TYPE"));
+        let text = everywhere(&a);
+        assert!(text.contains("WHAT YOU TYPE") && text.contains(":goal what") && text.contains("Ctrl+D"), "{text}");
+    }
+
+    #[test]
+    fn what_an_answer_leads_to_is_told_in_the_footer() {
+        let state = PrivateDir::new().unwrap();
+        let mut a = app(&state);
+        type_line(&mut a, "?? why is it slow?");
+        assert!(screen(&a, 120, 30).contains("LOOKING"));
+        assert!(screen(&a, 120, 30).contains("Ctrl+C stop the request"));
+        settle(&mut a, |a| !a.entrance.busy());
+        let text = everywhere(&a);
+        assert!(text.contains("F5 have it done") && !text.contains("LOOKING"), "{text}");
     }
 
     #[test]
@@ -354,9 +396,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_page_of_a_mission_draws_at_every_size() {
-        let (state, repo) = (PrivateDir::new().unwrap(), PrivateDir::new().unwrap());
+    fn git_repo() -> PrivateDir {
+        let repo = PrivateDir::new().unwrap();
         std::fs::write(repo.file("README.md"), "project\n").unwrap();
         for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-qm", "start"]] {
             let ok = Command::new("git")
@@ -368,6 +409,55 @@ mod tests {
                 .unwrap();
             assert!(ok.success());
         }
+        repo
+    }
+
+    #[test]
+    fn a_question_and_what_is_left_are_seen_at_every_size() {
+        let (state, repo) = (PrivateDir::new().unwrap(), git_repo());
+        let mut a = app(&state);
+        (a.cfg.mission.plan, a.cfg.mission.rounds) = (Some(false), 1);
+        type_line(&mut a, &format!("cd {}", repo.path().display()));
+        let long = "a long answer that says what would become of every file of the project";
+        let asking = format!(
+            ":mission write a note\nLACKS decision: which of the four ways should the notes follow, given that {} | \
+             first: {long} | second: {long} | third: {long} | fourth",
+            "nobody has said it in the request ".repeat(4)
+        );
+        type_line(&mut a, &asking);
+        settle(&mut a, |a| a.mission.as_ref().is_some_and(|m| m.question.is_some()));
+        a.on_key(Key::Char('3'));
+        everywhere(&a);
+        for (w, h) in SIZES.into_iter().filter(|(w, _)| *w >= MIN_WIDTH) {
+            let text = screen(&a, w, h);
+            for part in ["asks: which of the four ways", "1 first", "2 second", "▸ 3 third", "4 fourth", "answer 3"] {
+                assert!(text.contains(part), "{part} is missing at {w}×{h}:\n{text}");
+            }
+        }
+        let text = screen(&a, 150, 46);
+        assert!(text.contains(" ASKS ") && !text.contains("ASKS · F3"), "{text}");
+        a.on_key(Key::Esc);
+        let text = screen(&a, 150, 46);
+        assert!(text.contains("ASKS · F3") && text.contains("waits for your answer"), "{text}");
+        type_line(&mut a, ":answer 4");
+        settle(&mut a, |a| a.mission.as_ref().is_some_and(|m| m.stage == Stage::Ready));
+        a.on_key(Key::Char('3'));
+        let text = everywhere(&a);
+        assert!(text.contains("SETTLED ON THE WAY") && text.contains("→ fourth"), "{text}");
+        for (w, h) in [(150, 46), (80, 24), (50, 14)] {
+            let text = screen(&a, w, h);
+            assert!(text.contains("fix what is left") && text.contains("apply anyway"), "cut at {w}×{h}:\n{text}");
+        }
+        a.on_key(Key::Char('f'));
+        let text = everywhere(&a);
+        assert!(!text.contains("apply anyway") && text.contains("cancel"), "it works again:\n{text}");
+        settle(&mut a, |a| a.mission.as_ref().is_some_and(|m| m.stage == Stage::Ready));
+        assert!(!everywhere(&a).contains("fix what is left"));
+    }
+
+    #[test]
+    fn every_page_of_a_mission_draws_at_every_size() {
+        let (state, repo) = (PrivateDir::new().unwrap(), git_repo());
         let mut a = app(&state);
         type_line(&mut a, &format!("cd {}", repo.path().display()));
         type_line(&mut a, ":mission write a note about everything that matters in this project, at length");

@@ -115,7 +115,7 @@ fn loans(project: &Path, copy: &Path) -> Vec<Loan> {
     out
 }
 
-/// The usual way to run the tests of a project, if its files tell.
+/// The usual way to run all the tests of a project, if its files tell.
 pub(crate) fn usual(copy: &Path) -> Option<&'static str> {
     let has = |f: &str| copy.join(f).is_file();
     let says = |f: &str, what: &str| std::fs::read_to_string(copy.join(f)).is_ok_and(|t| t.contains(what));
@@ -128,15 +128,80 @@ pub(crate) fn usual(copy: &Path) -> Option<&'static str> {
             _ if has("bun.lock") || has("bun.lockb") => "bun run test",
             _ => "npm test",
         })
-    } else if has("pytest.ini") || has("conftest.py") || says("pyproject.toml", "pytest") {
+    } else if ["pytest.ini", "conftest.py", "tests/conftest.py"].iter().any(|f| has(f))
+        || says("pyproject.toml", "pytest")
+    {
         Some("python3 -m pytest -q")
     } else if has("go.mod") {
         Some("go test ./...")
     } else if says("Makefile", "\ntest:") {
         Some("make test")
     } else {
-        None
+        python(copy)
     }
+}
+
+/// Python's own way, for a project that has tests and says nowhere how it runs them. The
+/// tests say it: those that need pytest import it.
+fn python(copy: &Path) -> Option<&'static str> {
+    let tests = |dir: &Path| -> Vec<PathBuf> {
+        let named = |p: &PathBuf| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            name.starts_with("test") && name.ends_with(".py") && p.is_file()
+        };
+        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(named).collect()
+    };
+    let (inside, beside) = (tests(&copy.join("tests")), tests(copy));
+    let uses_pytest = |p: &PathBuf| std::fs::read_to_string(p).is_ok_and(|t| t.contains("import pytest"));
+    if inside.iter().chain(&beside).any(uses_pytest) {
+        return Some("python3 -m pytest -q");
+    }
+    if !inside.is_empty() {
+        // Tests that import each other are a package, and are found from outside it.
+        let package = copy.join("tests/__init__.py").is_file();
+        return Some(if package {
+            "python3 -B -m unittest discover -s tests -t ."
+        } else {
+            "python3 -B -m unittest discover -s tests"
+        });
+    }
+    (!beside.is_empty()).then_some("python3 -B -m unittest discover")
+}
+
+/// Does `command` already run everything that `usual` does? Same program and same words,
+/// whatever the switches; none of those that pick some tests or leave some out.
+pub(crate) fn runs_all(command: &str, usual: &str) -> bool {
+    const PICKS: [&str; 16] = [
+        "-k",
+        "-m",
+        "-p",
+        "-t",
+        "-run",
+        "-short",
+        "--lib",
+        "--bin",
+        "--bins",
+        "--test",
+        "--doc",
+        "--example",
+        "--lf",
+        "--last-failed",
+        "--ignore",
+        "--package",
+    ];
+    // `python3 -m pytest` and `pytest`, `npm run test` and `npm test` are the same.
+    let plain = |s: &str| s.replace("python3 ", "").replace("python ", "").replace("-m pytest", "pytest");
+    let plain = |s: &str| plain(s).replace("-m unittest", "unittest").replace(" run test", " test");
+    let (command, usual) = (plain(command), plain(usual));
+    let words = |s: &str| -> Vec<String> {
+        s.split_whitespace().filter(|w| !w.starts_with('-') && !w.contains('=')).map(String::from).collect()
+    };
+    let known: Vec<&str> = usual.split_whitespace().collect();
+    let picks = command
+        .split_whitespace()
+        .map(|w| w.split('=').next().unwrap_or(w))
+        .any(|w| !known.contains(&w) && (PICKS.contains(&w) || w.starts_with("--deselect") || w.starts_with("--skip")));
+    !picks && words(&command) == words(&usual)
 }
 
 /// The output as clean lines, without the empty ones.
@@ -305,5 +370,52 @@ mod tests {
         assert_eq!(usual(&copy.0), Some("npm test"));
         std::fs::write(copy.0.join("Cargo.toml"), "").unwrap();
         assert!(usual(&copy.0).is_some_and(|c| c.starts_with("cargo test")));
+    }
+
+    #[test]
+    fn a_python_project_says_it_with_its_tests() {
+        let copy = TempDir::new();
+        let write = |f: &str, text: &str| std::fs::write(copy.0.join(f), text).unwrap();
+        std::fs::create_dir(copy.0.join("tests")).unwrap();
+        write("tests/support.py", "import pytest");
+        assert_eq!(usual(&copy.0), None, "a folder without tests in it");
+        write("test_utils.py", "import unittest");
+        assert_eq!(usual(&copy.0), Some("python3 -B -m unittest discover"));
+        write("tests/test_cli.py", "import unittest");
+        assert_eq!(usual(&copy.0), Some("python3 -B -m unittest discover -s tests"));
+        write("tests/__init__.py", "");
+        assert_eq!(usual(&copy.0), Some("python3 -B -m unittest discover -s tests -t ."));
+        write("tests/test_api.py", "import pytest");
+        assert_eq!(usual(&copy.0), Some("python3 -m pytest -q"));
+    }
+
+    #[test]
+    fn a_command_that_picks_its_tests_does_not_run_them_all() {
+        let unittest = "python3 -B -m unittest discover -s tests";
+        let cargo = "cargo test --offline --quiet";
+        for (command, usual) in [
+            ("python3 -m unittest discover -s tests -v", unittest),
+            ("cargo test --workspace", cargo),
+            ("pytest", "python3 -m pytest -q"),
+            ("npm run test", "npm test"),
+            ("go test -v ./...", "go test ./..."),
+        ] {
+            assert!(runs_all(command, usual), "{command}");
+        }
+        for (command, usual) in [
+            ("python3 -m unittest tests.test_cli", unittest),
+            ("python3 -B -m unittest discover -s tests -k test_menu", unittest),
+            ("python3 -B -m unittest discover -s tests -p 'test_c*.py'", unittest),
+            ("cargo test --offline -p magi-text", cargo),
+            ("cargo test --lib", cargo),
+            ("cargo test parser", cargo),
+            ("pytest -q -k 'not slow'", "python3 -m pytest -q"),
+            ("pytest --deselect=tests/a.py::b", "python3 -m pytest -q"),
+            ("pytest tests/test_a.py", "python3 -m pytest -q"),
+            ("cd web && npm test", "npm test"),
+            ("test -s MISSION.md", "npm test"),
+        ] {
+            assert!(!runs_all(command, usual), "{command}");
+        }
     }
 }

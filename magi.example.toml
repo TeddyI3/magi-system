@@ -5,7 +5,6 @@
 # does not go unnoticed.
 
 shell = "/bin/sh"            # runs your commands: <shell> -c "<cmd>"
-complexity_threshold = 0.6   # questions above this go to MELCHIOR
 timeout_secs = 180           # longest wait for a vote or an answer
 
 # The model that runs on this machine, as a backend. Wherever a list below says "local",
@@ -69,6 +68,8 @@ rounds = 2              # rounds of writing, tests and review at most (1 = no fi
 effort = "auto"         # reasoning effort of the archangels: METATRON reads how hard the request is;
                         # low, medium, high…: the same for every request (uriel uses a low one)
 timeout_secs = 900      # longest wait for each agent (uriel: 240 at most)
+questions = true        # an archangel may stop and ask you (3 times a mission at most); false: what it
+                        # would do is taken, and told
 # dir = "/absolute/path"   # where the copies are made (default: ~/.local/state/magi/missions)
 
 # The archangels: one trade each, the same for every model. "auto" gives an archangel to the

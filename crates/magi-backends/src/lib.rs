@@ -13,7 +13,9 @@
 //! Normally a model only answers ([`Tools::None`]). In missions the planner and the
 //! reviewer read the files of the working copy ([`Tools::Read`]) and the writer
 //! changes them ([`Tools::Edit`]): only claude and codex, the CLIs that stay inside
-//! the folder (verified; agy writes outside too).
+//! the folder (verified; agy writes outside too). Whoever looks something up on the
+//! web ([`Tools::Web`]) has the web and nothing else: files and web never go together,
+//! so no page can make a model carry the project's code out.
 //!
 //! To add a CLI: a file with `argv()` and `parse()` (pure functions, testable
 //! without the CLI) and an entry in [`Backend`] and in [`spec::Spec`].
@@ -135,6 +137,8 @@ pub enum Tools {
     /// No tools: it just answers (council, SEELE, questions).
     #[default]
     None,
+    /// Searches the web, and sees no file of this machine.
+    Web,
     /// Reads the files of the working folder, without writing (planner and reviewer of a mission).
     Read,
     /// Reads and changes only the files of the working folder, without network (the writer).
@@ -149,8 +153,6 @@ pub struct Call<'a> {
     pub workdir: Workdir<'a>,
     pub timeout: Duration,
     pub tools: Tools,
-    /// May it search the web? (codex; the other CLIs decide by themselves or cannot.)
-    pub web: bool,
     /// If it becomes true, the CLI is stopped.
     pub cancel: Option<&'a AtomicBool>,
 }
@@ -181,6 +183,12 @@ impl Backend {
     /// sandbox; claude works there without a shell.
     pub fn runs_commands(&self) -> bool {
         matches!(self, Backend::Codex { .. })
+    }
+
+    /// Can it search the web while seeing nothing of this machine ([`Tools::Web`])? The
+    /// three CLIs can (verified, each with a file it had to miss).
+    pub fn searches_web(&self) -> bool {
+        matches!(self, Backend::Claude { .. } | Backend::Codex { .. } | Backend::Agy { .. })
     }
 
     /// Does it read the files of the working folder by itself (otherwise it only sees the prompt)?
@@ -258,6 +266,14 @@ impl Backend {
             }
             if matches!(call.workdir, Workdir::Isolated) {
                 bail!("edits requested without a working folder");
+            }
+        }
+        if call.tools == Tools::Web {
+            if !self.searches_web() {
+                bail!("{}: cannot search the web", self.label());
+            }
+            if matches!(call.workdir, Workdir::Project(_)) {
+                bail!("the web and the project's files never go together");
             }
         }
         let dir = PrivateDir::new()?;
@@ -395,7 +411,6 @@ mod tests {
             workdir: Workdir::Project(Path::new("/tmp")),
             timeout: Duration::from_secs(1),
             tools: Tools::Edit,
-            web: false,
             cancel: None,
         };
         let refused = Backend::Agy { model: None }.complete(&call).unwrap_err().to_string();
@@ -404,5 +419,26 @@ mod tests {
         let isolated = Call { workdir: Workdir::Isolated, ..call };
         let err = Backend::Claude { model: None }.complete(&isolated).unwrap_err().to_string();
         assert!(err.contains("without a working folder"), "{err}");
+    }
+
+    #[test]
+    fn the_web_never_goes_with_the_projects_files() {
+        let call = Call {
+            system: "S",
+            user: "U",
+            effort: "low",
+            schema: None,
+            workdir: Workdir::Project(Path::new("/tmp")),
+            timeout: Duration::from_secs(1),
+            tools: Tools::Web,
+            cancel: None,
+        };
+        for b in [Backend::Claude { model: None }, Backend::Codex { model: None }, Backend::Agy { model: None }] {
+            let err = b.complete(&call).unwrap_err().to_string();
+            assert!(b.searches_web() && err.contains("never go together"), "{err}");
+        }
+        let local = Backend::Ollama { model: "qwen3:14b".into() };
+        let alone = Call { workdir: Workdir::Isolated, ..call };
+        assert!(local.complete(&alone).unwrap_err().to_string().contains("cannot search the web"));
     }
 }

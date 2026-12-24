@@ -1,11 +1,10 @@
-//! The keys of the mission view, and the user's decision at the end: apply, keep the
-//! copy, discard.
+//! The keys of the mission view: an answer to whoever asked something, and the user's
+//! decision at the end (apply, have what is left fixed, keep the copy, discard).
 
 use super::{Mission, Stage, Tab};
 use crate::view::{Ink, Row, Seg};
 use crate::{App, Key};
-use magi_mission::Report;
-use std::sync::atomic::Ordering;
+use magi_mission::{Report, errand};
 
 impl App {
     /// The keys while the mission view is open.
@@ -13,6 +12,7 @@ impl App {
         if let Some(i) = self.reading {
             match (key, self.shelf.get_mut(i)) {
                 (Key::Esc | Key::F(3), _) | (_, None) => self.reading = None,
+                (Key::Char('n'), _) => self.not_asked(),
                 (key, Some(m)) => browse(m, key),
             }
             return;
@@ -22,10 +22,24 @@ impl App {
         m.refused = false;
         match key {
             Key::Esc | Key::F(3) => m.open = false,
+            // A digit only picks: it may have been meant for the pages, a moment before.
+            Key::Char(c @ '1'..='9') if m.question.is_some() => m.pick(c as usize - '1' as usize),
+            Key::Enter if m.question.is_some() => {
+                let picked = (m.picked + 1).to_string();
+                self.answer_mission(&picked);
+            }
+            Key::Char('t') if m.question.is_some() => {
+                m.open = false;
+                if self.editor.is_empty() {
+                    self.editor.set(":answer ");
+                }
+            }
+            Key::Char('n') if m.question.is_none() => self.not_asked(),
             Key::Char('x') if !confirmed => m.confirm = true,
             Key::Char('x') if m.running() => {
-                m.cancel.store(true, Ordering::Relaxed);
-                m.note(vec![Seg::new("cancelling: stopping the CLI and removing the copy", Ink::Alert)]);
+                m.stop();
+                let what = if m.again { "the work stays as it was" } else { "the copy goes away" };
+                m.note(vec![Seg::new(format!("stopping the CLIs: {what}"), Ink::Alert)]);
             }
             Key::Char('x') => self.discard_mission(),
             Key::Char('a') if m.stage == Stage::Ready => {
@@ -37,6 +51,7 @@ impl App {
             }
             Key::Char('!') if m.stage == Stage::Ready => self.apply_mission(true),
             Key::Char('k') if m.stage == Stage::Ready => self.keep_mission(),
+            Key::Char('f') if m.stage == Stage::Ready => self.resume_mission(),
             key => browse(m, key),
         }
     }
@@ -68,8 +83,9 @@ impl App {
             .gutter(ink)
             .note(),
         );
-        let next = "No commit was made: check with git diff, commit when you like.";
-        self.screen.push(Row::one(next, Ink::Muted).gutter(ink).note());
+        let commit = errand::commit(&m.project, &self.session.cwd);
+        self.screen.push(Row::one("No commit was made. Check with git diff; then:", Ink::Muted).gutter(ink).note());
+        self.propose(&commit);
         let forced = if forced { " (forced)" } else { "" };
         self.screen.log(vec![Seg::new(format!("任務 {label} applied{forced}"), ink)]);
         self.session.branch = magi_git::branch(&self.session.cwd);

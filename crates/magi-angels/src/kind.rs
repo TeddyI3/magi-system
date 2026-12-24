@@ -8,6 +8,69 @@
 use crate::Unit;
 use magi_config::Config;
 
+/// What the web is to a request. Whoever goes there does not see the project, and whoever
+/// sees the project does not go: what the first one finds is handed to the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Web {
+    /// The answer is in the project. Nobody goes out, unless an archangel says that it lacks
+    /// something and the user agrees.
+    #[default]
+    No,
+    /// It helps: a Uriel looks things up beside the others, unless the request is small.
+    Useful,
+    /// The answer is out there: with nobody to look for it, the work does not start.
+    Needed,
+}
+
+impl Web {
+    /// Does the request itself ask to look on the web? The place alone is not enough: an
+    /// online shop is not a search.
+    pub fn asked(request: &str) -> bool {
+        const PLACES: [&str; 8] = [
+            "on the web",
+            "on the internet",
+            "from the internet",
+            "from the web",
+            "sul web",
+            "su internet",
+            "in internet",
+            "in rete",
+        ];
+        const LOOKING: [&str; 13] = [
+            "search",
+            "look",
+            "find",
+            "browse",
+            "research",
+            "compar",
+            "check",
+            "cerc",
+            "ricerc",
+            "trova",
+            "confront",
+            "document",
+            "controlla",
+        ];
+        const TOGETHER: [&str; 11] = [
+            "search the web",
+            "browse the web",
+            "web search",
+            "web research",
+            "ricerca web",
+            "search online",
+            "look online",
+            "look it up",
+            "cerca online",
+            "ricerca online",
+            "cerca su google",
+        ];
+        let text = request.to_lowercase();
+        let looks =
+            || text.split(|c: char| !c.is_alphanumeric()).any(|w| LOOKING.iter().any(|stem| w.starts_with(stem)));
+        TOGETHER.iter().any(|t| text.contains(t)) || (PLACES.iter().any(|p| text.contains(p)) && looks())
+    }
+}
+
 /// The kinds, in the order Metatron reads them: software, knowledge, daily life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -148,13 +211,14 @@ impl Kind {
         }
     }
 
-    /// Is the answer outside the project? Work on software is not: there the agents stay
-    /// without the web, so nothing they read in the files can send them looking for it.
-    pub fn needs_the_web(self) -> bool {
-        !matches!(
-            self,
-            Dev | Fix | Ref | Prf | Tst | Aud | Int | Doc | Sec | Cfg | Ops | Dat | Aut | Mag | Dsn | Rev | Org
-        )
+    /// Is the answer outside the project? Work on software is not, and neither is what the
+    /// user writes out of their own head: a letter, an agenda, a recipe.
+    pub fn web(self) -> Web {
+        match self {
+            Res | Trv | Buy => Web::Needed,
+            Rnd | Lrn | Fin | Hom | Hlt | Adm | Car | Fun => Web::Useful,
+            _ => Web::No,
+        }
     }
 
     pub fn from_code(code: &str) -> Option<Kind> {
@@ -339,6 +403,29 @@ mod tests {
         );
         let w = warnings(&cfg);
         assert!(w.len() == 1 && w[0].contains("codex") && w[0].contains("\"bug\""), "{w:?}");
+    }
+
+    #[test]
+    fn the_web_is_for_what_is_outside() {
+        assert_eq!((Res.web(), Rnd.web(), Dev.web(), Wri.web()), (Web::Needed, Web::Useful, Web::No, Web::No));
+        for request in [
+            "ricerca sul web: confronta tre programmi",
+            "cerca in rete le alternative senza chiave API",
+            "search the web for the current limits",
+            "find on the web who else does this",
+            "trova su internet la documentazione del protocollo",
+        ] {
+            assert!(Web::asked(request), "{request}");
+        }
+        for request in [
+            "a small web app to track my plants",
+            "build an online shop with search",
+            "metti il server in rete",
+            "pubblica il sito sul web",
+            "publish the page on the web",
+        ] {
+            assert!(!Web::asked(request), "{request}");
+        }
     }
 
     #[test]

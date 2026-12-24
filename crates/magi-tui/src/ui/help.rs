@@ -11,13 +11,18 @@ use ratatui::widgets::Paragraph;
 
 const TYPE: &[(&str, &str)] = &[
     ("any command", "runs as usual; the risky ones go to the council"),
-    ("?? question", "asks the council (also Ctrl+Space)"),
+    ("?? request", "an answer, a command to run, or work (also Ctrl+Space)"),
+    ("?? go on", "takes up what the last mission here left"),
     (":mission work", "makes it in a copy of the project; you decide"),
     (":test [what]", "tries it and runs the tests: a report"),
     (":audit [what]", "looks for holes, checks each one: a report"),
+    (":goal what", "gets there in several missions, one yes at a time"),
+    (":project", "what magi knows of it: missions, open problems"),
     (":base [work]", "magi works on itself; alone, learns from its errors"),
+    (":answer words", "to an archangel that asks you something"),
     (":dispatch work", "who would do it best, and why; starts nothing"),
     (":missions [id]", "every mission so far; with an id, opens one"),
+    (":missed words", "it was not what you asked: magi learns from it"),
     (":guide [approve]", "the project's MAGI.md and its commands"),
     (":copy", "the text on screen alone, to select and copy"),
     ("!command", "runs without asking the council"),
@@ -27,6 +32,7 @@ const TYPE: &[(&str, &str)] = &[
 
 /// The least obvious ones first: a small window cuts the end.
 const KEYS: &[(&str, &str)] = &[
+    ("F5", "have done what was answered; tell what came out"),
     ("F4", "copy the text on screen"),
     ("F3", "the mission, or the last one"),
     ("F2", "show or hide the council"),
@@ -34,7 +40,7 @@ const KEYS: &[(&str, &str)] = &[
     ("→", "complete from the history"),
     ("↑ ↓", "history"),
     ("PgUp PgDn", "scroll"),
-    ("Ctrl+C", "interrupt the command"),
+    ("Ctrl+C", "interrupt the command, or the request"),
     ("Ctrl+L", "clear the screen"),
     ("Ctrl+A Ctrl+E", "start and end of the line"),
     ("Ctrl+W Ctrl+U Ctrl+K", "cut a word, the line, its rest"),

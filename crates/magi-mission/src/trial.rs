@@ -1,6 +1,8 @@
 //! The tests of a mission. Remiel writes what is missing, says what is wrong and gives
 //! the command that runs them; magi runs it (`bench`), so whether the tests ran and
-//! passed is a fact, not something a model says.
+//! passed is a fact, not something a model says. Next to that command magi runs the
+//! project's whole suite, when its files tell how: a command that leaves out the test
+//! that fails is not a pass.
 
 use crate::review::{self, Issue, Severity};
 use magi_text as text;
@@ -25,6 +27,54 @@ pub enum Outcome {
     Impossible(String),
 }
 
+/// How a run is told: it passes, it fails, it fails as before, it did not run.
+const TESTS: [&str; 4] = ["tests pass", "tests fail", "tests fail, as they did before", "tests not run"];
+const SUITE: [&str; 4] =
+    ["whole suite passes", "whole suite fails", "whole suite fails, as it did before", "whole suite not run"];
+
+impl Outcome {
+    /// It fails, and it did not before this work.
+    fn new_failure(&self) -> bool {
+        matches!(self, Outcome::Failed { before: false, .. })
+    }
+
+    fn lines(&self) -> &[String] {
+        if let Outcome::Failed { lines, .. } = self { lines } else { &[] }
+    }
+
+    fn word(&self, words: [&'static str; 4]) -> &'static str {
+        match self {
+            Outcome::Nothing => "no tests to run",
+            Outcome::Passed => words[0],
+            Outcome::Failed { before: false, .. } => words[1],
+            Outcome::Failed { before: true, .. } => words[2],
+            Outcome::Impossible(_) => words[3],
+        }
+    }
+
+    /// ``tests pass: `cargo test`, 12 s``
+    fn told(&self, words: [&'static str; 4], command: &str, took: Duration) -> String {
+        let mut s = self.word(words).to_string();
+        if !command.is_empty() {
+            s.push_str(&format!(": `{command}`"));
+        }
+        match self {
+            Outcome::Passed | Outcome::Failed { .. } => s.push_str(&format!(", {} s", took.as_secs().max(1))),
+            Outcome::Impossible(why) => s.push_str(&format!(" ({why})")),
+            Outcome::Nothing => {}
+        }
+        s
+    }
+}
+
+/// The project's whole suite, as magi ran it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Suite {
+    pub command: String,
+    pub outcome: Outcome,
+    pub took: Duration,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Trial {
     /// The shell command that runs the tests; empty when there is nothing to run.
@@ -35,6 +85,8 @@ pub struct Trial {
     pub found: Vec<Issue>,
     pub outcome: Outcome,
     pub took: Duration,
+    /// The whole suite, unless `command` runs it already or nobody knows how to.
+    pub suite: Option<Suite>,
 }
 
 impl Trial {
@@ -44,52 +96,91 @@ impl Trial {
     }
 
     /// The work cannot be called good: the tests fail, or something that matters is wrong.
+    /// The whole suite counts when it fails because of this work: what was red before is
+    /// told, and is nobody's fault here.
     pub fn failed(&self) -> bool {
-        matches!(self.outcome, Outcome::Failed { .. }) || self.serious().next().is_some()
+        matches!(self.outcome, Outcome::Failed { .. }) || self.to_fix()
     }
 
     /// Something for Raphael: not what failed already before this work.
     pub fn to_fix(&self) -> bool {
-        matches!(self.outcome, Outcome::Failed { before: false, .. }) || self.serious().next().is_some()
+        let suite = self.suite.as_ref().is_some_and(|s| s.outcome.new_failure());
+        self.outcome.new_failure() || suite || self.serious().next().is_some()
     }
 
     /// What is still wrong, if anything: the facts, since a number alone says nothing.
     pub fn trouble(&self) -> Option<String> {
-        match &self.outcome {
-            Outcome::Failed { .. } | Outcome::Impossible(_) => Some(self.headline()),
-            _ => {
-                let left: Vec<String> = self.serious().map(Issue::wire).collect();
-                (!left.is_empty()).then(|| format!("REMIEL says this is still wrong: {}", left.join("; ")))
-            }
+        let suite = self.suite.as_ref().is_some_and(|s| s.outcome.new_failure());
+        if suite || matches!(self.outcome, Outcome::Failed { .. } | Outcome::Impossible(_)) {
+            return Some(self.headline());
         }
+        let left: Vec<String> = self.serious().map(Issue::wire).collect();
+        (!left.is_empty()).then(|| format!("REMIEL says this is still wrong: {}", left.join("; ")))
+    }
+
+    /// The run that says most: a failure of this work, then one that was there before, then
+    /// the tester's own command, then the whole suite.
+    fn telling(&self) -> (&Outcome, [&'static str; 4]) {
+        let own = (&self.outcome, TESTS);
+        let Some(suite) = self.suite.as_ref().map(|s| (&s.outcome, SUITE)) else { return own };
+        let level = |o: &Outcome| match o {
+            Outcome::Failed { before: false, .. } => 0,
+            Outcome::Failed { before: true, .. } => 1,
+            Outcome::Nothing => 3,
+            Outcome::Passed | Outcome::Impossible(_) => 2,
+        };
+        if level(suite.0) < level(own.0) { suite } else { own }
     }
 
     pub fn label(&self) -> &'static str {
-        match &self.outcome {
-            Outcome::Nothing => "no tests to run",
-            Outcome::Passed => "tests pass",
-            Outcome::Failed { before: false, .. } => "tests fail",
-            Outcome::Failed { before: true, .. } => "tests fail, as they did before",
-            Outcome::Impossible(_) => "tests not run",
+        let (outcome, words) = self.telling();
+        outcome.word(words)
+    }
+
+    /// How it went, for whoever picks a colour: `None` when there is nothing to judge.
+    pub fn good(&self) -> Option<bool> {
+        match self.telling().0 {
+            _ if self.failed() => Some(false),
+            Outcome::Passed => Some(true),
+            _ => None,
         }
+    }
+
+    /// The tests that the command skips by name, as it says it: `-k 'not slow'`. A pass
+    /// that leaves something out is told with what it leaves out.
+    pub fn left_out(&self) -> Option<String> {
+        const SKIPS: [&str; 5] = ["--deselect", "--ignore", "--skip", "--testPathIgnorePatterns", "--exclude"];
+        let c = &self.command;
+        let from = |at: usize| {
+            let end = [" && ", " | ", "; "].iter().filter_map(|stop| c[at..].find(stop)).min();
+            text::one_line(c[at..end.map_or(c.len(), |e| at + e)].trim(), 120)
+        };
+        let not = ["-k \"not ", "-k 'not ", "-k=\"not ", "-k='not "].iter().filter_map(|k| c.find(k));
+        SKIPS.iter().filter_map(|k| c.find(k)).chain(not).min().map(from)
     }
 
     /// Everything but the details, on one line: ``tests pass: `cargo test`, 12 s · REMIEL
     /// found 2 low problems``.
     pub fn headline(&self) -> String {
-        let mut s = self.label().to_string();
-        if !self.command.is_empty() {
-            s.push_str(&format!(": `{}`", self.command));
+        let mut parts = Vec::new();
+        if !self.command.is_empty() || self.suite.is_none() {
+            parts.push(self.outcome.told(TESTS, &self.command, self.took));
         }
-        match &self.outcome {
-            Outcome::Passed | Outcome::Failed { .. } => s.push_str(&format!(", {} s", self.took.as_secs().max(1))),
-            Outcome::Impossible(why) => s.push_str(&format!(" ({why})")),
-            Outcome::Nothing => {}
-        }
+        parts.extend(self.left_out().map(|what| format!("it leaves tests out: `{what}`")));
+        parts.extend(self.suite.as_ref().map(|s| s.outcome.told(SUITE, &s.command, s.took)));
         if !self.found.is_empty() {
-            s.push_str(&format!(" · REMIEL found {}", review::tally(&self.found)));
+            parts.push(format!("REMIEL found {}", review::tally(&self.found)));
         }
-        s
+        parts.join(" · ")
+    }
+
+    /// The output that says why something fails: the command's own, then the whole suite's.
+    pub fn output(&self) -> Vec<String> {
+        let mut out = self.outcome.lines().to_vec();
+        out.extend(
+            self.suite.iter().flat_map(|s| s.outcome.lines()).filter(|l| !self.outcome.lines().contains(l)).cloned(),
+        );
+        out
     }
 
     /// For the other agents: the facts, then what is wrong, then the output that says why.
@@ -99,9 +190,10 @@ impl Trial {
             s.push('\n');
             s.push_str(extra);
         }
-        if let Outcome::Failed { lines, .. } = &self.outcome {
+        let output = self.output();
+        if !output.is_empty() {
             s.push_str("\noutput:\n");
-            s.push_str(&lines.join("\n"));
+            s.push_str(&output.join("\n"));
         }
         s
     }
@@ -175,5 +267,40 @@ mod tests {
         assert_eq!(failed(false).as_text(), "tests fail: `make test`, 9 s\noutput:\na != b");
         let not_run = Trial { outcome: Outcome::Impossible("no pytest here".into()), ..failed(false) };
         assert!(!not_run.failed() && not_run.headline().ends_with("(no pytest here)"));
+    }
+
+    /// As it happened: the tester's command left out by name the one test that failed, and
+    /// the mission closed with "tests pass".
+    #[test]
+    fn a_command_that_leaves_a_red_test_out_is_not_the_whole_story() {
+        let suite = |before| Suite {
+            command: "python3 -B -m unittest discover -s tests".into(),
+            outcome: Outcome::Failed { lines: vec!["FAIL: test_menu".into()], before },
+            took: Duration::from_secs(3),
+        };
+        let mut t = Trial {
+            command: "pytest -q -k 'not test_menu' && echo ok".into(),
+            outcome: Outcome::Passed,
+            took: Duration::from_secs(2),
+            suite: Some(suite(true)),
+            ..Default::default()
+        };
+        assert_eq!(t.label(), "whole suite fails, as it did before");
+        assert_eq!(
+            t.headline(),
+            "tests pass: `pytest -q -k 'not test_menu' && echo ok`, 2 s · it leaves tests out: `-k 'not test_menu'` · \
+             whole suite fails, as it did before: `python3 -B -m unittest discover -s tests`, 3 s"
+        );
+        assert!(!t.failed() && !t.to_fix() && t.trouble().is_none(), "it was red before: told, not blamed");
+        assert_eq!(t.good(), None, "and not a clean pass either");
+        t.suite = Some(suite(false));
+        assert!(t.failed() && t.to_fix() && t.good() == Some(false), "this work broke it");
+        assert!(t.as_text().ends_with("output:\nFAIL: test_menu") && t.trouble().is_some());
+
+        // Nobody tested, magi ran the suite: that is all there is to tell.
+        let alone = Trial { suite: Some(Suite { outcome: Outcome::Passed, ..suite(false) }), ..Default::default() };
+        assert_eq!((alone.label(), alone.good()), ("whole suite passes", Some(true)));
+        assert!(alone.headline().starts_with("whole suite passes: `python3"), "{}", alone.headline());
+        assert!(Trial::default().headline() == "no tests to run" && Trial::default().good().is_none());
     }
 }

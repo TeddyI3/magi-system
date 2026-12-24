@@ -132,6 +132,18 @@ pub fn on_path(name: &str, path: Option<&str>) -> bool {
     path.unwrap_or_default().split(':').filter(|d| !d.is_empty()).any(|d| std::path::Path::new(d).join(name).is_file())
 }
 
+/// Do two lines start the same program the same way, whatever the data they give it?
+/// `hawk scan ""` and `hawk scan "x.org"` do; an empty word stands for any other.
+pub fn same_start(a: &str, b: &str) -> bool {
+    let words = |cmd: &str| {
+        let (words, at) = first_command(cmd);
+        at.map(|i| words[i..].to_vec()).unwrap_or_default()
+    };
+    let (a, b) = (words(a), words(b));
+    let same = a.iter().zip(&b).take_while(|(x, y)| x == y || x.is_empty()).count();
+    same >= 1 && same >= a.len().saturating_sub(1).min(3)
+}
+
 /// The main program of a line, for the log and to decide whether it needs the real
 /// terminal.
 pub fn program(cmd: &str) -> String {
@@ -169,6 +181,15 @@ mod tests {
         assert_eq!(program("EDITOR=x nvim"), "nvim");
         assert_eq!(program("ls -la"), "ls");
         assert_eq!(program("\"htop\""), "htop");
+    }
+
+    #[test]
+    fn the_data_does_not_change_which_program_starts() {
+        assert!(same_start("hawk scan \"\"", "hawk scan \"x.org\" --all"));
+        assert!(same_start("hawk \"\" --out \"\"", "hawk \"x.org\" --out f.json"));
+        assert!(same_start("python -m hawk scan \"\"", "python -m hawk scan 'x'") && same_start("make", "make -j4"));
+        assert!(!same_start("python -m hawk scan \"\"", "python -m pytest") && !same_start("hawk scan \"\"", "ls"));
+        assert!(!same_start("hawk scan \"\"", "hawk --help") && !same_start("", "ls"));
     }
 
     #[test]

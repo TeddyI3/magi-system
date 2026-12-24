@@ -10,6 +10,8 @@
 //!   is added to Claude Code's, which knows how to use the tools. Verified with the
 //!   subscription: reading and writing outside the folder and changing the `.git`
 //!   file are denied.
+//! - With the web: restricted mode with the two web tools alone. Verified: it cannot
+//!   read a file, `file://` addresses included.
 
 use super::process::{Job, run};
 use super::{Call, Reply, Tools, fail, strings, structured_or};
@@ -30,6 +32,18 @@ pub(super) fn argv(model: Option<&str>, call: &Call) -> Vec<String> {
     match call.tools {
         // Only the user's own settings: a project's hooks do not start.
         Tools::None => a.extend(strings(["--tools", "", "--setting-sources", "user", "--system-prompt", call.system])),
+        // Named twice: which tools exist, and which of them need nobody's permission.
+        Tools::Web => a.extend(strings([
+            "--restricted",
+            "--permission-prompts",
+            "none",
+            "--tools",
+            "WebSearch,WebFetch",
+            "--allowedTools",
+            "WebSearch,WebFetch",
+            "--system-prompt",
+            call.system,
+        ])),
         Tools::Read | Tools::Edit => {
             let tools = if call.tools == Tools::Edit { "Read,Glob,Grep,Edit,Write" } else { "Read,Glob,Grep" };
             a.extend(strings(["--restricted", "--permission-prompts", "none", "--tools", tools]));
@@ -108,7 +122,6 @@ mod tests {
             workdir: Workdir::Isolated,
             timeout: Duration::from_secs(1),
             tools: Tools::None,
-            web: false,
             cancel: None,
         };
         let a = argv(Some("haiku"), &call);
@@ -133,7 +146,6 @@ mod tests {
             workdir: Workdir::Project(dir),
             timeout: Duration::from_secs(1),
             tools,
-            web: false,
             cancel: None,
         };
         let writer = argv(None, &call(Tools::Edit));
@@ -148,6 +160,25 @@ mod tests {
         assert!(pair(&reviewer, "--tools", "Read,Glob,Grep") && reviewer.contains(&"--restricted".to_string()));
         assert!(!reviewer.iter().any(|x| x == "acceptEdits"), "the reviewer does not write");
         assert!(!writer.iter().chain(&reviewer).any(|x| x == "--bare" || x == "--dangerously-skip-permissions"));
+    }
+
+    #[test]
+    fn with_the_web_there_are_no_files() {
+        let call = Call {
+            system: "S",
+            user: "U",
+            effort: "low",
+            schema: None,
+            workdir: Workdir::Isolated,
+            timeout: Duration::from_secs(1),
+            tools: Tools::Web,
+            cancel: None,
+        };
+        let a = argv(None, &call);
+        let pair = |k: &str, v: &str| a.windows(2).any(|w| w[0] == k && w[1] == v);
+        assert!(a.contains(&"--restricted".to_string()) && pair("--permission-prompts", "none"));
+        assert!(pair("--tools", "WebSearch,WebFetch") && pair("--allowedTools", "WebSearch,WebFetch"));
+        assert!(!a.iter().any(|x| ["Read", "Glob", "Grep", "Bash", "Edit"].iter().any(|t| x.contains(t))));
     }
 
     #[test]

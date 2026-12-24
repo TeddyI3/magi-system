@@ -115,6 +115,15 @@ impl LineEditor {
         self.cursor = self.len();
     }
 
+    /// Replaces the text; the cursor goes between the first empty quotes, where there is
+    /// something to write, or at the end.
+    pub fn set_to_fill(&mut self, text: impl Into<String>) {
+        self.set(text);
+        if let Some(at) = self.text.find("\"\"") {
+            self.cursor = self.text[..=at].chars().count();
+        }
+    }
+
     /// Adds a prefix (e.g. `?? `) unless it is already there.
     pub fn prefix(&mut self, p: &str) {
         if !self.text.starts_with(p.trim_end()) {
@@ -188,6 +197,16 @@ mod tests {
         e.home();
         e.kill_to_end();
         assert!(e.is_empty());
+    }
+
+    #[test]
+    fn the_cursor_goes_where_there_is_something_to_write() {
+        let mut e = LineEditor::default();
+        e.set_to_fill("città --name \"\" --out \"\"");
+        e.insert('x');
+        assert_eq!(e.text(), "città --name \"x\" --out \"\"");
+        e.set_to_fill("ls -la");
+        assert_eq!(e.cursor(), 6);
     }
 
     #[test]

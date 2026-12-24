@@ -1,6 +1,6 @@
 //! The council of the three nodes: identity, votes and quorum.
 //!
-//! - `calls`: the requests to the models (vote on a command, free question)
+//! - `calls`: what the models are asked (their vote on a command)
 //! - `mock`: the fixed replies when a node has no CLI
 
 mod calls;
@@ -8,7 +8,7 @@ pub mod engine;
 mod mock;
 pub mod seele;
 
-pub use calls::{ask, deliberate};
+pub use calls::deliberate;
 pub use mock::safer_version;
 
 use magi_backends::{Backend, Workdir};

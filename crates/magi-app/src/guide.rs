@@ -3,6 +3,7 @@
 
 use crate::App;
 use crate::view::{Ink, Row, Seg};
+use magi_mission::Register;
 use magi_mission::guide::{self, Brief, Guide};
 use std::path::Path;
 
@@ -11,12 +12,14 @@ fn first_word(line: &str) -> &str {
 }
 
 impl App {
-    /// What the mission is asked: with the project's guide, and with what the missions it
-    /// names have found. `None` (and a message) when it cannot start.
+    /// What the mission is asked: with the project's guide, with what the missions it names
+    /// have found, and with what magi remembers of the project. `None` (and a message) when
+    /// it cannot start.
     pub(super) fn brief_for(&mut self, request: &str, cwd: &Path) -> Option<Brief> {
         let brief = self.guided(request, cwd)?;
+        let root = magi_git::toplevel(cwd).unwrap_or_else(|| cwd.to_path_buf());
         Some(match self.archive() {
-            Some(a) => brief.recalling(&a),
+            Some(a) => brief.recalling(&a).knowing(&Register::of(&a, &root)),
             None => brief,
         })
     }

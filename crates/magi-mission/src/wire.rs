@@ -68,6 +68,17 @@ pub(crate) fn issue(record: &str) -> Option<Issue> {
     (!problem.is_empty()).then(|| Issue { severity: level.unwrap_or(Severity::Medium), file, line, problem, fix })
 }
 
+/// Splits `3 refuted: why`, a word on something that was given with a number: the number,
+/// the word in lowercase, what follows it.
+pub(crate) fn numbered(record: &str) -> Option<(usize, String, &str)> {
+    let record = record.trim().trim_start_matches(['#', '-', ' ']);
+    let end = record.find(|c: char| !c.is_ascii_digit())?;
+    let number = record[..end].parse().ok()?;
+    let rest = record[end..].trim_start_matches(|c: char| !c.is_alphabetic());
+    let (word, rest) = rest.split_at(rest.find(|c: char| !c.is_alphabetic()).unwrap_or(rest.len()));
+    Some((number, word.to_ascii_lowercase(), rest))
+}
+
 /// The strings of a list in a reply, cleaned; anything else in it is kept as it is written.
 pub(crate) fn records(list: &serde_json::Value, max: usize, each: usize) -> Vec<String> {
     let items = list.as_array().map(Vec::as_slice).unwrap_or_default();

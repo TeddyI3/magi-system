@@ -23,9 +23,13 @@ const LAYERS: [(&str, u8); 12] = [
 ];
 
 /// External libraries allowed only in some crates. The local date also names the
-/// missions in the archive (`dev_261218`).
-const RESTRICTED: [(&str, &[&str]); 3] =
-    [("ratatui", &["magi-tui"]), ("crossterm", &["magi-tui"]), ("chrono", &["magi-tui", "magi-mission"])];
+/// missions in the archive (`dev_261218`), and the CLIs say in local time when a plan
+/// starts again.
+const RESTRICTED: [(&str, &[&str]); 3] = [
+    ("ratatui", &["magi-tui"]),
+    ("crossterm", &["magi-tui"]),
+    ("chrono", &["magi-tui", "magi-mission", "magi-backends"]),
+];
 
 fn crates_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()

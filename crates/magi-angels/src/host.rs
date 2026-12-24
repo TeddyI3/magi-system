@@ -60,7 +60,6 @@ pub struct Host<'a> {
     files: RwLock<()>,
     next: AtomicU32,
     stand_in: Option<StandIn>,
-    web: bool,
 }
 
 /// An agent's place of work while its turn lasts: it calls its model from here, and what
@@ -98,14 +97,7 @@ impl<'a> Host<'a> {
             files: RwLock::new(()),
             next: AtomicU32::new(1),
             stand_in: None,
-            web: false,
         }
-    }
-
-    /// Lets the agents search the web, where their CLI can: for requests that are research.
-    pub fn with_web(mut self, web: bool) -> Host<'a> {
-        self.web = web;
-        self
     }
 
     /// SEELE's local model, to stand in for an agent whose CLI fails.
@@ -125,12 +117,13 @@ impl<'a> Host<'a> {
         task: &str,
         job: impl FnOnce(&Desk) -> Result<T, String>,
     ) -> Result<T, String> {
-        // One of the two guards is taken, and kept until the end.
+        // One of the two guards is taken, and kept until the end; whoever goes on the web
+        // does not touch the files and waits for nobody.
         let (_alone, _beside);
-        if agent.tools() == Tools::Edit {
-            _alone = self.files.write().unwrap_or_else(PoisonError::into_inner);
-        } else {
-            _beside = self.files.read().unwrap_or_else(PoisonError::into_inner);
+        match agent.tools() {
+            Tools::Edit => _alone = self.files.write().unwrap_or_else(PoisonError::into_inner),
+            Tools::Read => _beside = self.files.read().unwrap_or_else(PoisonError::into_inner),
+            Tools::Web | Tools::None => {}
         }
         if self.cancelled() {
             return Err("cancelled".into());
@@ -158,7 +151,8 @@ impl<'a> Host<'a> {
 
     fn call(&self, agent: &Agent, order: &Order) -> Result<Reply, String> {
         let first = self.call_own(agent, order);
-        let (Err(error), Some(local)) = (&first, &self.stand_in) else { return first };
+        // The local model has no web: nobody stands in for whoever goes there.
+        let (Err(error), Some(local), false) = (&first, &self.stand_in, agent.abroad) else { return first };
         if self.cancelled() || !StandIn::may_take_over(error) || agent.node.backend.label() == local.label() {
             return first;
         }
@@ -176,16 +170,16 @@ impl<'a> Host<'a> {
 
     fn call_own(&self, agent: &Agent, order: &Order) -> Result<Reply, String> {
         let node = &agent.node;
+        let workdir = if agent.abroad { Workdir::Isolated } else { Workdir::Project(self.folder) };
         node.backend
             .complete(&Call {
                 system: order.system,
                 user: order.user,
                 effort: &node.effort,
                 schema: order.schema,
-                workdir: Workdir::Project(self.folder),
+                workdir,
                 timeout: node.timeout,
                 tools: agent.tools(),
-                web: self.web,
                 cancel: Some(self.cancel),
             })
             .map_err(|e| format!("{}: {e:#}", agent.name()))
@@ -229,7 +223,7 @@ mod tests {
             timeout: Duration::from_secs(1),
             isolate: true,
         };
-        Agent { angel, node }
+        Agent { angel, node, abroad: false }
     }
 
     /// Runs the agents together and returns the most readers and writers seen at once,
@@ -303,7 +297,7 @@ mod tests {
         let order = Order { system: "review", user: "the diff", schema: None };
         let reply = host.send(&broken, "the diff", |desk| desk.call(&order));
         let text = reply.expect("the stand-in answers").text;
-        assert!(text.contains("the diff") && text.contains("You stand in"), "{text}");
+        assert!(text.contains("the diff") && text.contains("You have no tools"), "{text}");
         let seen = events.lock().unwrap();
         assert!(seen.iter().any(|e| matches!(e, AgentEvent::StoodIn { angel: Angel::Raguel, .. })));
         assert!(
@@ -315,5 +309,20 @@ mod tests {
         let alone = Host::new(Path::new("/"), 1, &cancel, &|_| {});
         let left = alone.send(&broken, "the diff", |desk| desk.call(&order));
         assert!(left.is_err(), "without a stand-in the error stays");
+    }
+
+    #[test]
+    fn nobody_stands_in_on_the_web() {
+        let cancel = AtomicBool::new(false);
+        let echo = magi_backends::CommandSpec { argv: vec!["cat".into()], stdin: true, local: true };
+        let local =
+            StandIn { backend: Backend::Cmd { name: "echo".into(), spec: echo }, effort: "off".into(), budget: 10_000 };
+        let host = Host::new(Path::new("/"), 1, &cancel, &|_| {}).with_stand_in(Some(local));
+        let mut abroad = Agent { abroad: true, ..agent(Angel::Uriel) };
+        abroad.node.backend = Backend::Ollama { model: "x".into() };
+        assert_eq!(abroad.tools(), Tools::Web);
+        let order = Order { system: "look it up", user: "the version", schema: None };
+        let error = host.send(&abroad, "the web", |desk| desk.call(&order)).unwrap_err();
+        assert!(error.contains("cannot search the web"), "{error}");
     }
 }

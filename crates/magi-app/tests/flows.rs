@@ -1,10 +1,10 @@
 //! The whole app without a terminal and without models: simulated keys, council
 //! and SEELE in demo mode. Possible because the app does not depend on the interface.
 
-use magi_angels::{Angel, Choir, Course};
-use magi_app::{App, Key, Mode, NodeState, Stage, Tab};
-use magi_backends::Backend;
+use magi_angels::{Angel, Choir, Course, Want};
+use magi_app::{App, Key, Mode, Next, NodeState, Stage, Tab};
 use magi_backends::process::PrivateDir;
+use magi_backends::{Backend, CommandSpec};
 use magi_config::Config;
 use magi_council::seele::Seele;
 use magi_council::{Node, NodeId, Outcome};
@@ -12,11 +12,13 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// Without a place for its copies, so that nothing of the user's is read or written.
 fn demo_app() -> App {
     demo_app_with(Config::default())
 }
 
-fn demo_app_with(cfg: Config) -> App {
+fn demo_app_with(mut cfg: Config) -> App {
+    cfg.mission.dir.get_or_insert_with(|| "/nonexistent/magi-tests".into());
     let timeout = Duration::from_secs(5);
     let nodes = NodeId::ALL.map(|id| Node { id, backend: Backend::Mock, effort: "low".into(), timeout, isolate: true });
     let seele = Seele::new(&cfg.seele, Backend::Mock, timeout, true);
@@ -32,7 +34,7 @@ fn type_line(app: &mut App, line: &str) {
 fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
     let start = Instant::now();
     while !done(app) {
-        assert!(start.elapsed() < Duration::from_secs(10), "time is up");
+        assert!(start.elapsed() < Duration::from_secs(10), "time is up:\n{}", screen_text(app));
         std::thread::sleep(Duration::from_millis(10));
         app.drain();
     }
@@ -98,12 +100,274 @@ fn escape_cancels_a_deliberation() {
 #[test]
 fn answers_offer_a_suggestion_that_tab_inserts() {
     let mut app = demo_app();
-    type_line(&mut app, "?? command to see the date");
+    type_line(&mut app, "?? what command shows the date");
+    assert!(app.entrance.busy());
     settle(&mut app, |a| a.suggestion.is_some());
+    assert!(!app.entrance.busy() && app.node_state.iter().all(|s| *s == NodeState::Idle));
     assert!(app.suggestion.as_ref().unwrap().held.is_none(), "no alarm: nothing to hold");
     app.on_key(Key::Tab);
     assert_eq!(app.editor.text(), "magi --nodes");
     assert!(app.running.is_none(), "Tab inserts, it does not run");
+}
+
+// ── the one entrance ────────────────────────────────────────────────────────
+
+/// A CLI that says always the same.
+fn saying(what: &str) -> Backend {
+    let argv = vec!["printf".into(), "%s".into(), what.into()];
+    Backend::Cmd { name: "parrot".into(), spec: CommandSpec { argv, stdin: false, local: true } }
+}
+
+#[test]
+fn a_program_that_is_there_is_found_and_the_user_runs_it() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    type_line(&mut app, "?? run the program with the username luna42");
+    settle(&mut app, |a| !a.editor.is_empty());
+    assert!(app.running.is_none() && app.mission.is_none(), "nothing starts by itself");
+    let shown = screen_text(&app);
+    assert!(shown.contains("reads the project") && shown.contains("to write between the quotes: what to print"));
+    assert_eq!(app.editor.text(), "echo \"\"");
+    "luna42".chars().for_each(|c| app.on_key(Key::Char(c)));
+    assert_eq!(app.editor.text(), "echo \"luna42\"", "the cursor was where there is something to write");
+    app.on_key(Key::Enter);
+    settle(&mut app, |a| a.running.is_none() && a.entrance.next.is_some());
+    assert!(screen_text(&app).contains("\nluna42\n"));
+
+    // Then somebody can say what came out of it, and after that it can be done.
+    assert!(matches!(&app.entrance.next, Some(Next::Tell { cmd, .. }) if cmd == "echo \"luna42\""));
+    app.on_key(Key::F(5));
+    settle(&mut app, |a| matches!(a.entrance.next, Some(Next::Do { .. })));
+    assert!(screen_text(&app).contains("F5 · what came out"));
+    type_line(&mut app, "true");
+    settle(&mut app, |a| a.running.is_none());
+    assert!(app.entrance.next.is_none(), "another line, another matter");
+    assert_eq!(copies(state.path()), 0, "the copy goes with the question");
+}
+
+#[test]
+fn a_question_needs_no_mission_and_what_was_answered_can_be_done() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    type_line(&mut app, ":mission why is the start slow?");
+    settle(&mut app, |a| a.entrance.next.is_some());
+    assert!(app.mission.is_none() && archived(state.path()).is_empty());
+    assert!(screen_text(&app).contains("a question needs no mission") && screen_text(&app).contains("[demo] "));
+
+    app.on_key(Key::F(5));
+    settle(&mut app, ready);
+    let m = app.mission.as_ref().unwrap();
+    assert!(
+        m.brief.starts_with("why is the start slow?") && m.brief.contains("as magi answered:\n[demo]"),
+        "{}",
+        m.brief
+    );
+    assert_eq!(m.course(), Course::Create, "a question put into practice is work");
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
+    settle(&mut app, |_| copies(state.path()) == 0);
+}
+
+#[test]
+fn work_needs_no_other_word_and_goes_on_from_where_it_stopped() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    type_line(&mut app, "?? continue");
+    assert!(screen_text(&app).contains("nothing to go on from"), "{}", screen_text(&app));
+    type_line(&mut app, "?? add a page for notes");
+    assert!(app.mission.as_ref().is_some_and(|m| m.open), "the words are enough");
+    app.on_key(Key::Esc);
+    settle(&mut app, ready);
+    app.on_key(Key::Esc);
+    type_line(&mut app, "?? continue");
+    assert!(app.mission.as_ref().is_some_and(|m| m.open), "it is still there: it opens");
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
+    type_line(&mut app, "?? riprendi da dove eri rimasto");
+    assert!(app.mission.is_none() && screen_text(&app).contains("you discarded what "), "{}", screen_text(&app));
+    assert_eq!(app.editor.text(), ":mission add a page for notes", "Enter asks for it again");
+    app.on_key(Key::Ctrl('u'));
+
+    // An audit leaves problems open: going on means mending them. (The archive tells which
+    // mission is the last one by the second in which it started.)
+    std::thread::sleep(Duration::from_millis(1100));
+    type_line(&mut app, ":audit");
+    settle(&mut app, |a| a.mission.is_none());
+    app.on_key(Key::Esc);
+    let audit = archived(state.path()).into_iter().find(|n| n.starts_with("aud_")).unwrap();
+    type_line(&mut app, "?? go on");
+    assert_eq!(app.editor.text(), format!(":mission fix what {audit} found"));
+    settle(&mut app, |_| copies(state.path()) == 0);
+}
+
+#[test]
+fn what_only_metatron_takes_for_work_waits_for_a_yes() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    app.choir.metatron.backend = saying(r#"{"want":"work","web":"no","hard":"no"}"#);
+    type_line(&mut app, "?? raddoppia il timeout");
+    settle(&mut app, |a| !a.editor.is_empty());
+    assert!(app.mission.is_none() && screen_text(&app).contains("though your words do not say so"));
+    assert_eq!(app.editor.text(), ":mission raddoppia il timeout");
+    // Metatron would now say something else: nobody asks it again.
+    app.choir.metatron.backend = saying(r#"{"want":"answer","web":"no","hard":"no"}"#);
+    app.on_key(Key::Enter);
+    assert!(app.mission.is_some(), "Enter is the yes");
+    settle(&mut app, ready);
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
+}
+
+/// The mission that is open is ready: it is applied, whatever anybody says of it.
+fn apply(app: &mut App) {
+    settle(app, ready);
+    app.on_key(Key::Char('!'));
+    assert!(app.mission.is_none());
+}
+
+#[test]
+fn a_goal_goes_on_one_yes_at_a_time() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    type_line(&mut app, ":goal");
+    assert!(screen_text(&app).contains("no goal here"));
+    type_line(&mut app, ":goal a site for notes: 1. the page 2. the search 3. test: the search");
+    assert!(screen_text(&app).contains("goal a site for notes · step 1 of 3"), "{}", screen_text(&app));
+    assert!(app.mission.is_none(), "the user starts each step");
+    assert_eq!(app.editor.text(), ":mission the page");
+    app.on_key(Key::Enter);
+    apply(&mut app);
+    assert!(screen_text(&app).contains("step 1 of 3 done · next: the search"), "{}", screen_text(&app));
+    assert!(app.editor.text().starts_with("git add"), "first the commit of what was made");
+    app.on_key(Key::Ctrl('u'));
+    type_line(&mut app, "?? go on");
+    assert_eq!(app.editor.text(), ":mission the search");
+
+    app.on_key(Key::Ctrl('u'));
+    type_line(&mut app, ":goal something else");
+    assert!(screen_text(&app).contains("there is a goal here already"));
+    type_line(&mut app, ":goal skip");
+    assert_eq!(app.editor.text(), ":test the search");
+    app.on_key(Key::Enter);
+    settle(&mut app, |a| a.mission.is_none());
+    app.on_key(Key::Esc);
+    assert!(screen_text(&app).contains("step 3 of 3 done: the goal is reached"), "{}", screen_text(&app));
+
+    // One that is reached gives way. Without a list, somebody proposes the steps.
+    type_line(&mut app, ":goal a site for recipes");
+    assert!(app.entrance.busy());
+    settle(&mut app, |a| !a.editor.is_empty());
+    assert_eq!(app.editor.text(), ":mission a site for recipes, the first half (demo)");
+    app.on_key(Key::Ctrl('u'));
+    type_line(&mut app, ":goal drop");
+    type_line(&mut app, ":goal");
+    assert!(screen_text(&app).trim_end().ends_with("splits it into missions"));
+    settle(&mut app, |_| copies(state.path()) == 0);
+}
+
+#[test]
+fn a_second_audit_knows_the_first_and_the_user_has_the_last_word() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    type_line(&mut app, ":project");
+    assert!(screen_text(&app).contains("nothing is known of this project yet"));
+    let audit = |app: &mut App| {
+        type_line(app, ":audit");
+        settle(app, |a| a.mission.is_none());
+        let stat = app.shown().unwrap().report.as_ref().unwrap().stat();
+        app.on_key(Key::Esc);
+        stat
+    };
+    let first = audit(&mut app);
+    assert!(first.starts_with("2 low problems"), "{first}");
+    assert_eq!(audit(&mut app), "nothing new found · known before: 2 still there");
+
+    app.on_key(Key::Ctrl('l'));
+    type_line(&mut app, ":project");
+    let page = screen_text(&app);
+    assert!(page.contains("2 missions · 2 open problems") && page.contains("   1 low "), "{page}");
+    type_line(&mut app, ":project drop 1");
+    assert!(screen_text(&app).contains("1 open problem · 1 set aside"), "{}", screen_text(&app));
+    assert_eq!(audit(&mut app), "nothing new found · known before: 1 still there, 1 set aside by you");
+    type_line(&mut app, ":project keep 2");
+    type_line(&mut app, ":project drop 9");
+    assert!(screen_text(&app).contains("2 open problems\n") && screen_text(&app).contains("no problem 9 here"));
+}
+
+#[test]
+fn what_was_misread_is_written_down_for_base_development() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    type_line(&mut app, ":missed");
+    assert!(screen_text(&app).contains("nothing to say it of"));
+    type_line(&mut app, ":mission write a note");
+    settle(&mut app, ready);
+    app.on_key(Key::Char('n'));
+    let id = app.mission.as_ref().unwrap().label();
+    assert_eq!(app.editor.text(), format!(":missed {id} "), "the mission waits meanwhile");
+    "I wanted to read it".chars().for_each(|c| app.on_key(Key::Char(c)));
+    app.on_key(Key::Enter);
+    assert!(screen_text(&app).contains("noted: magi had read it as R&D · create"), "{}", screen_text(&app));
+    type_line(&mut app, "?? why is it slow?");
+    settle(&mut app, |a| !a.entrance.busy());
+    type_line(&mut app, ":missed it's a thing to do");
+
+    let lessons = magi_mission::base::lessons(&app_archive(&app));
+    let told: Vec<String> = lessons.iter().map(|l| l.line()).collect();
+    assert!(told.iter().any(|l| l.contains("the user says: I wanted to read it") && l.contains(&id)), "{told:?}");
+    assert!(told.iter().any(|l| l.contains("magi had read a question; the user says: it's a thing to do")), "{told:?}");
+    assert!(!told.iter().any(|l| l.contains("why is it slow") || l.contains("write a note")), "not the request itself");
+    app.on_key(Key::F(3));
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
+}
+
+fn app_archive(app: &App) -> magi_mission::archive::Archive {
+    magi_mission::archive::Archive::new(app.cfg.mission.archive_dir().unwrap())
+}
+
+/// A terminal pasted next to a request is what it is about: the user's words say what to do.
+#[test]
+fn what_was_pasted_is_not_taken_for_the_request() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    let terminal = "~/work main ❯ tool\r\nWhat are you looking for?\r\n1 a person\r\nadd a name: Luna\r\nLinks (0)";
+    "?? ".chars().for_each(|c| app.on_key(Key::Char(c)));
+    app.on_paste(terminal);
+    assert!(app.mission.is_none() && !app.entrance.busy(), "pasted newlines do not press Enter");
+    " fai dei test con l'username luna42 e preparami una sintesi".chars().for_each(|c| app.on_key(Key::Char(c)));
+    assert!(matches!(app.mode(), Mode::Ask(Some(Want::Run))), "{:?}", app.mode());
+    app.on_key(Key::Enter);
+    settle(&mut app, |a| !a.entrance.busy());
+    assert!(app.mission.is_none() && screen_text(&app).contains("F5: have it done"), "{}", screen_text(&app));
+    assert!(screen_text(&app).contains("1 a person ↵ add a name: Luna"), "whoever looks reads it all");
+}
+
+#[test]
+fn a_request_can_be_stopped_and_leaves_no_copy_behind() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    let argv = vec!["sleep".into(), "30".into()];
+    let slow = Backend::Cmd { name: "slow".into(), spec: CommandSpec { argv, stdin: false, local: true } };
+    app.nodes[0].backend = slow;
+    app.cfg.angels.uriel = magi_config::Seat::Melchior;
+    let start = Instant::now();
+    type_line(&mut app, "?? why is it slow?");
+    settle(&mut app, |a| a.node_state.contains(&NodeState::Thinking));
+    app.on_key(Key::Char('l'));
+    app.on_key(Key::Ctrl('c'));
+    assert!(app.editor.is_empty() && app.entrance.busy(), "with something typed, only the line goes");
+    app.on_key(Key::Ctrl('c'));
+    settle(&mut app, |a| !a.entrance.busy());
+    assert!(screen_text(&app).contains("stopped: why is it slow?") && copies(state.path()) == 0);
+    assert!(app.node_state.iter().all(|s| *s == NodeState::Idle));
+
+    type_line(&mut app, "?? why is it slow?");
+    settle(&mut app, |a| a.node_state.contains(&NodeState::Thinking));
+    assert_eq!(copies(state.path()), 1);
+    assert!(app.shutdown().is_empty(), "nothing to tell");
+    assert_eq!(copies(state.path()), 0, "leaving magi takes the copy away too");
+    assert!(start.elapsed() < Duration::from_secs(10));
 }
 
 // ── missions ────────────────────────────────────────────────────────────────
@@ -178,7 +442,138 @@ fn a_mission_waits_for_the_user_and_then_applies() {
     let note = std::fs::read_to_string(project.file("MISSION-DEMO.md")).unwrap();
     assert!(note.contains("write a test note") && note.contains("Revised"));
     assert!(screen_text(&app).contains("applied"));
+    assert_eq!(app.editor.text(), "git add -A && git commit -m \"\"", "the commit is proposed, never made");
     settle(&mut app, |_| copies(state.path()) == 0);
+}
+
+/// The demo app with other rules for its missions.
+fn mission_app_with(state: &Path, project: &Path, rules: impl Fn(&mut magi_config::MissionConfig)) -> App {
+    let mut cfg = Config::default();
+    cfg.mission.dir = Some(state.to_path_buf());
+    rules(&mut cfg.mission);
+    let mut app = demo_app_with(cfg);
+    type_line(&mut app, &format!("cd {}", project.display()));
+    app
+}
+
+fn asks(app: &App) -> bool {
+    app.mission.as_ref().is_some_and(|m| m.question.is_some())
+}
+
+/// The demo writer without a plan asks what a line `LACKS …` of the request says.
+const ASKING: &str = ":mission write a note\nLACKS decision: which colour? | red | blue | green";
+
+#[test]
+fn a_mission_waits_for_an_answer_and_goes_on_with_it() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app_with(state.path(), project.path(), |m| m.plan = Some(false));
+    type_line(&mut app, ":answer 2");
+    assert!(screen_text(&app).contains("nobody has asked anything"));
+
+    // From the view: a digit only picks, Enter answers.
+    type_line(&mut app, ASKING);
+    app.on_key(Key::Esc);
+    settle(&mut app, asks);
+    let m = app.mission.as_ref().unwrap();
+    assert!(m.open && m.picked == 0, "the user was idle: the view opens on the question");
+    assert!(screen_text(&app).contains("MICHAEL asks: which colour?") && screen_text(&app).contains("  2 blue"));
+    let page = m.tab;
+    app.on_key(Key::Char('9'));
+    app.on_key(Key::Char('3'));
+    app.on_key(Key::Char('2'));
+    let m = app.mission.as_ref().unwrap();
+    assert!((m.picked, m.tab) == (1, page) && asks(&app), "no page is turned, nothing is answered yet");
+    app.on_key(Key::Enter);
+    assert!(!asks(&app));
+    settle(&mut app, ready);
+    let m = app.mission.as_mut().unwrap();
+    assert_eq!(m.settled.iter().map(|s| s.line()).collect::<Vec<_>>(), ["which colour? → blue"]);
+    m.tab = Tab::Plan;
+    assert!(m.page().contains("## Settled on the way\n\n- MICHAEL of "), "{}", m.page());
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
+
+    // From the command line: a number out of the list is no answer, other words are.
+    type_line(&mut app, ASKING);
+    settle(&mut app, asks);
+    app.on_key(Key::Char('t'));
+    assert_eq!((app.editor.text(), app.shown().is_some()), (":answer ", false));
+    type_line(&mut app, "7");
+    assert!(asks(&app) && screen_text(&app).contains("a number from 1 to 3"));
+    type_line(&mut app, ":answer a dark violet");
+    settle(&mut app, ready);
+    let m = app.mission.as_ref().unwrap();
+    assert_eq!(m.settled[0].line(), "which colour? → a dark violet");
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
+    settle(&mut app, |_| copies(state.path()) == 0);
+}
+
+#[test]
+fn a_mission_that_waits_can_be_cancelled_and_does_not_steal_the_screen() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app_with(state.path(), project.path(), |m| m.plan = Some(false));
+    type_line(&mut app, ASKING);
+    app.on_key(Key::Esc);
+    app.on_key(Key::Char('l'));
+    settle(&mut app, asks);
+    assert!(!app.mission.as_ref().unwrap().open, "the user was typing");
+    assert!(screen_text(&app).contains(":answer with a number"));
+    app.on_key(Key::F(3));
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
+    settle(&mut app, |a| a.mission.is_none());
+    assert!(screen_text(&app).contains("cancelled") && copies(state.path()) == 0);
+
+    // Leaving magi wakes the mission that waits, too.
+    app.on_key(Key::Ctrl('u'));
+    type_line(&mut app, ASKING);
+    settle(&mut app, asks);
+    let start = Instant::now();
+    assert!(app.shutdown()[0].contains("cancelled") && start.elapsed() < Duration::from_secs(4));
+    assert_eq!(copies(state.path()), 0);
+}
+
+#[test]
+fn what_is_left_is_fixed_with_one_key() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    // One round only: the demo reviewer asks for a change, and nobody makes it.
+    let mut app = mission_app_with(state.path(), project.path(), |m| m.rounds = 1);
+    type_line(&mut app, ":mission write a note");
+    settle(&mut app, ready);
+    let m = app.mission.as_ref().unwrap();
+    assert_eq!(m.left().map(|l| l.label()), Some("fix what is left"));
+    let took = m.elapsed();
+
+    // Stopped on the way, the work is as it was, and the next try is not born stopped.
+    app.on_key(Key::Char('f'));
+    app.on_key(Key::Char('f'));
+    assert!(app.mission.as_ref().is_some_and(|m| m.again && m.running() && m.left().is_none()));
+    app.on_key(Key::Char('x'));
+    app.on_key(Key::Char('x'));
+    settle(&mut app, ready);
+    let m = app.mission.as_ref().unwrap();
+    assert!(!m.cancelling() && m.left().is_some() && m.reviews.iter().all(|(round, ..)| *round == 1));
+    assert!(screen_text(&app).contains("The work is as it was before it"), "{}", screen_text(&app));
+
+    app.on_key(Key::Char('f'));
+    settle(&mut app, ready);
+    let m = app.mission.as_ref().unwrap();
+    assert!(m.left().is_none() && m.report.as_ref().unwrap().clean_approval());
+    assert!(m.elapsed() >= took && m.round == 2, "the clock and the rounds go on");
+    assert!(m.agents.iter().all(|a| !a.at_work()));
+    app.on_key(Key::Char('f'));
+    assert!(app.mission.as_ref().is_some_and(|m| m.stage == Stage::Ready), "nothing is left to fix");
+    app.on_key(Key::Char('a'));
+    assert!(std::fs::read_to_string(project.file("MISSION-DEMO.md")).unwrap().contains("Revised"));
+    settle(&mut app, |_| copies(state.path()) == 0);
+
+    // Leaving in the middle of it keeps the work.
+    app.on_key(Key::Ctrl('u'));
+    type_line(&mut app, ":mission write a note");
+    settle(&mut app, ready);
+    app.on_key(Key::Char('f'));
+    assert!(app.shutdown()[0].contains("stays in") && copies(state.path()) == 1);
 }
 
 #[test]
@@ -226,6 +621,9 @@ fn an_errand_for_git_starts_no_mission_and_runs_nothing() {
         assert!(app.editor.text().ends_with("\"m\""), "{}", app.editor.text());
         app.on_key(Key::Ctrl('u'));
     }
+    type_line(&mut app, "?? commit and push");
+    assert!(app.mission.is_none() && !app.entrance.busy() && app.editor.text().starts_with("git add"), "from ?? too");
+    app.on_key(Key::Ctrl('u'));
     type_line(&mut app, ":mission write a note and push");
     settle(&mut app, ready);
     app.on_key(Key::Char('x'));
@@ -295,6 +693,16 @@ fn metatron_tells_who_would_do_what_without_starting_anything() {
     assert!(page.contains("## Casting") && page.contains("MICHAEL writes") && page.contains("## Agents"), "{page}");
     app.on_key(Key::Char('x'));
     app.on_key(Key::Char('x'));
+
+    // What needs no mission is told, with who would look.
+    type_line(&mut app, ":dispatch why is the start slow?");
+    settle(&mut app, |a| !a.editor.is_empty());
+    assert!(
+        screen_text(&app).contains("METATRON a question (its words): it needs no mission"),
+        "{}",
+        screen_text(&app)
+    );
+    assert!(screen_text(&app).contains("URIEL of ") && app.editor.text() == "?? why is the start slow?");
 }
 
 #[test]
@@ -310,7 +718,7 @@ fn what_is_on_screen_can_be_copied_without_the_rest() {
     assert_eq!((plain.pick.as_str(), plain.what), ("one\ntwo", "the last output"), "no exit code, no prompt");
     assert!(plain.text.ends_with("exit 3\none\ntwo"), "{}", plain.text);
 
-    type_line(&mut app, "?? command to see the date");
+    type_line(&mut app, "?? what command shows the date");
     settle(&mut app, |a| a.suggestion.is_some());
     app.on_key(Key::F(4));
     let plain = app.pending_copy.take().unwrap();
@@ -448,14 +856,6 @@ fn a_failed_mission_is_archived_too() {
 }
 
 #[test]
-fn work_disguised_as_a_question_gets_a_hint() {
-    let mut app = demo_app();
-    type_line(&mut app, "?? build a web app for notes");
-    assert!(screen_text(&app).contains(":mission"));
-    settle(&mut app, |a| a.node_state.iter().all(|s| *s == NodeState::Idle));
-}
-
-#[test]
 fn the_command_line_knows_what_enter_will_do() {
     let mut app = demo_app();
     let mut mode = |line: &str| {
@@ -463,8 +863,11 @@ fn the_command_line_knows_what_enter_will_do() {
         app.mode()
     };
     assert!(matches!(mode("ls -la"), Mode::Command));
-    assert!(matches!(mode("?? why"), Mode::Question));
+    assert!(matches!(mode("?? why is it slow?"), Mode::Ask(Some(Want::Answer))));
+    assert!(matches!(mode("?? the menu"), Mode::Ask(None)), "Metatron reads it");
+    assert!(matches!(mode("?? add a menu"), Mode::Ask(Some(Want::Work))));
     assert!(matches!(mode(":mission x"), Mode::Mission(None)));
+    assert!(matches!(mode(":mission why does it fail?"), Mode::Ask(Some(Want::Answer))));
     assert!(matches!(mode(":audit"), Mode::Mission(Some(Course::Audit))));
     assert!(matches!(mode(":dispatch x"), Mode::Dispatch));
     assert!(matches!(mode("!rm -rf x"), Mode::Bypass));

@@ -93,17 +93,17 @@ const MAKING: [&str; 74] = [
 
 /// Verbs that open a request to try something that exists. `check` and `controlla` are not
 /// here: they may just as well open an audit.
-const TRYING: [&str; 5] = ["test", "try", "testa", "prova", "collauda"];
+pub(crate) const TRYING: [&str; 5] = ["test", "try", "testa", "prova", "collauda"];
 
 /// What follows those verbs when they are verbs (`test the login`, `prova l'export`): not
 /// a name (`test suite`), nor another verb (`prova ad aggiungere`).
-const DEFINITE: [&str; 28] = [
+pub(crate) const DEFINITE: [&str; 28] = [
     "the", "this", "that", "these", "those", "if", "whether", "every", "each", "all", "my", "our", "il", "lo", "la",
     "l", "i", "gli", "le", "che", "se", "questo", "questa", "ogni", "tutto", "tutta", "tutti", "tutte",
 ];
 
 /// Words that come before the verb without meaning anything here.
-const POLITE: [&str; 16] = [
+pub(crate) const POLITE: [&str; 16] = [
     "please", "can", "could", "you", "now", "then", "ora", "adesso", "poi", "per", "favore", "puoi", "potresti", "mi",
     "ok", "allora",
 ];
@@ -179,19 +179,31 @@ impl Course {
     }
 }
 
-fn words(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty())
 }
 
+/// Is it one of the [`MAKING`] verbs, as it is (`write`), with its pronoun (`correggilo`,
+/// `creami`) or to be done (`aggiungere`)?
+pub(crate) fn makes(word: &str) -> bool {
+    const PRONOUNS: [&str; 14] =
+        ["melo", "mela", "meli", "mele", "celo", "cela", "lo", "la", "li", "le", "ne", "mi", "ci", "gli"];
+    let bare = PRONOUNS.iter().filter_map(|p| word.strip_suffix(p));
+    let to_do = ["are", "ere", "ire"].iter().filter_map(|e| word.strip_suffix(e)).filter(|stem| stem.len() > 2);
+    MAKING.contains(&word)
+        || bare.into_iter().any(|verb| MAKING.contains(&verb))
+        || to_do.into_iter().any(|stem| MAKING.iter().any(|v| v[..v.len() - 1] == *stem))
+}
+
 /// Does it speak of looking for holes?
-fn examines(text: &str) -> bool {
+pub(crate) fn examines(text: &str) -> bool {
     const STEMS: [&str; 6] = ["audit", "vulnerab", "secur", "sicurezz", "exploit", "pentest"];
     const WORDS: [&str; 5] = ["review", "revisione", "revisiona", "falle", "falla"];
     words(text).any(|w| WORDS.contains(&w) || STEMS.iter().any(|s| w.starts_with(s)))
 }
 
 /// Does it ask, at its beginning, to try something?
-fn tries(text: &str) -> bool {
+pub(crate) fn tries(text: &str) -> bool {
     const MORE: [&str; 10] = [
         "testare",
         "provare",
@@ -209,7 +221,7 @@ fn tries(text: &str) -> bool {
 
 /// Does it ask whether something does what it should (`does it really…?`, `funziona
 /// ancora…?`)? Not how or why.
-fn doubts(text: &str) -> bool {
+pub(crate) fn doubts(text: &str) -> bool {
     const OPEN: [&str; 16] = [
         "how", "why", "what", "which", "who", "where", "when", "come", "perché", "perche", "cosa", "quale", "quali",
         "chi", "dove", "quando",
@@ -235,7 +247,7 @@ fn doubts(text: &str) -> bool {
 }
 
 /// Does it ask to read something and say what one thinks of it?
-fn judges(text: &str) -> bool {
+pub(crate) fn judges(text: &str) -> bool {
     const READING: [&str; 10] =
         ["read", "look", "leggi", "leggere", "guarda", "guardare", "esamina", "examine", "valuta", "dai"];
     const OPINION: [&str; 9] =
@@ -245,9 +257,11 @@ fn judges(text: &str) -> bool {
     READING.contains(&first) && (thought || words(text).any(|w| OPINION.contains(&w)))
 }
 
+/// How a request is put as a question.
+pub(crate) const REQUESTS: [&str; 6] = ["can you", "could you", "would you", "puoi", "potresti", "riesci"];
+
 /// A question about something that exists, not a polite request (`can you…?`, `puoi…?`).
-fn asks(text: &str) -> bool {
-    const REQUESTS: [&str; 6] = ["can you", "could you", "would you", "puoi", "potresti", "riesci"];
+pub(crate) fn asks(text: &str) -> bool {
     text.trim_end().ends_with('?') && !REQUESTS.iter().any(|r| text.trim_start().starts_with(r))
 }
 

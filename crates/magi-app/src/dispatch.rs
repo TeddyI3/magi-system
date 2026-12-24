@@ -1,17 +1,24 @@
-//! METATRON's dispatch in the shell: `:dispatch request` tells who would do what, and by
-//! how much each one beats the others, without starting anything. The same table opens the
-//! page of every mission.
+//! METATRON's dispatch in the shell: `:dispatch request` tells what a request would come to,
+//! who would do what, and by how much each one beats the others, without starting anything.
+//! The same table opens the page of every mission.
 
 use crate::view::{Ink, Row, Seg};
 use crate::{App, Msg};
 use magi_angels::advantage::{CELL, Choice, HEAD};
-use magi_angels::{Casting, Course, Standing};
+use magi_angels::{Casting, Course, Entry, Standing, Want, answerer, enter};
 use magi_council::NodeId;
 use magi_council::engine::Responder;
 use std::sync::atomic::AtomicBool;
 
 /// Below this a plan is worth a look: a mission may end it.
 const LITTLE: u8 = 25;
+
+/// What a request would come to.
+pub enum Weighed {
+    Mission(Box<Casting>),
+    /// No mission: a question, a program to start, work to go on with.
+    Less(Entry),
+}
 
 fn node_ink(id: NodeId) -> Ink {
     Ink::Who(Responder::Node(id))
@@ -98,24 +105,59 @@ impl App {
         self.screen.log(vec![Seg::new("METATRON ", Ink::Text).bold(), Seg::new("weighs the request", Ink::Soft)]);
         let (team, cwd, tx) = (self.team(), self.session.cwd.clone(), self.tx.clone());
         std::thread::spawn(move || {
-            let result = magi_mission::dispatch(&task, &cwd, &team, &AtomicBool::new(false)).map(Box::new);
+            let cancel = AtomicBool::new(false);
+            // A command of the project's guide is a mission, whatever its name reads like.
+            let less = Some(enter(&request, &request, true, &team.choir.metatron, &cancel));
+            let less = less.filter(|e| e.want != Want::Work && task.course.is_none());
+            let result = match less {
+                Some(entry) => Ok(Weighed::Less(entry)),
+                None => magi_mission::dispatch(&task, &cwd, &team, &cancel).map(|c| Weighed::Mission(Box::new(c))),
+            };
             let _ = tx.send(Msg::Dispatch { request, result });
         });
     }
 
-    pub(super) fn on_dispatch(&mut self, request: String, result: Result<Box<Casting>, String>) {
-        let c = match result {
-            Ok(c) => c,
+    pub(super) fn on_dispatch(&mut self, request: String, result: Result<Weighed, String>) {
+        let line = match result {
             Err(e) => return self.screen.say(format!("◆ no mission is possible: {e}"), Ink::Alert),
+            Ok(Weighed::Mission(c)) => {
+                if let Some(place) = c.reading.place {
+                    self.usage.count(place);
+                }
+                rows(&c).into_iter().for_each(|r| self.screen.push(r));
+                start(c.reading.course, &request)
+            }
+            Ok(Weighed::Less(entry)) => {
+                self.less(&entry);
+                format!("?? {request}")
+            }
         };
-        if let Some(place) = c.reading.place {
+        // One Enter starts it, unless the user is typing or a mission is already open.
+        if self.mission.is_none() && self.offer(line) {
+            self.screen.push(Row::one("Enter starts it · Ctrl+U clears the line", Ink::Muted).note());
+        }
+    }
+
+    /// No mission: what it is, and who would look.
+    fn less(&mut self, entry: &Entry) {
+        if let Some(place) = entry.place {
             self.usage.count(place);
         }
-        rows(&c).into_iter().for_each(|r| self.screen.push(r));
-        // One Enter starts it, unless the user is typing or a mission is already open.
-        if self.editor.is_empty() && self.mission.is_none() {
-            self.editor.set(start(c.reading.course, &request));
-            self.screen.push(Row::one("Enter starts it · Ctrl+U clears the line", Ink::Muted).note());
+        let mut segs = vec![Seg::new("METATRON ", Ink::Text).bold(), Seg::new(entry.label(), Ink::Accent)];
+        segs.push(Seg::new(format!(" ({}): it needs no mission", entry.by), Ink::Muted));
+        self.screen.push(Row::new(segs).hang(9));
+        if entry.want == Want::Resume {
+            return;
+        }
+        match answerer(entry, &self.nodes, &self.cfg, &self.choir, [None; 3], None) {
+            Ok((a, why)) => self.screen.push(
+                Row::new(vec![
+                    Seg::new(a.full_name(), node_ink(a.id())).bold(),
+                    Seg::new(format!(" would look · {why}"), Ink::Soft),
+                ])
+                .hang(2),
+            ),
+            Err(e) => self.screen.say(format!("◆ {e}"), Ink::Alert),
         }
     }
 }

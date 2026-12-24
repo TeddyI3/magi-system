@@ -200,11 +200,14 @@ fn load(f: &mut Frame, v: &View, area: Rect) {
 /// The mission in progress, when its page is hidden.
 fn mission(f: &mut Frame, v: &View, area: Rect) {
     let Some(m) = &v.app.mission else { return };
-    let ready = m.stage == Stage::Ready;
-    let inner = boxed(f, area, &format!("MISSION #{:04} · F3", m.id), if ready { AMBER } else { RULE }, PANEL);
+    let (ready, asks) = (m.stage == Stage::Ready, m.question.is_some());
+    let color = if ready || asks { AMBER } else { RULE };
+    let inner = boxed(f, area, &format!("MISSION #{:04} · F3", m.id), color, PANEL);
     let width = inner.width as usize;
     let what = if ready {
         Span::styled("ready: your decision", bold(AMBER))
+    } else if asks {
+        Span::styled(super::mission::doing(m), bold(AMBER))
     } else {
         Span::styled(format!("{} {}", spinner(v), super::mission::doing(m)), bold(TEAL))
     };

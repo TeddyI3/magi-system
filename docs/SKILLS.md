@@ -47,7 +47,15 @@ Some seats are closed whatever the score:
 - a node without a CLI never takes the seat of a real one.
 
 On equal scores the fuller plan wins, then the order of the council. A seat fixed in `[angels]` stays
-fixed. Raphael is whoever wrote: it knows the code already.
+fixed. Raphael is whoever wrote: it knows the code already. In a round that the user asks for, another family fixes, if
+one may write.
+
+**A question** is given out in the same way: a hard one goes to whoever would be Gabriel, the others to whoever would be
+Uriel. For an answer on the web only the CLIs that can search count.
+
+**While a mission runs the seats are weighed again** (`recast.rs`) when a plan runs out or starts again, or when the work turns
+out to need a shell. Whoever has started keeps the seat unless it cannot go on; a seat not taken yet moves for a clear
+advantage, 2 points. No model is asked.
 
 What is left of the plans comes from the CLIs themselves (`magi-backends/src/quota.rs`): no model is
 called, and it is read while METATRON thinks. `[metatron] quota = false` turns it off.

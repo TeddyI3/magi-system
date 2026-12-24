@@ -37,8 +37,8 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 /// How much of a command's output goes back.
 const MAX_RUN_OUTPUT: usize = 3000;
 
-const READING: &str = "You stand in for another agent whose tool failed. You have no tools: the files of the project \
-     you need are below, as far as they fit; if something you need is missing, say so instead of guessing.";
+const READING: &str = "You have no tools: magi puts below the list of the project's files, and what is in those that \
+     the text names, as far as they fit. If something you need is missing, say so instead of guessing.";
 
 const WRITING: &str = "You have no tools: magi changes the files for you. To create or change a file, write the whole \
      new content between two marker lines, exactly like this:\n\
@@ -95,7 +95,6 @@ impl StandIn {
                     workdir: Workdir::Project(folder),
                     timeout,
                     tools: Tools::None,
-                    web: false,
                     cancel: Some(cancel),
                 })
                 .map_err(|e| format!("{e:#}"))

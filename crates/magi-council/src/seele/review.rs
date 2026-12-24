@@ -215,7 +215,6 @@ pub fn review(s: &Seele, r: &Review) -> Result<(Ruling, Reply)> {
         workdir: s.workdir(Path::new(r.cwd)),
         timeout: s.timeout,
         tools: Tools::None,
-        web: false,
         cancel: None,
     })?;
     Ok((parse_ruling(&reply.text)?, reply))
@@ -331,29 +330,6 @@ fn rules_only(r: &Review) -> Ruling {
             }
         }
     }
-}
-
-/// A question that must not leave this machine (it contains secrets).
-pub fn answer(s: &Seele, question: &str, context: &str, cwd: &Path) -> Result<Reply> {
-    let system = format!(
-        "You are SEELE, the local supervisor of the MAGI system: you answer because the question contains \
-         data that must not leave this machine. Answer in the language of the question, concisely and \
-         practically, fit for a terminal. Never repeat the secrets in your answer. If you propose a command \
-         to run, put a single one in a ```sh block. {}",
-        prompt::RULE
-    );
-    let user = format!("Shell context:\n{}\n\nQuestion: {question}", Fence::new().wrap("terminal", context));
-    s.backend.complete(&Call {
-        system: &system,
-        user: &user,
-        effort: &s.effort,
-        schema: None,
-        workdir: s.workdir(cwd),
-        timeout: s.timeout,
-        tools: Tools::None,
-        web: false,
-        cancel: None,
-    })
 }
 
 #[cfg(test)]

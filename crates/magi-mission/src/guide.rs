@@ -12,6 +12,8 @@
 //! it imports are not part of the approval; they must stay inside the repository.
 
 use crate::archive::{self, Archive};
+use crate::past::{AGAIN, Before};
+use crate::register::Register;
 use magi_angels::Course;
 use magi_text as text;
 use magi_text::fence::Fence;
@@ -73,16 +75,44 @@ pub struct Brief {
     pub course: Option<Course>,
     /// The earlier missions whose results come along, because the request names them.
     pub recalled: Vec<String>,
+    /// The problems of the project that magi knows of, for whoever audits it again.
+    pub before: Before,
+    /// What magi remembers of the project, for whoever plans.
+    pub memory: String,
 }
 
-/// How much of an earlier mission's results comes along.
+/// How many open problems whoever plans hears of.
+const PLANNED: usize = 8;
+
+/// How much of an earlier mission's results, or of an answer, comes along.
 const RECALLED: usize = 16_000;
 
 impl Brief {
     /// A request without a guide.
     pub fn plain(request: &str) -> Brief {
         let text = || request.to_string();
-        Brief { said: text(), task: text(), short: text(), course: None, recalled: Vec::new() }
+        Brief {
+            said: text(),
+            task: text(),
+            short: text(),
+            course: None,
+            recalled: Vec::new(),
+            before: Before::default(),
+            memory: String::new(),
+        }
+    }
+
+    /// With what magi remembers of the project, and the goal if the request is a step of it.
+    /// What the missions named by the request found comes along whole ([`Brief::recalling`]):
+    /// then the open problems are not told twice.
+    pub fn knowing(mut self, known: &Register) -> Brief {
+        let issues = |aside: bool| known.known.iter().filter(move |k| k.aside == aside).map(|k| k.issue.clone());
+        self.before = Before { open: issues(false).take(AGAIN).collect(), aside: issues(true).collect() };
+        self.memory = known.note(if self.recalled.is_empty() { PLANNED } else { 0 });
+        match known.goal.as_ref().and_then(|g| Some((g, g.step(&self.said)?))) {
+            Some((goal, i)) => self.toward(goal, &goal.states(&known.missions), i),
+            None => self,
+        }
     }
 
     /// With what earlier missions found, when the request names them (`fix what aud_261222
@@ -101,6 +131,19 @@ impl Brief {
             self.short.push_str(&format!("\n({id}: {})", stored.entry.stat));
             self.recalled.push(id);
         }
+        self
+    }
+
+    /// It was put as a question first: the user has read the answer, and wants it done.
+    pub fn with_answer(mut self, answer: &str) -> Brief {
+        let answer: String = magi_router::redact_code(answer.trim()).0.chars().take(RECALLED).collect();
+        self.task.push_str(&format!(
+            "\n\nThis was put to magi as a question first. The user has read the answer below and now wants done what \
+             it says, as far as it serves the request:\n{}",
+            Fence::new().wrap("answer", &answer)
+        ));
+        self.short.push_str(&format!("\n(to be done now, as it was answered: {})", text::one_line(&answer, SHORT)));
+        self.said.push_str(&format!("\n\nTo be done, as magi answered:\n{answer}"));
         self
     }
 

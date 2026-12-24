@@ -10,6 +10,8 @@
 //! - `guards`: the files of magi that guard the user
 //! - `errand`: requests that are only for git: commit, push, make the remote
 //! - `course`: what a mission is for: to make, to test or to audit something
+//! - `want`: what a request wants at all: an answer, a program run, or a mission; `words`: the
+//!   words it listens for
 
 mod course;
 mod cron;
@@ -19,7 +21,9 @@ pub mod lexer;
 mod paths;
 mod privacy;
 mod risk;
+mod want;
 mod wipe;
+mod words;
 
 pub use course::Course;
 pub use errand::{GitErrand, git_errand};
@@ -27,6 +31,7 @@ pub use guards::guards_the_user;
 pub use paths::{autorun, npm_lifecycle, secret_file};
 pub use privacy::{dictates_ruling, exfiltration, injection, redact, redact_code, secrets_in_code};
 pub use risk::{Risk, RiskClass, assess};
+pub use want::{Want, own_words};
 pub use wipe::wipes_outside;
 
 #[derive(Debug, Clone)]
@@ -47,6 +52,13 @@ pub enum Intent {
     Base(String),
     /// `:dispatch request`: Metatron's analysis alone, without starting anything.
     Dispatch(String),
+    /// `:answer words`: to an archangel that has asked something.
+    Answer(String),
+    /// `:goal what`: something to get to in several missions; alone, `skip` or `drop`, about
+    /// the one there is.
+    Goal(String),
+    /// `:missed words`: magi took a request for something else.
+    Missed(String),
     Shell {
         cmd: String,
         risk: Option<Risk>,
@@ -80,6 +92,15 @@ pub fn classify(input: &str) -> Intent {
     if let Some(request) = after(":dispatch") {
         return Intent::Dispatch(request);
     }
+    if let Some(said) = after(":answer") {
+        return Intent::Answer(said);
+    }
+    if let Some(goal) = after(":goal") {
+        return Intent::Goal(goal);
+    }
+    if let Some(said) = after(":missed") {
+        return Intent::Missed(said);
+    }
     if let Some(c) = s.strip_prefix('!') {
         return Intent::Bypass(c.trim().to_string());
     }
@@ -93,83 +114,6 @@ pub fn whole(course: Course, brief: String) -> String {
         Course::Audit if brief.is_empty() => "Audit the security of the whole project".into(),
         _ => brief,
     }
-}
-
-/// A question that actually asks for code to be written: better a mission.
-pub fn looks_like_work(q: &str) -> bool {
-    const VERBS: [&str; 17] = [
-        "create",
-        "write",
-        "implement",
-        "add",
-        "build",
-        "generate",
-        "develop",
-        "crea",
-        "scrivi",
-        "implementa",
-        "aggiungi",
-        "costruisci",
-        "genera",
-        "sviluppa",
-        "realizza",
-        "rifattorizza",
-        "refactor",
-    ];
-    let first = q.split_whitespace().next().unwrap_or("").to_lowercase();
-    VERBS.iter().any(|v| first.starts_with(v))
-}
-
-/// A heuristic estimate of how much reasoning a question needs (0–1).
-pub fn complexity(q: &str) -> f32 {
-    const HARD: [&str; 22] = [
-        "design",
-        "compare",
-        "fails",
-        "optimi",
-        "implement",
-        "analy",
-        "perché",
-        "perche",
-        "why",
-        "debug",
-        "progetta",
-        "architettura",
-        "refactor",
-        "confronta",
-        "fallisce",
-        "errore",
-        "error",
-        "bug",
-        "ottimizza",
-        "scrivi",
-        "implementa",
-        "analizza",
-    ];
-    const EASY: [&str; 13] = [
-        "what is",
-        "how do i",
-        "command to",
-        "syntax",
-        "which command",
-        "cos'è",
-        "come si",
-        "comando per",
-        "sintassi",
-        "flag",
-        "quale comando",
-        "come faccio",
-        "elenca",
-    ];
-    let lower = q.to_lowercase();
-    let mut score = 0.3 + (q.chars().count() as f32 / 300.0).min(0.25);
-    if HARD.iter().any(|k| lower.contains(k)) {
-        score += 0.3;
-    }
-    if EASY.iter().any(|k| lower.contains(k)) {
-        score -= 0.2;
-    }
-    score.clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -199,25 +143,9 @@ mod tests {
         assert_eq!(mission(":audit"), ("Audit the security of the whole project".into(), Some(Course::Audit)));
         assert!(matches!(classify(":base"), Intent::Base(r) if r.is_empty()));
         assert!(matches!(classify(":dispatch build it"), Intent::Dispatch(r) if r == "build it"));
+        assert!(matches!(classify(":answer don't"), Intent::Answer(r) if r == "don't"));
+        assert!(matches!(classify(":goal a site: 1. it's 2. x"), Intent::Goal(r) if r.starts_with("a site")));
+        assert!(matches!(classify(":missed it's not that"), Intent::Missed(r) if r == "it's not that"));
         assert!(matches!(classify(":tests"), Intent::Shell { .. }), "only the whole word");
-    }
-
-    #[test]
-    fn work_requests_are_recognised() {
-        assert!(looks_like_work("build a web app for notes"));
-        assert!(!looks_like_work("how do I create a branch?"));
-        // Requests in Italian are recognised too.
-        assert!(looks_like_work("crea una webapp per le note"));
-        assert!(looks_like_work("Aggiungi i test al parser"));
-        assert!(!looks_like_work("come si crea un branch?"));
-        assert!(!looks_like_work("perché fallisce il build?"));
-    }
-
-    #[test]
-    fn complexity_routes() {
-        assert!(complexity("why does the router test fail?") >= 0.6);
-        assert!(complexity("command to list the hidden files") < 0.6);
-        assert!(complexity("perché fallisce il test del router?") >= 0.6);
-        assert!(complexity("comando per elencare i file nascosti") < 0.6);
     }
 }

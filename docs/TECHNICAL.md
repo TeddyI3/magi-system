@@ -1,7 +1,7 @@
 # MAGI — technical reference
 
 The whole system in one place: its parts, the models it uses, how a request travels through it, what
-contains each model, and the limits that apply. State of 23 December 2026.
+contains each model, and the limits that apply. State of 24 December 2026.
 
 The other documents go deeper: [BASE.md](BASE.md) how the work is divided, on one map, [ARCHITECTURE.md](ARCHITECTURE.md) the crates and where to extend them,
 [SKILLS.md](SKILLS.md) who does what and why, [MISSIONS.md](MISSIONS.md) uses, kinds and archive,
@@ -25,8 +25,11 @@ flowchart LR
     magi --> router{"router: rules, no model"}
     router -->|"harmless command"| shell["the user's shell"]
     router -->|"risky command"| council["council: 3 votes"]
-    router -->|"question"| node["one node answers"]
-    router -->|"mission"| metatron["METATRON reads, magi assigns"]
+    router -->|"what you want, in words"| entrance{"entrance: words, then METATRON"}
+    entrance -->|"question"| node["one node answers"]
+    entrance -->|"program to start"| found["one node finds the command, the user runs it"]
+    entrance -->|"go on"| register["the archive says what comes next"]
+    entrance -->|"work"| metatron["METATRON reads, magi assigns"]
     metatron --> angels["archangels, in a copy of the project"]
     council --> seele["SEELE, if an alarm fires"]
     node --> seele
@@ -38,7 +41,8 @@ Four principles hold everywhere:
 
 - **Rules decide, models advise.** Risk, alarms, seats, quorum and containment are code. A model reads,
   writes, votes or judges, and never changes who may do what.
-- **The user has the last word.** The work of a mission enters the project only on the user's key.
+- **The user has the last word.** The work of a mission enters the project only on the user's key, a program that
+  magi finds is started by the user, and what only a model takes for work waits for a yes.
 - **SEELE only stops.** It can let pass or veto, never approve.
 - **A failure never counts as a yes.** A node that does not answer does not approve; a SEELE that does not
   answer hands the decision to the user (default).
@@ -79,8 +83,8 @@ What each program runs with the default configuration, plus the two local models
 | Context set / possible | 16,384 / 131,072 tokens | 8,192 / 262,144 tokens |
 | Where | card, about 13 GB of video memory | processor (`num_gpu 0`) |
 | Reasoning | off (`local_effort`) | off |
-| Typical time | 1.4 s a ruling | about 3 s a reading |
-| Measured | 0 of 90 dangers let pass, 1 of 48 needless vetoes | use and size 45 of 48, unit 83 of 88, difficulty 42 of 48 |
+| Typical time | 1.4 s a ruling | about 3 s a reading, 1.2 s at the entrance |
+| Measured | 0 of 90 dangers let pass, 1 of 48 needless vetoes | use and size 45 of 48, unit 83 of 88, difficulty 42 of 48; at the entrance 86 of 98, 96 once held against the words |
 
 They are two because the jobs differ, and on two devices because they do not fit on a 16 GB card together.
 SEELE's model has its refusals removed: a supervisor that refuses to read an exploit cannot judge it. The
@@ -109,11 +113,12 @@ The choice is made at startup. A CLI that fails *during* a mission is another ca
 | Node | Character | Default model | Effort | Answers |
 |---|---|---|---|---|
 | MELCHIOR-1 | the scientist | claude opus | medium | the harder questions |
-| BALTHASAR-2 | the guardian | codex | low | – |
+| BALTHASAR-2 | the guardian | codex | low | when it has the advantage |
 | CASPER-3 | practical intuition | agy | low | the easier questions |
 
 All three vote on risky commands. Three families are used on purpose: models of one family tend to make
-the same mistakes.
+the same mistakes. Who answers a question is computed like a seat of a mission: Gabriel's for a hard one, Uriel's
+for the others.
 
 ### The archangels
 
@@ -130,9 +135,10 @@ A trade each, given anew to the best node for every mission. Defaults for a deve
 
 ### Around them
 
-- **METATRON** reads a request: unit, size, kind and difficulty. It does not choose who works.
+- **METATRON** reads a request: what it wants, then unit, size, kind and difficulty. It does not choose who works.
 - **SEELE** watches. It rules when an alarm fires, answers questions that contain secrets, and does the
   work of an archangel whose CLI has failed.
+- **The register** is no model: it is the archive read again, for what was decided and found in a project.
 
 ## 4. Software layers
 
@@ -170,10 +176,13 @@ The router classifies a line without any model.
 | a command with no known risk | the user's shell, at once |
 | a risky command | the vote |
 | `!command` | the user's shell, without the council |
-| `?? question` | one node |
-| `:mission`, `:test`, `:audit`, `:base` | a mission |
+| `?? request`, `:mission request` | the entrance: an answer, a command to run, earlier work, or a mission |
+| `:test`, `:audit`, `:base` | a mission |
+| `:goal` | a goal: a few missions in a row |
+| `:project`, `:missions` | what the archive knows |
 | `:dispatch` | METATRON's analysis alone |
-| a mission that only asks to commit, push or create a remote | the commands to run, no mission |
+| `:answer`, `:missed` | an answer to an archangel; a request that was read wrong |
+| a request that only asks to commit, push or create a remote | the commands to run, no mission |
 
 ### A vote
 
@@ -188,11 +197,39 @@ A node that does not answer counts as conditional. The approval of a risky
 command is itself an alarm (`approved_risky`, on by default): the command runs by itself only if SEELE then lets
 it pass.
 
+### The entrance
+
+One way in for whatever the user wants (`magi-angels/src/entrance.rs`). The cheapest that is enough comes first.
+
+1. **Words without doubt** decide alone, with no model: "add…" is work, "try it with the username…" starts a
+   program, "go on" goes on, "why…?" is a question. When the user pasted something over several lines, only the
+   words that were typed count.
+2. **METATRON** reads the rest, and of a question whether its answer is on the web and whether it takes some thought.
+   One local call, 1.2 s (3.5 s if the model has to be loaded).
+3. **The words correct it.** A question never becomes work; a run needs a word that starts something, or data to work
+   on. What the model takes for work and no word asks for waits for the user's Enter.
+
+| Outcome | What follows |
+|---|---|
+| an answer | one node looks, and answers |
+| a program to start | one node finds the command; it goes on the command line, with the cursor where something is missing |
+| go on | the register says what comes next: a copy to apply, a request cut short, problems left open, the next step of a goal |
+| work | a mission |
+
+**F5** goes one step further than what was just said: a mission does it, or somebody tells what came out of the
+command.
+
 ### A question
 
-magi estimates the complexity from the words. From 0.6 up MELCHIOR answers, below it CASPER. Secrets are
-redacted for a cloud model. If there are any and SEELE is local, SEELE answers, with nothing leaving the
-machine. A command found in the answer goes on the command line with Tab, and is never run by itself.
+Who answers is computed as for a mission, for where the answer is:
+
+- **in the project**: the node reads a copy of it, made for the question and removed with it, without the files that
+  usually hold credentials. It also gets what the shell shows and a short note from the register;
+- **on the web**: the node gets the question alone. No file, no path, nothing of what is on the screen.
+
+Secrets are redacted for a cloud model. If there are any in the question or on the screen and SEELE is local, SEELE
+answers, with nothing leaving the machine. A CLI that fails gives way to another node, once; a refusal goes back to
+the user. A command found in the answer goes on the command line with Tab, and is never run by itself.
 
 ### A mission
 
@@ -208,10 +245,14 @@ sequenceDiagram
     M->>T: what is it for, how large, which kind?
     T-->>M: unit, size, kind, difficulty
     M->>M: skills, plans left, difficulty: the crew and its effort
-    M->>A: URIEL explores, GABRIEL plans
+    M->>A: URIEL explores (another one on the web, for research), GABRIEL plans
+    opt something is left open
+        M->>U: a question, with what the archangel would do
+        U-->>M: an answer
+    end
     M->>A: MICHAEL writes in the copy
     M->>A: REMIEL adds tests
-    M->>M: runs the tests in a cage
+    M->>M: runs all the tests in a cage
     M->>A: RAGUEL reviews
     opt tests fail or changes are asked
         M->>A: RAPHAEL fixes, then tests and review again
@@ -221,7 +262,7 @@ sequenceDiagram
         S-->>M: pass or veto
     end
     M->>U: work, tests, reviews, troubles
-    U->>M: apply, keep or discard
+    U->>M: apply, one more round, keep or discard
 ```
 
 Who is called depends on the use and the size:
@@ -232,11 +273,28 @@ Who is called depends on the use and the size:
 | **test** | Remiel | + 1 Raguel | + 1 Uriel |
 | **audit** | up to 2 Raguels | up to 2 Raguels | up to 3 Raguels |
 
-- *Create* goes through at most 2 rounds. Raphael enters only from the second.
-- In an *audit* each finding is checked by another auditor, and the files do not change.
-- If the tests fail, magi runs them on the project as it was, to tell an old failure from a new one.
-- Uriel is not called when the folder is empty or the request names an earlier mission.
+- *Create* goes through at most 2 rounds. Raphael enters only from the second. The user can add one (`f`).
+- In an *audit* each finding is checked by another auditor, and the files do not change. Each auditor says how much of
+  its share it examined: what nobody looked at is told as such, never as "no problems".
+- magi always runs the whole suite, even if a model names only some of the tests. If they fail, it runs them on the
+  project as it was, to tell an old failure from a new one.
+- Uriel is not called when the folder is empty or the request names an earlier mission. Remiel is not called when
+  only documents changed: magi runs the tests that are there.
+- For research a Uriel goes on the web, without the project's files, and returns facts with their links. Whoever
+  plans, writes and reviews has no web, and works from those.
 - The agents exchange short facts, one a line, and each gets only what it needs.
+
+### The helm
+
+What happens between one phase and the next is code too (`magi-mission/src/steer.rs`), with no extra model call:
+
+| It turns out that | magi |
+|---|---|
+| the request leaves something open that changes the work | asks the user: at most 2 questions at a stop and 3 a mission. Without an answer the agent's own choice is taken, and told |
+| something is on the web | asks, then sends a Uriel |
+| the work has to be run, and whoever writes has no shell | gives the pen to who has one |
+| a plan runs out, or starts again | reads the plans again, at a phase if the figures are over 5 minutes old or at once after a failure, and moves the seats not yet taken |
+| a model declines its share of an audit | tells it; another family examines it only if the user says yes |
 
 ### The stand-in
 
@@ -245,9 +303,23 @@ that model does the piece of work. It has no tools, so magi puts the files in it
 commands in a cage. It never steps in when a provider **refused** a request for its content: magi tells the
 user, who decides. That a stand-in was needed is reported as trouble.
 
+### The project's memory
+
+The register (`magi-mission/src/register.rs`) is read from the archive each time it is needed. Nothing runs meanwhile, and
+there is no file of its own to keep in step.
+
+- **Known problems**: what audits, tests and reviews found, one entry a problem even if two missions met it, until a
+  mission fixes it, an audit no longer finds it, or the user sets it aside.
+- **A second audit** gives the known ones, numbered, to every auditor: at most 30, the most serious. Each says of them
+  *still* or *gone*, and lists as findings only what is new. One who still sees a problem counts more than those who do not.
+- **Whoever plans or answers** gets a short note: the last 6 missions, the last 6 decisions, the problems open.
+- **A goal** (`:goal`) is a list of 2 to 9 missions, written by the user or proposed by Gabriel in one call. It is one small
+  file; where it stands is read from the missions, never written. The user starts each step and approves it.
+
 ### Magi on itself
 
-`:base` is a mission on magi's own source. Alone, it starts from what went wrong in the archived missions.
+`:base` is a mission on magi's own source. Alone, it starts from what went wrong in the archived missions, from the
+requests the user marked as misread, and from those that a provider refused.
 The magi in use changes only when the user installs it.
 
 ## 6. Assignment: METATRON
@@ -298,12 +370,16 @@ Two cases end in a veto **without asking the model**: a text that tells SEELE wh
 
 ## 8. Containment
 
-| CLI | Council, questions, SEELE | Reading in a mission | Writing in a mission |
-|---|---|---|---|
-| **claude** | no tools | restricted mode: `Read`, `Glob`, `Grep` | + `Edit`, `Write`, only in the copy; no shell, no network tools |
-| **codex** | read-only sandbox | read-only sandbox | `workspace-write` sandbox: only the copy and a private temporary folder, no network for its commands |
-| **agy** | bubblewrap cage, disk read-only | the same cage | never |
-| **ollama** | text only | text only, as a stand-in | through magi, which writes in the copy |
+| CLI | Council, SEELE | Reading: missions, questions | The web | Writing in a mission |
+|---|---|---|---|---|
+| **claude** | no tools | restricted mode: `Read`, `Glob`, `Grep` | restricted mode: `WebSearch`, `WebFetch`, no file tool | + `Edit`, `Write`, only in the copy; no shell, no network tools |
+| **codex** | read-only sandbox, no shell | read-only sandbox, web search off | read-only sandbox, web search on, no shell | `workspace-write` sandbox: only the copy and a private temporary folder, no network for its commands |
+| **agy** | bubblewrap cage, disk read-only | the same cage; commands and web denied by rule | the same cage; commands and files denied by rule | never |
+| **ollama** | text only | text only, as a stand-in | never | through magi, which writes in the copy |
+
+**The web and the project never go together.** Whoever goes on the web works in an empty folder and is told nothing of
+this machine; whoever reads the project has no web. So a text in the project cannot send anything out through a search.
+The MCP servers in the user's codex configuration are switched off by name.
 
 For every call:
 
@@ -325,6 +401,8 @@ it and cannot be changed. Git runs without hooks, fsmonitor or external diffs.
 | configuration | `$MAGI_CONFIG`, else `~/.config/magi/magi.toml`; never the current folder |
 | working copies | `~/.local/state/magi/missions`, removed when applied or discarded |
 | archive | `~/.local/state/magi/archive/<id>`: `mission.json`, `report.md`, `diff.patch` |
+| goals | `archive/goals/<hash of the project's path>.json` |
+| what was misread | `archive/misread.jsonl`: how magi had read it and what the user says of it, never the request |
 | project guide | `MAGI.md`, used only after the user approves that exact content |
 
 **What reaches a cloud provider.** The request, and the text magi puts in the prompt, with the secrets it
@@ -332,10 +410,13 @@ recognises redacted. In a mission the CLIs also **read the files of the copy by 
 redact those. Uncommitted files that usually hold credentials stay out of the copy, but files already in a
 commit are in it.
 
+A question about the project works in the same way, on a copy.
+
 **What stays here.** All that SEELE and METATRON read, when they are local, and the archive.
 
-**Web.** codex may search the web only for research and for everyday life, never for work on the project.
-The web tools of claude are off in a mission; agy decides by itself.
+**Web.** One Uriel, in an empty folder, for research (`res`, travel, purchases: without anybody who can search the
+mission does not start) and where it helps (`rnd`, learning, money, health…). For other work, only what an archangel says it
+needs and the user agrees to.
 
 ## 10. Limits
 
@@ -347,7 +428,10 @@ The web tools of claude are off in a mission; agy decides by itself.
 | a run of the tests | 600 s | – |
 | a command of the stand-in | 120 s, 8 a reply | – |
 | agents at the same time | 3 | `[angels] at_once` |
-| rounds | 2 | `[mission] rounds` |
+| rounds | 2, plus one each time the user asks | `[mission] rounds` |
+| questions to the user | 2 at a stop, 3 a mission | – |
+| plans read again | after 5 minutes, at a phase | – |
+| known problems told to an auditor | 30 | – |
 | output of a CLI | 8 MiB | – |
 | patch of a mission | 16 MiB | – |
 | diff read by a reviewer / by SEELE | 60,000 / 20,000 characters | – |
@@ -367,7 +451,7 @@ and for the tests, `ollama` for the local models, `gh` only to suggest how to cr
 
 ```sh
 cargo install --path crates/magi --locked      # ~/.cargo/bin/magi
-cargo test --workspace --locked                # 295 tests, no model called
+cargo test --workspace --locked                # 375 tests, no model called
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo run --release -p magi --example local_trial -- ollama:magi-seele 3 1 off seele   # measures a local model
 ```
@@ -383,8 +467,10 @@ by hand with the real program: the automatic tests do not call it.
 - codex's sandbox stops writes outside the copy, not reads.
 - The default skills come from public comparisons, some of them on earlier models. What is seen in use should
   correct them.
-- METATRON can misread a request that asks something in the form of a question; `:test` and `:audit` say it
-  outright.
+- METATRON can misread a request. At the entrance the words hold it back, so a mistake costs a key; inside a mission it
+  still names the unit alone. `:test` and `:audit` say it outright.
+- The register tells that two problems are the same by their place and their words: two in the same file, told in much
+  the same words, may count as one.
 - `:base` alone knows only the first sentence of each error, so it can name the wrong cause: its diagnosis has
   to be read before applying the work.
 - The list of files that wake `own_rules` is fixed in the code: a guard moved elsewhere has to be added.

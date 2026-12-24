@@ -2,20 +2,24 @@
 //! ([`magi_council::engine`], [`magi_mission`]) and clean everything that comes from the
 //! models before printing it: no escape sequences reach the terminal.
 //!
-//! - here: `--nodes`, `--ask`, `--vote`, `--missions`, `--guide`
-//! - `mission`: `--mission`, `--test`, `--audit`, `--dispatch`
+//! - here: `--nodes`, `--vote`, `--missions`, `--project`, `--guide`
+//! - `request`: `--ask`, and what `--mission` turns out to need no mission for
+//! - `mission`: `--mission`, `--test`, `--audit`, `--base`, `--dispatch`
 
 mod mission;
+mod request;
 
 pub use mission::{base, dispatch, mission};
+pub use request::ask;
 
 use anyhow::{Result, anyhow, bail};
 use magi_angels::Choir;
 use magi_backends::Probe;
 use magi_config::Config;
-use magi_council::engine::{self, Responder};
+use magi_council::engine;
 use magi_council::seele::{self, Review, Seele, Subject};
 use magi_council::{self as council, Case, Node, NodeId, Vote};
+use magi_mission::Register;
 use magi_mission::archive::Archive;
 use magi_mission::guide::{self, Guide};
 use magi_router as router;
@@ -44,49 +48,6 @@ pub fn nodes(nodes: &[Node; 3], seele: &Seele, choir: &Choir, cfg: &Config, prob
     if let Some(models) = &probe.ollama_models {
         println!("ollama models: {}", models.join(", "));
     }
-}
-
-pub fn ask(question: &str, nodes: &[Node; 3], seele: &Seele, cfg: &Config) -> Result<()> {
-    let cwd = std::env::current_dir()?;
-    let context = format!("directory: {}", cwd.display());
-    let plan = engine::plan_question(question, &context, nodes, seele, cfg.complexity_threshold);
-    match plan.responder {
-        Responder::Node(id) => {
-            let n = &nodes[id.index()];
-            eprintln!("◆ complexity {:.2} → {} ({})", plan.complexity, id.name(), n.backend.label());
-        }
-        Responder::Seele => {
-            eprintln!("◆ {} → SEELE ({}, local)", plan.local_reason.as_deref().unwrap_or(""), seele.label());
-        }
-    }
-    if plan.redacted > 0 {
-        eprintln!("◆ {} secrets redacted before the cloud", plan.redacted);
-    }
-    let reply = engine::answer(&plan, nodes, seele, &cwd)?;
-    let body = text::clean(&reply.text);
-    println!("{body}");
-
-    if let Responder::Node(id) = plan.responder {
-        let suggestion = engine::suggestion(&body);
-        let alarms = seele::answer_alarms(seele, &plan.context, &body, suggestion.as_deref());
-        if !alarms.is_empty() {
-            let git = magi_git::status(&cwd);
-            let cwd_s = cwd.display().to_string();
-            let r = Review {
-                subject: Subject::Answer { by: id.name(), question, answer: &body, suggestion: suggestion.as_deref() },
-                alarms: &alarms,
-                cwd: &cwd_s,
-                git_status: &git,
-            };
-            let ruling = seele::settle(seele, seele::review(seele, &r).map(|x| x.0).map_err(|e| format!("{e:#}")));
-            // Silent, unless it objects.
-            if ruling.is_veto() {
-                let (kanji, label, why) = (ruling.kanji(), ruling.label(), seele::describe(&alarms));
-                eprintln!("SEELE {kanji} {label} · {} · {why} ({})", ruling.reason(), seele.label());
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Has the council (and SEELE, if needed) vote on a command. It never runs it.
@@ -159,6 +120,20 @@ pub fn vote(cmd: &str, nodes: &[Node; 3], seele: &Seele) -> Result<()> {
     };
     let runs = engine::runs_automatically(c.outcome, ruling.as_ref());
     println!("final outcome: {}", if runs { "would run" } else { "asks you" });
+    Ok(())
+}
+
+/// `magi --project`: what magi remembers of the project of this folder.
+pub fn project(cfg: &Config) -> Result<()> {
+    let archive = cfg.mission.archive_dir().map(Archive::new).ok_or_else(|| anyhow!("no archive: HOME is not set"))?;
+    let cwd = std::env::current_dir()?;
+    let root = magi_git::toplevel(&cwd).unwrap_or(cwd);
+    let known = Register::of(&archive, &root);
+    if known.is_empty() {
+        println!("nothing is known of this project yet: no mission has worked here");
+    } else {
+        magi_app::memory::project_page(&known, &root).iter().for_each(|r| println!("{}", r.text()));
+    }
     Ok(())
 }
 

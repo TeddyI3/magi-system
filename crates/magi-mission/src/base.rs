@@ -9,9 +9,11 @@
 
 use crate::archive::{self, Archive, Stored};
 use crate::guide::Brief;
+use crate::misread::{self, Misread};
 use magi_text as text;
 use magi_text::fence::Fence;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 /// What is asked when the user asks for nothing in particular.
 pub const IMPROVE: &str = "Improve magi from what went wrong in its missions";
@@ -20,6 +22,8 @@ const BUILT_FROM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 /// Kinds of trouble told at most, the most frequent first.
 const FACTS: usize = 25;
 const FACT: usize = 160;
+/// The user's own words about a request that was misread.
+const SAID: usize = 500;
 
 /// Is this folder the source of magi?
 pub fn is_magi(root: &Path) -> bool {
@@ -50,11 +54,18 @@ impl Lesson {
     }
 }
 
-/// What went wrong in the archived missions, the most frequent first. Only magi's own
+/// What went wrong in the archived missions, the most frequent first; of what came up as
+/// often, what the user said of it (`:missed`) before the rest. Otherwise only magi's own
 /// words, cut at the first sentence: the requests and the projects of the user stay out,
 /// because this text goes to the models.
 pub fn lessons(archive: &Archive) -> Vec<Lesson> {
-    let mut out: Vec<Lesson> = Vec::new();
+    let of = |m: &Misread| {
+        let at = UNIX_EPOCH + Duration::from_secs(m.at);
+        m.mission.clone().unwrap_or_else(|| format!("a request of {}", archive::date(at)))
+    };
+    let misread = misread::all(archive);
+    let mut out: Vec<Lesson> =
+        misread.iter().map(|m| Lesson { what: clean(&m.told(), SAID), missions: vec![of(m)] }).collect();
     for entry in archive.list() {
         let Some(stored) = archive.load(&entry.id) else { continue };
         for what in troubles(&stored) {
@@ -72,21 +83,27 @@ pub fn lessons(archive: &Archive) -> Vec<Lesson> {
 
 fn troubles(s: &Stored) -> Vec<String> {
     let outcome = s.entry.outcome.as_str();
-    let bad = outcome.starts_with("failed") || outcome.contains("not complete") || outcome.starts_with("no record");
+    // `stopped`: a provider refused the job.
+    let ends = ["failed", "no record", "stopped"].iter().any(|w| outcome.starts_with(w));
+    let bad = ends || outcome.contains("not complete");
     let told = s.report.split("\n## ").find(|p| p.starts_with("What went wrong on the way")).unwrap_or_default();
     let lines = told.lines().filter_map(|l| l.strip_prefix("- "));
     bad.then_some(outcome).into_iter().chain(lines).map(fact).filter(|f| !f.is_empty()).collect()
 }
 
-/// The first sentence, without secrets and without the name of the home folder.
+/// The first sentence of what magi wrote.
 fn fact(line: &str) -> String {
-    let first = line.split(". ").next().unwrap_or_default().trim_end_matches('.');
-    let clean = magi_router::redact(first).0;
+    clean(line.split(". ").next().unwrap_or_default().trim_end_matches('.'), FACT)
+}
+
+/// Without secrets and without the name of the home folder.
+fn clean(line: &str, max: usize) -> String {
+    let clean = magi_router::redact(line).0;
     let clean = match std::env::var("HOME") {
         Ok(home) if home.len() > 1 => clean.replace(&home, "~"),
         _ => clean,
     };
-    text::one_line(&clean, FACT)
+    text::one_line(&clean, max)
 }
 
 impl Brief {
@@ -156,14 +173,26 @@ mod tests {
         let report = "# x\n\n## What went wrong on the way\n\n- the tests could not run. pytest is missing\n\n## Activity\n\n- y\n";
         archived(&dir.0, "dev_261221", "applied", report);
         archived(&dir.0, "dev_261222", "discarded", "# x");
+        archived(&dir.0, "aud_261222", "stopped: CODEX declined the job. It was about Lisbon", "# x");
         let archive = Archive::new(dir.0.clone());
         let l = lessons(&archive);
-        assert_eq!(l.len(), 2, "{l:?}");
+        assert_eq!(l.len(), 3, "{l:?}");
+        assert!(l.iter().any(|l| l.what == "stopped: CODEX declined the job"), "a refusal counts too: {l:?}");
         assert_eq!(
             (l[0].what.as_str(), l[0].missions.len()),
             ("failed: MICHAEL of MELCHIOR-1 did not change any file", 2)
         );
-        assert_eq!(l[1].what, "the tests could not run");
+        assert!(l.iter().any(|l| l.what == "the tests could not run"));
+        let said =
+            Misread::new(Some("dev_261222".into()), "create · dev · medium", "I wanted to run it. Not to change it");
+        misread::note(&archive, &said).unwrap();
+        misread::note(&archive, &Misread { at: 1_766_534_400, ..Misread::new(None, "a question", "") }).unwrap();
+        let l = lessons(&archive);
+        assert_eq!((l.len(), l[0].missions.len()), (5, 2), "what comes back is still first");
+        assert!(
+            l[1].line().contains("a request of 251224") && l[2].line().ends_with("Not to change it (dev_261222)"),
+            "{l:?}"
+        );
 
         let b = Brief::plain(IMPROVE).learning(Some(&archive)).unwrap();
         assert!(b.task.contains("2x failed: MICHAEL") && b.task.contains("dev_261221"), "{}", b.task);
