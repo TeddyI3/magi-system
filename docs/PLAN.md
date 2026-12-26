@@ -55,7 +55,7 @@ The most important architectural decision is taken here:
 - [ ] Persistent history (`~/.local/share/magi/history`) with Ctrl+R search
 - [x] Completion from the session's history (fish style)
 - [ ] Completion: paths, commands on `$PATH`, then suggestions from CASPER in grey
-- [ ] Natural language detection: if the first token is not a command and the line "looks like" a sentence, offer `??`
+- [x] **One letter** for what you ask (`?`, `:m`, `:t`, `:a`, `:b`, `:d`), as in vim; the whole words still work. It takes the place of guessing from a sentence whether it is a question or work: what Enter does stays certain. 26 December 2026
 - [ ] Hot reload of `magi.toml`
 - [ ] Mode without colours and ASCII hexagons for limited terminals
 

@@ -44,7 +44,7 @@ impl App {
         }
         match self.archive().and_then(|a| a.list().into_iter().next()) {
             Some(e) => self.open_mission(&e.id),
-            None => self.screen.log(vec![Seg::new("no mission yet · :mission <request>", Ink::Soft)]),
+            None => self.screen.log(vec![Seg::new("no mission yet · :m <request>", Ink::Soft)]),
         }
     }
 
@@ -72,7 +72,7 @@ impl App {
         };
         let all = a.list();
         if all.is_empty() {
-            self.screen.say("no mission yet · :mission <request>", Ink::Muted);
+            self.screen.say("no mission yet · :m <request>", Ink::Muted);
             return;
         }
         for e in all.iter().take(20) {

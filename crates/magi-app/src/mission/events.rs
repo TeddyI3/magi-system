@@ -18,7 +18,7 @@ impl App {
         }
         if brief.is_empty() {
             self.screen.say(
-                "usage: :mission <request> — the archangels explore, plan, write, test and review it in a copy; you decide",
+                "usage: :m <request> — the archangels explore, plan, write, test and review it in a copy; you decide",
                 Ink::Muted,
             );
             return;
@@ -29,7 +29,7 @@ impl App {
         }
         let magi = brief.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("magi"));
         if magi && !magi_git::toplevel(&cwd).is_some_and(|r| base::is_magi(&r)) {
-            self.screen.say("◆ about magi itself? :base <request> works on its own source", Ink::Muted);
+            self.screen.say("◆ about magi itself? :b <request> works on its own source", Ink::Muted);
         }
         let Some(task) = self.brief_for(&brief, &cwd) else { return };
         self.launch(brief, task.on(asked), asked, cwd);

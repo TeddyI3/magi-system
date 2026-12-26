@@ -285,7 +285,7 @@ fn metatron_tells_who_would_do_what_without_starting_anything() {
         assert!(text.contains(part), "{part} is missing:\n{text}");
     }
     assert!(app.mission.is_none() && copies(state.path()) == 0 && archived(state.path()).is_empty());
-    assert_eq!(app.editor.text(), ":mission write a test note", "Enter starts it");
+    assert_eq!(app.editor.text(), ":m write a test note", "Enter starts it");
     app.on_key(Key::Enter);
     assert!(app.mission.is_some());
     settle(&mut app, ready);
@@ -368,8 +368,8 @@ fn quitting_with_a_mission_open_asks_twice_and_keeps_a_ready_copy() {
     settle(&mut app, |a| a.running.is_none());
     app.on_key(Key::Ctrl('d'));
     assert!(!app.quit, "a command in between takes the warning back");
-    app.on_key(Key::Ctrl('d'));
-    assert!(app.quit);
+    type_line(&mut app, ":q");
+    assert!(app.quit, "`:q` is the same");
     let farewell = app.shutdown();
     assert!(farewell[0].contains("stays in"), "{farewell:?}");
     assert_eq!(copies(state.path()), 1, "a ready mission is not thrown away on leaving");
@@ -439,7 +439,7 @@ fn a_failed_mission_is_archived_too() {
     type_line(&mut app, ":mission fix the login bug");
     settle(&mut app, |a| a.mission.is_none());
     assert!(screen_text(&app).contains("failed"), "{}", screen_text(&app));
-    assert_eq!(app.editor.text(), ":mission fix the login bug");
+    assert_eq!(app.editor.text(), ":m fix the login bug");
     assert_eq!(copies(state.path()), 0);
     let ids = archived(state.path());
     assert!(ids.len() == 1 && ids[0].starts_with("fix_"), "{ids:?}");
@@ -451,7 +451,7 @@ fn a_failed_mission_is_archived_too() {
 fn work_disguised_as_a_question_gets_a_hint() {
     let mut app = demo_app();
     type_line(&mut app, "?? build a web app for notes");
-    assert!(screen_text(&app).contains(":mission"));
+    assert!(screen_text(&app).contains("use :m <request>"));
     settle(&mut app, |a| a.node_state.iter().all(|s| *s == NodeState::Idle));
 }
 
@@ -463,9 +463,9 @@ fn the_command_line_knows_what_enter_will_do() {
         app.mode()
     };
     assert!(matches!(mode("ls -la"), Mode::Command));
-    assert!(matches!(mode("?? why"), Mode::Question));
-    assert!(matches!(mode(":mission x"), Mode::Mission(None)));
-    assert!(matches!(mode(":audit"), Mode::Mission(Some(Course::Audit))));
+    assert!(matches!(mode("?why"), Mode::Question) && matches!(mode("?? why"), Mode::Question));
+    assert!(matches!(mode(":mission x"), Mode::Mission(None)) && matches!(mode(":m x"), Mode::Mission(None)));
+    assert!(matches!(mode(":a"), Mode::Mission(Some(Course::Audit))));
     assert!(matches!(mode(":dispatch x"), Mode::Dispatch));
     assert!(matches!(mode("!rm -rf x"), Mode::Bypass));
     assert!(matches!(mode("rm -rf x"), Mode::Risky(_)));

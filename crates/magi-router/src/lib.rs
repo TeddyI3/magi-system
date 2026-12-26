@@ -32,7 +32,7 @@ pub use wipe::wipes_outside;
 #[derive(Debug, Clone)]
 pub enum Intent {
     Empty,
-    /// `?? question` or `? question`
+    /// `?question`: no command starts with a question mark. `??` too.
     Ask(String),
     /// `!cmd`: direct execution, no check by the council.
     Bypass(String),
@@ -58,15 +58,15 @@ pub fn classify(input: &str) -> Intent {
     if s.is_empty() {
         return Intent::Empty;
     }
-    if let Some(q) = s.strip_prefix("??").or_else(|| s.strip_prefix("? ")) {
-        return Intent::Ask(q.trim().to_string());
+    if let Some(q) = s.strip_prefix('?') {
+        return Intent::Ask(q.trim_start_matches('?').trim().to_string());
     }
+    // As in vim, from the first letter to the whole word: `:m`, `:mis`, `:mission`.
     let after = |word: &str| {
-        s.strip_prefix(word)
-            .filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
-            .map(|r| r.trim().to_string())
+        let (typed, rest) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+        (typed.len() > 1 && word.starts_with(typed)).then(|| rest.trim().to_string())
     };
-    if let Some(brief) = after(":mission").or_else(|| after(":missione")) {
+    if let Some(brief) = after(":missione") {
         return Intent::Mission { brief, course: None };
     }
     for (word, course) in [(":test", Course::Test), (":audit", Course::Audit)] {
@@ -179,7 +179,9 @@ mod tests {
     #[test]
     fn intents() {
         assert!(matches!(classify("?? why?"), Intent::Ask(q) if q == "why?"));
-        assert!(matches!(classify("? hello"), Intent::Ask(_)));
+        for line in ["? hello", "?hello", "??hello"] {
+            assert!(matches!(classify(line), Intent::Ask(q) if q == "hello"), "{line}");
+        }
         assert!(matches!(classify("!rm -rf x"), Intent::Bypass(_)));
         assert!(matches!(classify("   "), Intent::Empty));
         assert!(matches!(classify("rm -rf ./x"), Intent::Shell { risk: Some(_), .. }));
@@ -199,7 +201,26 @@ mod tests {
         assert_eq!(mission(":audit"), ("Audit the security of the whole project".into(), Some(Course::Audit)));
         assert!(matches!(classify(":base"), Intent::Base(r) if r.is_empty()));
         assert!(matches!(classify(":dispatch build it"), Intent::Dispatch(r) if r == "build it"));
-        assert!(matches!(classify(":tests"), Intent::Shell { .. }), "only the whole word");
+        assert!(matches!(classify(":tests"), Intent::Shell { .. }), "nothing after the word");
+    }
+
+    #[test]
+    fn a_letter_is_enough_as_in_vim() {
+        let mission = |line: &str| match classify(line) {
+            Intent::Mission { brief, course } => (brief, course),
+            other => panic!("{line}: {other:?}"),
+        };
+        for line in [":m don't split this", ":mis don't split this", ":mission don't split this"] {
+            assert_eq!(mission(line), ("don't split this".into(), None));
+        }
+        assert_eq!(mission(":t the parser"), ("the parser".into(), Some(Course::Test)));
+        assert_eq!(mission(":a"), mission(":audit"), "alone too");
+        assert!(matches!(classify(":b fix it"), Intent::Base(r) if r == "fix it"));
+        assert!(matches!(classify(":d build it"), Intent::Dispatch(r) if r == "build it"));
+        // The shell's own `:`, the other commands, and what is only like them.
+        for line in [": > log.txt", ":", ":missions", ":angels", ":tx", ":mx y", "m x"] {
+            assert!(matches!(classify(line), Intent::Shell { .. }), "{line}");
+        }
     }
 
     #[test]

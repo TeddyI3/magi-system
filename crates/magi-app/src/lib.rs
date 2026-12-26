@@ -8,7 +8,7 @@
 //! - `input`: keys and submission
 //! - `builtins`: cd, export, unset, :nodes, :angels, :missions, :copy, :help
 //! - `deliberation`: the council's votes
-//! - `questions`: the `??` questions and their answers
+//! - `questions`: the `?` questions and their answers
 //! - `supervision`: SEELE (alarms and rulings)
 //! - [`dispatch`]: Metatron's analysis of who should do what (`:dispatch`)
 //! - [`mission`]: the missions (`:mission`, `:test`, `:audit`, F3, `:missions`) and their archive

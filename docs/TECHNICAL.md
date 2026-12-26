@@ -170,9 +170,9 @@ The router classifies a line without any model.
 | a command with no known risk | the user's shell, at once |
 | a risky command | the vote |
 | `!command` | the user's shell, without the council |
-| `?? question` | one node |
-| `:mission`, `:test`, `:audit`, `:base` | a mission |
-| `:dispatch` | METATRON's analysis alone |
+| `?question` | one node |
+| `:m[ission]`, `:t[est]`, `:a[udit]`, `:b[ase]` | a mission |
+| `:d[ispatch]` | METATRON's analysis alone |
 | a mission that only asks to commit, push or create a remote | the commands to run, no mission |
 
 ### A vote

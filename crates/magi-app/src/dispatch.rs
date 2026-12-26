@@ -71,16 +71,16 @@ fn choice(c: &Choice) -> Row {
     Row::new(segs).hang((HEAD + CELL * c.fits.len()) as u16)
 }
 
-/// The line that starts what was weighed: `audit the login` becomes `:audit the login`.
+/// The line that starts what was weighed: `audit the login` becomes `:a the login`.
 fn start(course: Course, request: &str) -> String {
-    let word = match course {
-        Course::Create => return format!(":mission {request}"),
-        Course::Test => "test",
-        Course::Audit => "audit",
+    let (letter, word) = match course {
+        Course::Create => return format!(":m {request}"),
+        Course::Test => (":t", "test"),
+        Course::Audit => (":a", "audit"),
     };
     let (first, rest) = request.split_once(char::is_whitespace).unwrap_or((request, ""));
     let said = if first.eq_ignore_ascii_case(word) { rest.trim_start() } else { request };
-    format!(":{word} {said}").trim_end().to_string()
+    format!("{letter} {said}").trim_end().to_string()
 }
 
 impl App {
@@ -88,7 +88,7 @@ impl App {
     /// call; the shell stays free meanwhile.
     pub(super) fn dispatch(&mut self, request: String) {
         if request.is_empty() {
-            let text = "usage: :dispatch <request> — who would do what, and why; nothing starts";
+            let text = "usage: :d <request> — who would do what, and why; nothing starts";
             return self.screen.say(text, Ink::Muted);
         }
         if self.git_errand(&request, &self.session.cwd.clone()) {
@@ -126,9 +126,9 @@ mod tests {
 
     #[test]
     fn what_was_weighed_can_be_started() {
-        assert_eq!(start(Course::Create, "add a login"), ":mission add a login");
-        assert_eq!(start(Course::Audit, "Audit the login"), ":audit the login");
-        assert_eq!(start(Course::Audit, "audit"), ":audit");
-        assert_eq!(start(Course::Test, "does the export work?"), ":test does the export work?");
+        assert_eq!(start(Course::Create, "add a login"), ":m add a login");
+        assert_eq!(start(Course::Audit, "Audit the login"), ":a the login");
+        assert_eq!(start(Course::Audit, "audit"), ":a");
+        assert_eq!(start(Course::Test, "does the export work?"), ":t does the export work?");
     }
 }

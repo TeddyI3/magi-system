@@ -3,7 +3,7 @@
 A terminal shell with a **council of three models** under the hood.
 The models are the CLIs you already have installed and logged in to (`claude`, `codex`, `agy`,
 `ollama`, or any other): no APIs, no keys. It works like a normal shell; on top of that you can ask
-the council questions (`??`), dangerous commands are put to a vote before they run, and you can hand
+the council questions (`?`), dangerous commands are put to a vote before they run, and you can hand
 work to a **mission**, to **make** something (`:mission`), **test** it (`:test`) or **audit** its security
 (`:audit`). Six kinds of agents, the **archangels**, do it in a copy of the project, each with the most
 suitable model, and you decide what goes in.
@@ -43,18 +43,21 @@ To change models or behaviour: `cp magi.example.toml ~/.config/magi/magi.toml`.
 | Input | Effect |
 |---|---|
 | a command | runs with `/bin/sh -c`; risky ones go to the council first |
-| `?? question` or Ctrl+Space | the router picks who answers, by complexity |
-| `:mission request` | something to make: the archangels work on it in a copy; then you decide |
-| `:test [what]` | something to try: it is used, its tests are written and run; a report |
-| `:audit [what]` | something to examine for vulnerabilities, without changing it; a report |
-| `:base [request]` | magi works on its own source, from any folder; alone, it learns from its errors |
-| `:dispatch request` | METATRON's analysis alone: who would do it best, and by how much |
+| `?question` or Ctrl+Space | the router picks who answers, by complexity |
+| `:m[ission] request` | something to make: the archangels work on it in a copy; then you decide |
+| `:t[est] [what]` | something to try: it is used, its tests are written and run; a report |
+| `:a[udit] [what]` | something to examine for vulnerabilities, without changing it; a report |
+| `:b[ase] [request]` | magi works on its own source, from any folder; alone, it learns from its errors |
+| `:d[ispatch] request` | METATRON's analysis alone: who would do it best, and by how much |
 | `:copy` or F4 | the text on screen by itself, to select and copy it |
 | `!command` | runs without asking the council |
 | `:missions`, `:missions <id>` | the archived missions; open one again (F3 opens the last) |
 | `:guide`, `:guide approve` | the project's `MAGI.md` and its commands; approve it for the missions |
 | a command of `MAGI.md` | `compile`, `audit core/`: a mission that carries out that section |
 | `:nodes`, `:angels`, `:help` | who sits where; who supplies each archangel; the help page (also F1) |
+
+As in vim, what is in brackets may be left out: `:m fix the login` is `:mission fix the login`, and `:t` or `:a`
+alone take the whole project. `:q` leaves.
 
 The frame of the command line says what Enter will do *while you type*: a question, a mission and of
 which sort, or a command the council will vote on, and why. `→` at the end of the line completes from the history, Tab

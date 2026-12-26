@@ -68,9 +68,9 @@ pub fn banner(app: &mut App, s: &Startup) {
         );
     }
     for (key, what) in [
-        ("?? question", "ask the council"),
-        (":mission work", "the archangels make it in a copy, then you decide"),
-        (":test  :audit", "try something, or look for its holes: a report"),
+        ("? question", "ask the council"),
+        (":m work", "the archangels make it in a copy, then you decide"),
+        (":t  :a", "try something, or look for its holes: a report"),
         ("F1", "everything else"),
     ] {
         screen.push(Row::new(vec![Seg::new(format!("{key:<16}"), Ink::Accent), Seg::new(what, Ink::Soft)]).hang(16));

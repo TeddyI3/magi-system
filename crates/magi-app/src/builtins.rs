@@ -1,6 +1,6 @@
 //! Built-in commands: they only count as a single command. In a compound line
 //! (`cd x && make`) the whole line goes to the shell, as `sh -c` would do.
-//! (`:mission`, `:test`, `:audit` and `:dispatch` do not come through here: the router
+//! (`:m`, `:t`, `:a`, `:b` and `:d` do not come through here: the router
 //! recognises them first, with their text whole. `:missions` does: it lists the archive,
 //! `:missions <id>` opens one.)
 
@@ -23,7 +23,7 @@ impl App {
         };
         let words: Vec<&str> = cmd.words.iter().map(String::as_str).collect();
         match words.as_slice() {
-            ["exit" | "quit" | "logout", ..] => self.request_quit(),
+            ["exit" | "quit" | "logout" | ":q", ..] => self.request_quit(),
             ["clear"] => self.screen.clear(),
             ["cd"] => self.cd("~"),
             ["cd", target] => self.cd(target),
@@ -115,7 +115,7 @@ impl App {
             ]));
         }
         let text = "by skill alone: what the request is about and what is left of the plans may change it; \
-                    :dispatch <request> shows how";
+                    :d <request> shows how";
         self.screen.push(Row::one(text, Ink::Muted).note());
     }
 }

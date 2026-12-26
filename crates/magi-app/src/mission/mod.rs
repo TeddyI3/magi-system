@@ -290,10 +290,10 @@ impl Mission {
     /// The line that asks for it again.
     fn command(&self) -> String {
         let word = match self.asked {
-            Some(Course::Test) => ":test",
-            Some(Course::Audit) => ":audit",
-            _ if magi_mission::base::is_magi(&self.project) => ":base",
-            _ => ":mission",
+            Some(Course::Test) => ":t",
+            Some(Course::Audit) => ":a",
+            _ if magi_mission::base::is_magi(&self.project) => ":b",
+            _ => ":m",
         };
         if self.brief == magi_mission::base::IMPROVE {
             return word.to_string();

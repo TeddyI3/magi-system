@@ -1,4 +1,4 @@
-//! The `??` questions: the plan (who answers, what is redacted) comes from
+//! The `?` questions: the plan (who answers, what is redacted) comes from
 //! [`engine::plan_question`]; the answer is cleaned, shown and, if an alarm fires,
 //! its suggestion is held until SEELE has ruled.
 
@@ -17,7 +17,7 @@ impl App {
             return;
         }
         if magi_router::looks_like_work(&question) {
-            let tip = "  tip: to have code written and reviewed by different nodes, use :mission <request>";
+            let tip = "  tip: to have code written and reviewed by different nodes, use :m <request>";
             self.screen.push(Row::one(tip, Ink::Muted).note());
         }
         let context = self.context();
@@ -102,7 +102,7 @@ impl App {
             }
         }
         let who = plan.responder;
-        self.screen.log(vec![Seg::new("?? → ", Ink::Soft), Seg::new(who.name(), Ink::Who(who))]);
+        self.screen.log(vec![Seg::new("? → ", Ink::Soft), Seg::new(who.name(), Ink::Who(who))]);
     }
 
     pub(super) fn on_answer(

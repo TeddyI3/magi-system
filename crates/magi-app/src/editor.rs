@@ -115,7 +115,7 @@ impl LineEditor {
         self.cursor = self.len();
     }
 
-    /// Adds a prefix (e.g. `?? `) unless it is already there.
+    /// Adds a prefix (e.g. `? `) unless it is already there.
     pub fn prefix(&mut self, p: &str) {
         if !self.text.starts_with(p.trim_end()) {
             self.text.insert_str(0, p);
@@ -207,16 +207,16 @@ mod tests {
     #[test]
     fn prefix_and_history() {
         let mut e = typed("ls");
-        e.prefix("?? ");
-        e.prefix("?? ");
-        assert_eq!(e.text(), "?? ls");
-        assert_eq!(e.submit(), "?? ls");
+        e.prefix("? ");
+        e.prefix("? ");
+        assert_eq!(e.text(), "? ls");
+        assert_eq!(e.submit(), "? ls");
         e.set("pwd");
         e.submit();
         e.history_prev();
         assert_eq!(e.text(), "pwd");
         e.history_prev();
-        assert_eq!(e.text(), "?? ls");
+        assert_eq!(e.text(), "? ls");
         e.history_next();
         e.history_next();
         assert!(e.is_empty());

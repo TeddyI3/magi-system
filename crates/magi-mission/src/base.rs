@@ -34,7 +34,7 @@ pub fn source(cwd: &Path) -> Option<PathBuf> {
 
 /// Why `:base` cannot start.
 pub const NO_SOURCE: &str = "magi's source is not where it was built from: go to its folder first";
-pub const NO_LESSONS: &str = "nothing went wrong in the archived missions: say what to improve, :base <request>";
+pub const NO_LESSONS: &str = "nothing went wrong in the archived missions: say what to improve, :b <request>";
 
 /// One kind of trouble, and the missions that met it.
 #[derive(Debug, Clone, PartialEq, Eq)]

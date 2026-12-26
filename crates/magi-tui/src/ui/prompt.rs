@@ -59,7 +59,10 @@ pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) {
     let room = (inner.width as usize).saturating_sub(prefix + 1);
     let skip = typed.saturating_sub(room);
     if shown.is_empty() && app.running.is_none() {
-        line.push(Span::styled(truncate("a command, ?? a question, :mission :test :audit some work", room), fg(DIM)));
+        line.push(Span::styled(
+            truncate("a command, ? a question, :m to make, :t to test, :a to audit", room),
+            fg(DIM),
+        ));
     } else {
         line.push(Span::styled(skip_width(&shown, skip), fg(TEXT)));
         if let Some(ghost) = app.editor.ghost() {

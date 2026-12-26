@@ -98,7 +98,7 @@ mission as Markdown (the diff as a patch), cleaned with `magi_text::plain` → `
 event loop leaves its screen and `magi_tui::copy::show` prints the text on the terminal's own; `y` sends
 the last answer to the clipboard. Nothing keeps running afterwards.
 
-**A `??` question.** `engine::plan_question` picks who answers (complexity, secrets) and redacts for
+**A `?` question.** `engine::plan_question` picks who answers (complexity, secrets) and redacts for
 the cloud → thread with `engine::answer` → `questions::on_answer` cleans, shows, extracts the
 suggestion (`engine::suggestion`) → `seele::answer_alarms` → if an alarm fires the suggestion is held
 until `seele::review` has ruled.

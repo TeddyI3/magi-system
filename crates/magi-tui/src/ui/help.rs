@@ -9,14 +9,15 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+/// As vim writes its commands: what is in brackets may be left out.
 const TYPE: &[(&str, &str)] = &[
     ("any command", "runs as usual; the risky ones go to the council"),
-    ("?? question", "asks the council (also Ctrl+Space)"),
-    (":mission work", "makes it in a copy of the project; you decide"),
-    (":test [what]", "tries it and runs the tests: a report"),
-    (":audit [what]", "looks for holes, checks each one: a report"),
-    (":base [work]", "magi works on itself; alone, learns from its errors"),
-    (":dispatch work", "who would do it best, and why; starts nothing"),
+    ("? question", "asks the council (also Ctrl+Space)"),
+    (":m[ission] work", "makes it in a copy of the project; you decide"),
+    (":t[est] [what]", "tries it and runs the tests: a report"),
+    (":a[udit] [what]", "looks for holes, checks each one: a report"),
+    (":b[ase] [work]", "magi works on itself; alone, learns from its errors"),
+    (":d[ispatch] work", "who would do it best, and why; starts nothing"),
     (":missions [id]", "every mission so far; with an id, opens one"),
     (":guide [approve]", "the project's MAGI.md and its commands"),
     (":copy", "the text on screen alone, to select and copy"),
@@ -38,7 +39,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Ctrl+L", "clear the screen"),
     ("Ctrl+A Ctrl+E", "start and end of the line"),
     ("Ctrl+W Ctrl+U Ctrl+K", "cut a word, the line, its rest"),
-    ("Ctrl+D", "quit"),
+    ("Ctrl+D  :q", "quit"),
 ];
 
 /// Room for the names of the keys and of the commands.

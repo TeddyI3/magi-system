@@ -149,12 +149,12 @@ fn footer(f: &mut Frame, v: &View, area: Rect) {
     } else if app.running.is_some() {
         &[("Ctrl+C", "interrupt"), ("PgUp PgDn", "scroll"), ("F4", "copy"), ("F2", "council"), ("F3", "mission")]
     } else if app.mission.is_some() {
-        &[("F3", "mission"), ("F1", "help"), ("F4", "copy"), ("F2", "council"), ("??", "ask"), ("Ctrl+D", "quit")]
+        &[("F3", "mission"), ("F1", "help"), ("F4", "copy"), ("F2", "council"), ("?", "ask"), ("Ctrl+D", "quit")]
     } else {
         &[
             ("F1", "help"),
-            ("??", "ask"),
-            (":mission :test :audit", "delegate"),
+            ("?", "ask"),
+            (":m :t :a", "make, test, audit"),
             ("F4", "copy"),
             ("F3", "last mission"),
             ("F2", "council"),
@@ -271,10 +271,10 @@ mod tests {
     fn the_shell_draws_at_every_size() {
         let state = PrivateDir::new().unwrap();
         let mut a = app(&state);
-        assert!(everywhere(&a).contains("a command, ?? a question"));
+        assert!(everywhere(&a).contains("a command, ? a question"));
         a.editor.set("rm -rf ./dist");
         assert!(everywhere(&a).contains("the council will vote · destructive"), "the frame warns while typing");
-        a.editor.set("?? ".to_string() + &"a very long question ".repeat(20));
+        a.editor.set("? ".to_string() + &"a very long question ".repeat(20));
         assert!(everywhere(&a).contains("question for the council"));
         a.editor.clear();
         a.help = true;

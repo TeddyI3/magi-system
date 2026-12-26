@@ -4,16 +4,16 @@
 
 | you type | outside the TUI | what it does | what you get |
 |---|---|---|---|
-| `:mission <request>` | `magi --mission` | makes something: an app, a prototype, a fix, a document | the work in a copy, to apply (`a`), keep (`k`) or discard (`x`) |
-| `:test [what]` | `magi --test` | tries something that exists: Remiel uses it and writes the missing tests, magi runs them | what works and what does not; the new tests, if any, to apply or not |
-| `:audit [what]` | `magi --audit` | examines something that exists for vulnerabilities | the findings, each checked by another model and told once even if two found it; nothing changes |
+| `:m[ission] <request>` | `magi --mission` | makes something: an app, a prototype, a fix, a document | the work in a copy, to apply (`a`), keep (`k`) or discard (`x`) |
+| `:t[est] [what]` | `magi --test` | tries something that exists: Remiel uses it and writes the missing tests, magi runs them | what works and what does not; the new tests, if any, to apply or not |
+| `:a[udit] [what]` | `magi --audit` | examines something that exists for vulnerabilities | the findings, each checked by another model and told once even if two found it; nothing changes |
 
 After `:mission`, METATRON says which of the three it is. `:test` and `:audit` say it outright, and without
 words they are about the whole project. A test or an audit never fixes anything. Once you have read the
 report, ask for a mission that names it: `:mission fix the high ones of aud_261222`. What an archived
 mission found (audit, tests, reviews) comes along, so nobody has to look for it again.
 
-`:base <request>` (`magi --base`) is a mission on magi's own source, from any folder; without words it starts
+`:b[ase] <request>` (`magi --base`) is a mission on magi's own source, from any folder; without words it starts
 from what went wrong in the archived missions.
 
 A request that is only for git (commit, push, create the remote) starts no mission: magi shows the commands
