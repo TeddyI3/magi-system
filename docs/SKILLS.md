@@ -10,7 +10,6 @@ METATRON R&D · create · normal · dev · adds a command with its tests (magi-m
 model          claude opus codex       agy
 plan left      71% (5 h)   85% (week)  92% (week)
 URIEL explores   7           7         ● 9         +2 over BALTHASAR · low effort
-GABRIEL plans  ● 10          7           8         +2 over CASPER · +1 good at dev · medium effort
 MICHAEL writes ● 10          8           –         +2 over BALTHASAR · +1 good at dev · medium effort
 REMIEL tests     5.5       ● 9           –         +3.5 over MELCHIOR · MELCHIOR −3 own code · medium effort
 RAGUEL reviews   –         ● 9           7         +2 over CASPER · medium effort

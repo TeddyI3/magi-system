@@ -87,7 +87,7 @@ A mission is carried out by agents, the **archangels**. Each one is a trade, the
 | Archangel | Trade | May change files? |
 |---|---|---|
 | **Uriel** ウリエル | explores the project and reports what matters | no |
-| **Gabriel** ガブリエル | plans, and splits a large request into parts | no |
+| **Gabriel** ガブリエル | plans a large request and splits it into parts | no |
 | **Michael** ミカエル | writes the code, one part after the other | only in the copy |
 | **Remiel** レミエル | writes the missing tests; magi runs them | only in the copy |
 | **Raguel** ラグエル | reviews: 承認 approves, 修正 asks for changes, 否決 rejects; audits | no |
@@ -97,7 +97,7 @@ A mission is carried out by agents, the **archangels**. Each one is a trade, the
 
 | | Who works | What you get |
 |---|---|---|
-| **make** `:mission` | Uriel explores, Gabriel plans, Michael writes, Remiel tests, Raguel reviews, Raphael fixes | the work, to apply or not |
+| **make** `:mission` | Uriel explores, Michael plans and writes, Remiel tests, Raguel reviews, Raphael fixes; a large request goes through Gabriel first | the work, to apply or not |
 | **test** `:test` | Remiel uses the thing and writes the missing tests, magi runs them, Raguel checks the report | a report: what works, what does not; the new tests, to apply or not. Nothing is fixed |
 | **audit** `:audit` | several Raguels, each on its share: input and injection, access and secrets, setup and surroundings. Then **each one checks what another found** | a report: every finding with its place, how serious it is, the fix, and whether it was confirmed or refuted. Nothing changes |
 
@@ -138,7 +138,6 @@ METATRON R&D · create · normal · dev · adds a command with its tests (magi-m
 model          claude opus codex       agy
 plan left      71% (5 h)   85% (week)  92% (week)
 URIEL explores   7           7         ● 9         +2 over BALTHASAR · low effort
-GABRIEL plans  ● 10          7           8         +2 over CASPER · +1 good at dev · medium effort
 MICHAEL writes ● 10          8           –         +2 over BALTHASAR · +1 good at dev · medium effort
 REMIEL tests     5.5       ● 9           –         +3.5 over MELCHIOR · MELCHIOR −3 own code · medium effort
 RAGUEL reviews   –         ● 9           7         +2 over CASPER · medium effort
@@ -158,8 +157,10 @@ family** than whoever wrote. The numbers, their sources and how to correct them 
 ### How it goes
 
 1. **The size decides how many work**, because every agent uses quota. *Small*: Michael and one Raguel.
-   *Normal*: one agent for each trade. *Large*: several Uriels and Raguels from different models, and a
-   plan in parts. Nobody explores an empty folder, or what an earlier mission has already found.
+   *Normal*: one agent for each trade but Gabriel. *Large*: several Uriels and Raguels from different
+   models, and a plan in parts. Whoever writes plans what is in one piece: a plan apart is one more call,
+   usually to the same model, which then reads the same files again (`[mission] plan` to have it always).
+   Nobody explores an empty folder, or what an earlier mission has already found.
 2. **Who reads works side by side** (Uriel, Raguel), up to `at_once` agents. **Who writes is alone**:
    nobody else writes, or reads files while they change.
 3. They all work on a **copy of the project** (a git worktree in `~/.local/state/magi/missions`),

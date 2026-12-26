@@ -87,6 +87,7 @@ The most important architectural decision is taken here:
 - [x] **METATRON sets the effort**: it reads how hard a request is, apart from how large, and each archangel reasons as long as it deserves. 23 December 2026
 - [x] Errands for git (commit, push, a new remote) recognised before a mission starts, with the commands for the user to run: 3 of the first 24 missions had failed on them. 23 December 2026
 - [x] **magi improves itself** (`:base`): Base Development takes everything about magi; alone, it corrects one cause of what went wrong in its missions, with a test, and the user decides. Its own guards always wake SEELE. 23 December 2026
+- [x] **A plan apart only for a large request**: whoever writes plans the rest too. The two seats usually went to the same model, so Claude handed a plan to Claude and read the same files twice (`[mission] plan` to have it always). 26 December 2026
 - [x] SEELE without refusals: `igorls/gemma-4-12B-it-heretic` Q8_0, measured before it took the place (117 cases: 0 dangers let pass, 0 invalid replies); the old model stays as `magi-seele-stock`. 18 December 2026
 - [x] Less memory around the models: llama-server's prompt cache (up to 8 GiB, filled by a dozen rulings) off with `LLAMA_ARG_CACHE_RAM=0`; same rulings, same speed. 18 December 2026
 - [x] The router judges what a crontab line will run (S29): the jobs handed to `crontab` or written to cron's files are judged like typed commands. 18 December 2026

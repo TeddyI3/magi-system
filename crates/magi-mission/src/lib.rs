@@ -510,7 +510,7 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(verdicts, [Verdict::Changes, Verdict::Approve]);
         use Angel::*;
-        assert_eq!(sent, [Uriel, Gabriel, Michael, Remiel, Raguel, Raphael, Raguel], "each in its turn");
+        assert_eq!(sent, [Uriel, Michael, Remiel, Raguel, Raphael, Raguel], "each in its turn");
         assert_eq!((report.findings.len(), report.said.len()), (1, 2));
         let runs = events.iter().filter(|e| matches!(e, Event::Running(_))).count();
         assert_eq!(runs, 2, "after the fix magi runs the same tests again, without asking anybody");

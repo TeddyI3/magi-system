@@ -21,9 +21,9 @@ use std::sync::atomic::AtomicBool;
 pub enum Size {
     /// A small, obvious change or a quick prototype: Michael writes, one Raguel reviews.
     Small,
-    /// One Uriel, a plan in one piece, tests, one Raguel.
+    /// One Uriel, Michael, tests, one Raguel.
     Normal,
-    /// As many as `[angels]` allows, and a plan that can be split.
+    /// As many as `[angels]` allows, and a plan by Gabriel, which can be split.
     Large,
 }
 

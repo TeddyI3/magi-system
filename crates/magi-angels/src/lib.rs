@@ -106,7 +106,7 @@ pub fn persona(angel: Angel) -> &'static str {
 pub struct Crew {
     /// The scouts. Empty when the request needs no exploration.
     pub uriel: Vec<Agent>,
-    /// `None` when the request is small enough to go straight to the code.
+    /// `None` when whoever writes plans the work too: every request that is not large.
     pub gabriel: Option<Agent>,
     /// `None` when nothing is written: a test, an audit.
     pub michael: Option<Agent>,

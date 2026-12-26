@@ -172,9 +172,7 @@ fn plan(m: &Mission, width: usize) -> Lines {
     let Some(p) = &m.plan else {
         let why = match &m.casting {
             Some(c) if c.crew.michael.is_none() => "Nothing is written here: there is no plan.",
-            Some(c) if c.crew.gabriel.is_none() => {
-                "The request is small: it went straight to the writer, without a plan."
-            }
+            Some(c) if c.crew.gabriel.is_none() => "The request went straight to the writer, who plans it too.",
             _ if m.stage <= Stage::Planning => "The plan appears here as soon as Gabriel is done.",
             _ => "There is no plan: the writer worked from the request.",
         };

@@ -2,8 +2,9 @@
 //! every node for every archangel ([`crate::advantage`]), and the size decides how many
 //! agents are worth their quota.
 //!
-//! - to create: Uriel explores, Gabriel plans, Michael writes, Remiel tests, Raguel
-//!   reviews, Raphael (whoever wrote) fixes; a small request gets only Michael and Raguel;
+//! - to create: Uriel explores, Michael plans and writes, Remiel tests, Raguel reviews,
+//!   Raphael (whoever wrote) fixes; a small request gets only Michael and Raguel, a large
+//!   one also a Gabriel, who plans it and splits it into parts;
 //! - to test: Remiel leads, and on more than a small request a Raguel checks the report;
 //! - to audit: several Raguels of different families, who then check each other's findings.
 
@@ -108,7 +109,9 @@ fn settle(s: &Scales, course: Course, size: Size) -> Result<(Crew, Vec<Choice>),
         Course::Create => {
             let scouts = if large { a.scouts } else { a.scouts.min(1) };
             crew.uriel = give(Angel::Uriel, if small { 0 } else { scouts.into() }, &[]);
-            let plans = s.cfg.mission.plan.unwrap_or(!small);
+            // Work in one piece is planned by whoever writes it: a separate plan is one more
+            // call, usually to the same model, which then reads the same files again.
+            let plans = s.cfg.mission.plan.unwrap_or(large);
             crew.gabriel = give(Angel::Gabriel, plans.into(), &[]).pop();
             let michael = give(Angel::Michael, 1, &[]).pop().ok_or(NO_WRITER)?;
             let raphael = match s.cfg.angels.raphael {
@@ -239,12 +242,11 @@ pub(crate) mod tests {
     fn each_trade_goes_to_whoever_has_the_advantage() {
         let c = Case::new(Kind::Dev).crew(Course::Create, Size::Normal);
         assert_eq!(ids(&c.uriel), [Casper]);
-        assert_eq!(
-            (who(&c.gabriel), who(&c.michael), who(&c.raphael)),
-            (Some(Melchior), Some(Melchior), Some(Melchior))
-        );
+        assert_eq!((who(&c.gabriel), who(&c.michael), who(&c.raphael)), (None, Some(Melchior), Some(Melchior)));
         assert_eq!((who(&c.remiel), ids(&c.raguel)), (Some(Balthasar), vec![Balthasar]));
         assert!(!c.same_family());
+        let large = Case::new(Kind::Dev).crew(Course::Create, Size::Large);
+        assert_eq!(who(&large.gabriel), Some(Melchior), "work in several parts is planned first");
     }
 
     #[test]
@@ -280,6 +282,7 @@ pub(crate) mod tests {
         let skill = |n| Skill { plan: n, code: n, review: n, ..Default::default() };
         case.cfg.skills.insert("agy".into(), skill(10));
         case.cfg.skills.insert("codex".into(), skill(1));
+        case.cfg.mission.plan = Some(true);
         let (crew, choices) = case.settle(Course::Create, Size::Normal).unwrap();
         assert_eq!((who(&crew.gabriel), who(&crew.michael)), (Some(Casper), Some(Melchior)), "agy plans, never writes");
         assert_eq!(ids(&crew.raguel), [Casper], "claude does not review claude");
@@ -296,13 +299,15 @@ pub(crate) mod tests {
         };
         let mut case = Case::new(Kind::Dev);
         assert_eq!(count(Size::Small, &case), (0, false, false, 1, 1));
-        assert_eq!(count(Size::Normal, &case), (1, true, true, 1, 1));
+        assert_eq!(count(Size::Normal, &case), (1, false, true, 1, 1), "whoever writes it plans it");
         assert_eq!(count(Size::Large, &case), (2, true, true, 2, 3));
         case.cfg.angels.scouts = 0;
         case.cfg.angels.tests = false;
         case.cfg.angels.reviewers = 1;
         case.cfg.mission.plan = Some(false);
         assert_eq!(count(Size::Large, &case), (0, false, false, 1, 3));
+        case.cfg.mission.plan = Some(true);
+        assert_eq!(count(Size::Small, &case), (0, true, false, 1, 1), "a plan apart, for who wants it");
     }
 
     #[test]
@@ -313,10 +318,9 @@ pub(crate) mod tests {
             let request =
                 Request { text: "an app for recipes", project: "0 files", asked: None, explored, itself: false };
             let c = cast(&request, &nodes, &cfg, &choir, &AtomicBool::new(false)).unwrap();
-            (c.crew.uriel.len(), c.analysis.choices.iter().any(|x| x.angel == Angel::Uriel), c.crew.gabriel.is_some())
+            (c.crew.uriel.len(), c.analysis.choices.iter().any(|x| x.angel == Angel::Uriel))
         };
-        assert_eq!(scouts(false), (1, true, true));
-        assert_eq!(scouts(true), (0, false, true), "the plan is still worth it");
+        assert_eq!((scouts(false), scouts(true)), ((1, true), (0, false)));
     }
 
     #[test]
@@ -380,6 +384,7 @@ pub(crate) mod tests {
     fn the_table_shows_scores_plans_and_reasons() {
         let mut case = Case::new(Kind::Dev);
         case.quotas = left([71, 85, 92]);
+        case.cfg.mission.plan = Some(true);
         let choir = Choir::demo();
         let scales = Scales {
             nodes: &case.nodes,

@@ -164,11 +164,11 @@ fn a_mission_waits_for_the_user_and_then_applies() {
     settle(&mut app, ready);
     let m = app.mission.as_ref().unwrap();
     assert!(m.report.as_ref().unwrap().clean_approval());
-    assert!(m.plan.is_some() && m.casting.is_some(), "roles and plan come before the code");
+    assert!(m.casting.is_some() && !m.findings.is_empty(), "who works and what is there come before the code");
     assert_eq!(m.round, 2, "the demo reviewer asks for a change, the writer fixes it");
     assert!(m.timeline.iter().any(|e| e.row.text().contains("asks for changes")));
     assert_eq!(m.tab, Tab::Review, "the page follows the mission");
-    assert!(m.at_work().next().is_none() && m.agents.len() == 7, "two rounds of agents, all back");
+    assert!(m.at_work().next().is_none() && m.agents.len() == 6, "two rounds of agents, all back");
     assert!(m.agents.iter().any(|a| a.angel == Angel::Raphael), "Raphael fixed what Raguel found");
     assert!(!m.diff.is_empty());
     assert!(!project.file("MISSION-DEMO.md").exists(), "nothing in the project before the yes");
@@ -280,7 +280,7 @@ fn metatron_tells_who_would_do_what_without_starting_anything() {
     settle(&mut app, |a| !a.editor.is_empty());
     let text = screen_text(&app);
     for part in
-        ["METATRON Combat · create · normal", "MELCHIOR-1", "GABRIEL plans", "MICHAEL writes", "RAGUEL reviews", "● "]
+        ["METATRON Combat · create · normal", "MELCHIOR-1", "URIEL explores", "MICHAEL writes", "RAGUEL reviews", "● "]
     {
         assert!(text.contains(part), "{part} is missing:\n{text}");
     }
@@ -412,7 +412,7 @@ fn every_mission_is_archived_and_opens_again() {
     app.on_key(Key::F(3));
     let m = app.shown().expect("the last mission opens");
     assert_eq!((m.name.as_deref(), m.closed.as_deref()), (Some(name.as_str()), Some("discarded")));
-    assert!(m.plan.is_some() && !m.diff.is_empty());
+    assert!(!m.findings.is_empty() && !m.diff.is_empty());
     app.on_key(Key::Char('a'));
     app.on_key(Key::Char('6'));
     assert_eq!(app.shown().unwrap().tab, Tab::Diff, "the pages move, nothing else");

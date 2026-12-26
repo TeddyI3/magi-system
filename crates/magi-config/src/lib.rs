@@ -297,7 +297,7 @@ impl Default for MetatronConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MissionConfig {
-    /// Plan before writing: always, never, or (unset) when Metatron thinks it helps.
+    /// A plan apart, before writing: always, never, or (unset) only for a large request.
     pub plan: Option<bool>,
     /// Writing → review rounds at most (1 = no fixes; 5 at most).
     pub rounds: u8,

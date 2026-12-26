@@ -119,8 +119,8 @@ archangels get the request and the guide, Metatron and SEELE a short form) → t
    every archangel, and the winners are the crew (no Uriel when `Request::explored`: the folder is empty, or
    the request names an earlier mission, whose results come along);
 2. **to make**: the Uriels read the copy side by side (`Host::together`, `Tools::Read`), each with its own
-   focus, and return a `Finding`; Gabriel returns a `Plan` of one or more parts; Michael works in the copy
-   with `Tools::Edit`, one part after the other, while a second thread sends the changed files
+   focus, and return a `Finding`; on a large request Gabriel returns a `Plan` of one or more parts; Michael
+   works in the copy with `Tools::Edit`, one part after the other, while a second thread sends the changed files
    (`Event::Files`); Remiel writes the missing tests and says how to run them, `bench` runs them and the
    result goes in the `Trial`; the Raguels review the same `Snapshot` side by side. If something that matters
    is wrong (`Trial::to_fix`) or the strictest `Review` is not an approval, Raphael fixes, and only what

@@ -122,7 +122,7 @@ A trade each, given anew to the best node for every mission. Defaults for a deve
 | Archangel | Trade | Files | Usual model | Effort: easy / medium / hard | Longest wait |
 |---|---|---|---|---|---|
 | URIEL | explores | reads | agy | low / low / medium | 240 s |
-| GABRIEL | plans | reads | claude opus | low / medium / high | 900 s |
+| GABRIEL | plans a large request | reads | claude opus | low / medium / high | 900 s |
 | MICHAEL | writes | **writes** | claude opus | low / medium / high | 900 s |
 | RAPHAEL | fixes (whoever wrote) | **writes** | claude opus | medium / medium / high | 900 s |
 | REMIEL | tests | **writes** | codex | low / medium / high | 900 s |
@@ -208,7 +208,7 @@ sequenceDiagram
     M->>T: what is it for, how large, which kind?
     T-->>M: unit, size, kind, difficulty
     M->>M: skills, plans left, difficulty: the crew and its effort
-    M->>A: URIEL explores, GABRIEL plans
+    M->>A: URIEL explores (GABRIEL plans, if it is large)
     M->>A: MICHAEL writes in the copy
     M->>A: REMIEL adds tests
     M->>M: runs the tests in a cage
@@ -228,7 +228,7 @@ Who is called depends on the use and the size:
 
 | | small | normal | large |
 |---|---|---|---|
-| **create** | Michael, 1 Raguel | + 1 Uriel, Gabriel, Remiel | up to 2 Uriels, 3 parts, 2 Raguels |
+| **create** | Michael, 1 Raguel | + 1 Uriel, Remiel | + Gabriel; up to 2 Uriels, 3 parts, 2 Raguels |
 | **test** | Remiel | + 1 Raguel | + 1 Uriel |
 | **audit** | up to 2 Raguels | up to 2 Raguels | up to 3 Raguels |
 

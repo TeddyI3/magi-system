@@ -207,6 +207,7 @@ mod tests {
     fn app(state: &PrivateDir) -> App {
         let mut cfg = Config::default();
         cfg.mission.dir = Some(state.path().to_path_buf());
+        cfg.mission.plan = Some(true); // so that no page is empty
         let timeout = Duration::from_secs(5);
         let nodes =
             NodeId::ALL.map(|id| Node { id, backend: Backend::Mock, effort: "low".into(), timeout, isolate: true });

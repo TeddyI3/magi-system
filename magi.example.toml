@@ -64,7 +64,7 @@ backend = "claude:haiku"
 # fires, and nothing enters the project without your yes (never as a commit). A mission
 # creates something, tests something (:test) or audits something without changing it (:audit).
 [mission]
-# plan = true           # always plan; false: never; unset: unless the request is small
+# plan = true           # a plan apart by gabriel: always; false: never; unset: only on a large request
 rounds = 2              # rounds of writing, tests and review at most (1 = no fixes)
 effort = "auto"         # reasoning effort of the archangels: METATRON reads how hard the request is;
                         # low, medium, high…: the same for every request (uriel uses a low one)
@@ -79,13 +79,13 @@ timeout_secs = 900      # longest wait for each agent (uriel: 240 at most)
 # folder too, so it can only explore, plan and review.
 [angels]
 uriel = "auto"     # explores the project; several on a large request, side by side
-gabriel = "auto"   # plans, and splits a large request into parts
-michael = "auto"   # writes the code
+gabriel = "auto"   # plans a large request and splits it into parts ([mission] plan: every request)
+michael = "auto"   # writes the code, and plans it when there is no gabriel
 raphael = "auto"   # fixes what tests and reviews found (whoever wrote, unless you name another)
 remiel = "auto"    # writes the missing tests and tries them (magi runs them again, in its cage)
 raguel = "auto"    # reviews; from another family than whoever wrote, if there is one
 # How many, at most. Every agent uses quota: a small request gets only michael and raguel, a
-# normal one a single agent for each trade, a large one as many as these allow.
+# normal one a single agent for each trade but gabriel, a large one as many as these allow.
 at_once = 3        # agents at work at the same moment (1–6); only one of them writes
 scouts = 2         # uriels on a large request (0–3)
 reviewers = 2      # raguels on a large request (1–2)
