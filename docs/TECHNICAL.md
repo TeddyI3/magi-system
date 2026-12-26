@@ -236,7 +236,9 @@ Who is called depends on the use and the size:
 - In an *audit* each finding is checked by another auditor, and the files do not change.
 - If the tests fail, magi runs them on the project as it was, to tell an old failure from a new one.
 - Uriel is not called when the folder is empty or the request names an earlier mission.
-- The agents exchange short facts, one a line, and each gets only what it needs.
+- The agents exchange short facts, one a line, and each gets only what it needs. They write in English whatever
+  language the request is in; the request goes along as the user wrote it. The tests run with their messages in
+  English too.
 - Whoever takes over the work (Raphael, the Michael of the next part, the stand-in) gets a **note**: where the files
   changed, what whoever left says about it, which lines to open first. The reviewers do not.
 

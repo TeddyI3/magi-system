@@ -41,8 +41,8 @@ const DELIVER: &str = "The user can apply only file changes in this folder. If a
 
 /// The reply of whoever changes the files. The user reads it in the report, and whoever
 /// takes over the work finds it in the note ([`crate::note`]): only what the diff does not show.
-const SUMMARY: &str = "When you are done reply with at most 5 short lines in English, one for each of these labels, \
-     without those that have nothing to say:\n\
+const SUMMARY: &str = "When you are done reply with at most 5 short lines, always in English, whatever language the \
+     request is in, one for each of these labels, without those that have nothing to say:\n\
      did: what you did and how to try it\n\
      why: the choices that the code does not explain\n\
      dropped: what you tried or ruled out, and why\n\
@@ -442,6 +442,22 @@ mod tests {
 
     fn codex(angel: Angel) -> Agent {
         agent(angel, Backend::Codex { model: None })
+    }
+
+    #[test]
+    fn everybody_writes_in_english() {
+        for system in [
+            explore_system(&claude(Angel::Uriel), "x"),
+            plan_system(&claude(Angel::Gabriel), 1),
+            write_system(&claude(Angel::Michael), false, true),
+            fix_system(&claude(Angel::Raphael)),
+            test_system(&claude(Angel::Remiel), Course::Create, ""),
+            review_system(&codex(Angel::Raguel), &claude(Angel::Michael), Course::Create),
+            audit_system(&codex(Angel::Raguel), "x", false),
+            check_system(&codex(Angel::Raguel), false),
+        ] {
+            assert!(system.contains("lways in English, whatever language the request is in"), "{system}");
+        }
     }
 
     #[test]

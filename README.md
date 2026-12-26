@@ -192,8 +192,9 @@ mission. The rest is each CLI's own prompt and the files it reads.
 for a failed CLI do not start from nothing. They get a note: where the files changed, what cannot be seen
 in the code (why, what was ruled out, what is left, what is not sure) and which lines to open first. magi writes
 the facts, from the diff and from the places that issues and tests name; the words are those of whoever leaves,
-in the reply it gives anyway, so no call is made for it. The reviewers do not get it: they judge the work, not
-the reasons of whoever did it.
+in the reply it gives anyway, so no call is made for it. It is always in English, like everything the archangels
+write to each other, whatever language you ask in; your request goes along as you wrote it. The reviewers do not
+get the note: they judge the work, not the reasons of whoever did it.
 
 The mission has six pages (activity, angels with METATRON's table, plan, files, review, diff: keys 1–6)
 and goes on if you hide it with Esc.

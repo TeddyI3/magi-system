@@ -1,6 +1,7 @@
 //! The language the archangels speak to each other: one fact a line, no prose. Every word
 //! they exchange is read by a model that pays for it, often more than once, so what one
-//! writes is what the next one reads, without wrapping:
+//! writes is what the next one reads, without wrapping, and in one language: English,
+//! whatever the user wrote the request in.
 //!
 //! - `src/auth.rs:12 login(): checks the password`: a place and what is there;
 //! - `H src/auth.rs:40 empty password accepted -> reject it`: how serious (H, M, L), the
@@ -12,8 +13,9 @@ use crate::review::{Issue, Severity};
 use magi_text as text;
 
 /// Told to everybody: how to write for the others.
-pub(crate) const TERSE: &str = "Other agents read your reply, not people: telegraphic English, one fact per item, \
-     exact names and path:line instead of descriptions; no greetings, no restating the request, nothing obvious.";
+pub(crate) const TERSE: &str = "Other agents read your reply, not people. Always in English, whatever language the \
+     request is in: telegraphic, one fact per item, exact names and path:line instead of descriptions; no greetings, \
+     no restating the request, nothing obvious.";
 
 /// Splits `path:line rest` into its three pieces. Without a place at the start the whole
 /// text is the rest.

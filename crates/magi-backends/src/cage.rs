@@ -131,8 +131,14 @@ pub fn run_in(
         })
         .collect();
     argv.splice(end..end, lent);
-    // Leftovers of running (Python's bytecode) would end up in the diff as if written.
-    let job = Job::new(&argv, folder, timeout).env("TMPDIR", "/tmp").env("PYTHONDONTWRITEBYTECODE", "1").cancel(cancel);
+    let job = Job::new(&argv, folder, timeout)
+        .env("TMPDIR", "/tmp")
+        // Leftovers of running (Python's bytecode) would end up in the diff as if written.
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        // What is printed is read by the agents, and by magi to tell why something could not
+        // run: in English on every system. Only the messages: the rest of the locale stays.
+        .env("LANGUAGE", "en")
+        .cancel(cancel);
     run(&job)
 }
 
@@ -209,6 +215,16 @@ mod tests {
         assert_eq!(o.stdout.split_whitespace().collect::<Vec<_>>(), ["1", "0"], "{}", o.stderr);
         assert!(!Path::new("/tmp/mine").exists(), "its /tmp is not the real one");
         assert!(leaves_the_cage("GITHUB_TOKEN") && leaves_the_cage("ssh_auth_sock") && !leaves_the_cage("PATH"));
+    }
+
+    #[test]
+    fn messages_are_in_english_whatever_the_system_speaks() {
+        if !works() {
+            return;
+        }
+        let folder = PrivateDir::new().unwrap();
+        let o = run_in(folder.path(), &[], &[], "echo $LANGUAGE", Duration::from_secs(20), None).unwrap();
+        assert_eq!(o.stdout.trim(), "en", "{}", o.stderr);
     }
 
     #[test]
