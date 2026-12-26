@@ -384,7 +384,7 @@ impl Flow<'_> {
                     },
                     &fence,
                 );
-                prompts::write_system(&a, r.crew.remiel.is_some())
+                prompts::write_system(&a, r.plan.is_some(), r.crew.remiel.is_some())
             });
             self.check_stop()?;
             match written {

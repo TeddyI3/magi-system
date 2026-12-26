@@ -46,7 +46,7 @@ const SUMMARY: &str = "When you are done reply with at most 5 short lines in Eng
      did: what you did and how to try it\n\
      why: the choices that the code does not explain\n\
      dropped: what you tried or ruled out, and why\n\
-     left: what is still to do, with path:line\n\
+     left: what is needed and you could not do, with path:line\n\
      unknown: what you are not sure of\n\
      No list of files and no code: magi shows the diff.";
 
@@ -109,7 +109,15 @@ pub(crate) fn plan_request(brief: &str, files: &str, findings: &str, fence: &Fen
     format!("User's request:\n{brief}\n\nProject: {files}{}", found(findings, fence))
 }
 
-pub(crate) fn write_system(a: &Agent, tester: bool) -> String {
+/// `planned`: somebody designed the work already. Otherwise whoever writes is asked for what
+/// a plan would have thought of.
+pub(crate) fn write_system(a: &Agent, planned: bool, tester: bool) -> String {
+    let design = if planned {
+        ""
+    } else {
+        "Nobody planned this work: design it before you write. Find every place it touches (code, messages, help, \
+         docs) and the inputs that would break it, and do it all now: what you only report, nobody does after you.\n"
+    };
     let tests = if tester {
         "REMIEL writes the missing tests after you: keep the existing ones valid, do not write new ones."
     } else {
@@ -118,7 +126,7 @@ pub(crate) fn write_system(a: &Agent, tester: bool) -> String {
     format!(
         "{persona}\n\
          You carry out a request. A reviewer from another model family checks your work. {rules}\n\
-         {DELIVER}\n{tests}\n{SUMMARY} {rule}",
+         {DELIVER}\n{design}{tests}\n{SUMMARY} {rule}",
         persona = persona(a.angel),
         rules = rules(a),
         rule = fence::RULE
@@ -439,7 +447,7 @@ mod tests {
     #[test]
     fn whoever_writes_knows_its_limits() {
         for (angel, system) in [
-            (Angel::Michael, write_system(&claude(Angel::Michael), false)),
+            (Angel::Michael, write_system(&claude(Angel::Michael), false, false)),
             (Angel::Raphael, fix_system(&claude(Angel::Raphael))),
             (Angel::Remiel, test_system(&claude(Angel::Remiel), Course::Create, "")),
             (Angel::Remiel, test_system(&claude(Angel::Remiel), Course::Test, "")),
@@ -447,7 +455,10 @@ mod tests {
             assert!(system.contains(angel.name()) && system.contains("do not commit"));
             assert!(system.contains("you have no shell") && !system.contains("Try them yourself"), "{angel:?}");
         }
-        assert!(write_system(&codex(Angel::Michael), true).contains("a sandbox, without network"));
+        assert!(write_system(&codex(Angel::Michael), true, true).contains("a sandbox, without network"));
+        let design =
+            |planned| write_system(&claude(Angel::Michael), planned, true).contains("design it before you write");
+        assert!(design(false) && !design(true), "without a Gabriel the design is Michael's too");
         let tester = codex(Angel::Remiel);
         assert!(test_system(&tester, Course::Create, "").contains("Try them yourself first"));
         let lent = test_system(&tester, Course::Create, "node_modules");
@@ -458,7 +469,7 @@ mod tests {
     fn a_written_answer_goes_in_a_file_and_no_change_is_still_allowed() {
         for a in [claude(Angel::Michael), codex(Angel::Michael)] {
             for tester in [false, true] {
-                let system = write_system(&a, tester);
+                let system = write_system(&a, false, tester);
                 assert!(system.contains("answer, write it in full in a file here"), "{system}");
                 assert!(system.contains("no change is needed") && system.contains("change nothing and say why"));
                 assert!(system.contains("Never create a file just to show a change"), "{system}");
