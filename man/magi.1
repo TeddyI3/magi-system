@@ -1,0 +1,302 @@
+.\" The manual of magi: `man -l man/magi.1` reads it from here.
+.\" A test in crates/magi/src/main.rs wants every option of `magi --help` and every
+.\" command of the shell in it, written as they are there.
+.TH MAGI 1 2026-12-26 "magi 0.1.0" "User Commands"
+.SH NAME
+magi \- a shell with a council of three models
+.SH SYNOPSIS
+.B magi
+.br
+.B magi
+.I option
+.RI [ text ]
+.SH DESCRIPTION
+.B magi
+is a terminal shell that works like any other.
+On top of that you can ask it a question, a dangerous command is put to the vote of three models before it runs, and
+you can hand work to a
+.IR mission :
+agents carry it out in a copy of the project, and you decide what goes in.
+.P
+The models are the command line programs you already have
+.RB ( claude ", " codex ", " agy ", " ollama ,
+or any other), each with the login it has; the variables with API keys are taken out of their environment, so that they
+never switch to paying per token.
+With none of them installed magi starts in demo mode, with fixed local rules.
+.SH OPTIONS
+Without options the shell starts.
+The first argument says what to do, the rest is its text, quoted or not.
+.TP
+\fB\-\-mission\fR \fIWORK\fR
+Something to make.
+The archangels explore, write, test and review it in a copy of the project; a large request is planned first.
+Then a line decides:
+.B a
+applies the work,
+.B !\&
+applies it although it was not approved,
+.B x
+discards it, Enter keeps the copy.
+Nothing is ever committed.
+.TP
+\fB\-\-test\fR [\fIWHAT\fR]
+Something to try: it is used, the missing tests are written and all of them run.
+The answer is a report in Markdown; nothing is fixed.
+Without words, the whole project.
+.TP
+\fB\-\-audit\fR [\fIWHAT\fR]
+Something to examine for vulnerabilities: a report, each finding checked by another model.
+Nothing changes.
+Without words, the whole project.
+.TP
+\fB\-\-base\fR [\fIWORK\fR]
+A mission on magi's own source, from any folder.
+Without words it starts from what went wrong in the archived missions.
+.TP
+\fB\-\-dispatch\fR \fIWORK\fR
+Who would do it best, and why. Nothing starts.
+.TP
+\fB\-\-missions\fR [\fIID\fR]
+The archived missions, the newest first.
+With an id
+.RB ( dev_261218 )
+the report of that one.
+.TP
+\fB\-\-ask\fR \fIQUESTION\fR
+Asks the council and exits.
+.TP
+\fB\-\-vote\fR \fICOMMAND\fR
+Has the council vote on a command and exits.
+The command is never run.
+.TP
+\fB\-\-nodes\fR
+The programs found, who sits where and who supplies each archangel.
+.TP
+\fB\-\-guide\fR
+The project's guide
+.RB ( MAGI.md ):
+its commands, and whether it is approved.
+.TP
+\fB\-\-guide approve\fR
+Approves the guide as it is: every model of a mission follows it.
+A guide that changes has to be approved again.
+.TP
+\fB\-\-help\fR, \fB\-h\fR
+The options, in short.
+.TP
+\fB\-\-version\fR, \fB\-V\fR
+The version.
+.SH WHAT YOU TYPE
+The frame of the command line says what Enter will do, while you type.
+.TP
+any command
+Runs with
+.B /bin/sh
+(or the
+.I shell
+of the configuration); a risky one goes to the council first
+.RB ( "THE VOTE" ).
+.TP
+\fB?\fR \fIquestion\fR
+Asks the council; one model answers, chosen by how hard the question is.
+A command it suggests is put on the line by Tab, never run.
+.TP
+\fB!\fR\fIcommand\fR
+Runs without asking the council.
+.P
+As in
+.BR vim (1),
+what is in brackets may be left out:
+.B :m fix the login
+is
+.BR ":mission fix the login" .
+A colon opens the list of the commands, and each letter shortens it.
+.TP
+\fB:m\fR[\fBission\fR] \fIwork\fR
+Something to make, as with
+.BR \-\-mission .
+.TP
+\fB:t\fR[\fBest\fR] [\fIwhat\fR]
+Something to try.
+Alone, the whole project.
+.TP
+\fB:a\fR[\fBudit\fR] [\fIwhat\fR]
+Something to examine for vulnerabilities.
+Alone, the whole project.
+.TP
+\fB:b\fR[\fBase\fR] [\fIwork\fR]
+magi works on itself.
+Alone, on what went wrong so far.
+.TP
+\fB:d\fR[\fBispatch\fR] \fIwork\fR
+Who would do it best, and why.
+Nothing starts; one Enter does.
+.TP
+\fB:missions\fR [\fIid\fR]
+The archived missions; with an id, opens that one.
+.TP
+\fB:guide\fR [\fBapprove\fR]
+The project's guide and its commands; approves it.
+.TP
+\fB:copy\fR
+The text on screen alone, to select and copy.
+.TP
+\fB:nodes\fR
+Who sits where.
+.TP
+\fB:angels\fR
+Who does which job.
+.TP
+\fB:h\fR[\fBelp\fR]
+All that you can type, and the keys.
+.TP
+\fB:q\fR
+Leaves.
+With a mission open it asks to be repeated.
+.P
+.BR cd ,
+.BR export ,
+.BR unset ,
+.B clear
+and
+.B exit
+are handled by magi itself.
+Full-screen programs get the real terminal.
+.SH KEYS
+.TP
+.B F1
+Help.
+.TP
+.B F2
+Shows or hides the council.
+.TP
+.B F3
+Opens the mission at work, or the last one.
+.TP
+.B F4
+The text on screen alone, to select and copy;
+.B y
+there sends it to the clipboard.
+.TP
+.B Tab
+Takes the suggested command.
+.TP
+.B Right
+At the end of the line, completes it from the history.
+.TP
+.BR Up ", " Down
+The history.
+.TP
+.BR PgUp ", " PgDn
+Scroll.
+.TP
+.B Ctrl+Space
+Makes a question of the line.
+.TP
+.B Ctrl+C
+Interrupts the command that is running, or clears the line.
+.TP
+.B Ctrl+D
+Leaves.
+.P
+.BR Ctrl+A ,
+.BR Ctrl+E ,
+.BR Ctrl+W ,
+.BR Ctrl+U ,
+.B Ctrl+K
+and
+.B Ctrl+L
+do what they do in other shells.
+.SS On a mission
+.BR 1 \(en 6 ,
+Tab and the arrows turn the pages and scroll them.
+When the work is ready
+.B a
+applies it,
+.B !\&
+applies it although it was not approved,
+.B k
+keeps the copy;
+.B x
+pressed twice discards it, or stops a mission that is still at work.
+Esc goes back to the shell, and the mission goes on.
+.SH THE VOTE
+A destructive command (it stays in the project:
+.BR "rm \-r" ,
+.BR "git reset \-\-hard" )
+takes two approvals out of three; an irreversible one (outside the project, or
+.BR sudo ,
+.BR dd ,
+.BR "git push \-\-force" )
+takes all three.
+Even then it runs by itself only if SEELE, who watches over the council, has nothing against it.
+Once they have voted,
+.B y
+runs the command anyway,
+.B s
+puts the safer version on the line, to be read before Enter, and Esc cancels.
+.P
+The vote is a net against mistakes, not a sandbox: a command that is approved has all your rights.
+.SH EXIT STATUS
+.TP
+.B 0
+What was asked was done.
+A mission whose work you discard has ended well too.
+.TP
+.B 1
+It was not, or the options were wrong.
+.TP
+.B 130
+A second signal stopped it at once, or the only one if it came at the final question of a mission.
+.SH ENVIRONMENT
+.TP
+.B MAGI_CONFIG
+The configuration file to read first.
+.TP
+.BR XDG_CONFIG_HOME ", " XDG_STATE_HOME
+Absolute paths that take the place of
+.I ~/.config
+and
+.IR ~/.local/state .
+.SH FILES
+.TP
+.I ~/.config/magi/magi.toml
+The configuration.
+.I magi.example.toml
+in the source has every key, explained.
+One in the current folder is never read.
+.TP
+.I MAGI.md
+The project's guide: what every model of a mission has to know, and commands of its own.
+It counts only once it is approved.
+.TP
+.I ~/.local/state/magi/archive
+Every mission, once it is over:
+.IR report.md ,
+.I diff.patch
+and
+.IR mission.json .
+.TP
+.I ~/.local/state/magi/missions
+The copies missions work on.
+.SH NOTES
+The tests of a mission run in a cage without network, made with
+.BR bwrap (1);
+without it they are not run, and magi says so.
+.SH EXAMPLES
+.EX
+magi \-\-ask "command to see the free space"
+magi \-\-vote "git push \-\-force origin main"
+magi \-\-mission "add slugify() with its tests"
+magi \-\-audit > audit.md
+.EE
+.SH SEE ALSO
+.BR vim (1),
+.BR bwrap (1),
+.BR git\-worktree (1)
+.P
+In the source,
+.I README.md
+and the folder
+.I docs
+tell the rest: how the seats are assigned, what is safe and what is not, what is left to do.

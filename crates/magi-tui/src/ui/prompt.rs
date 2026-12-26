@@ -3,10 +3,12 @@
 //! vote on.
 
 use super::View;
+use super::help::item;
 use super::text::{ends, fit, skip_width, spans, truncate};
-use super::widgets::{badge, spinner};
+use super::widgets::{badge, section, spinner};
 use crate::theme::*;
 use magi_angels::Course;
+use magi_app::commands::Command;
 use magi_app::view::duration;
 use magi_app::{App, Mode};
 use ratatui::Frame;
@@ -31,6 +33,21 @@ pub(super) fn suggestion(f: &mut Frame, app: &App, area: Rect) {
         )
     };
     f.render_widget(Paragraph::new(ends(left, vec![Span::styled(right, fg(DIM))], area.width as usize)), area);
+}
+
+/// The commands that the name being typed can still become, right above it.
+pub(super) fn helper(f: &mut Frame, found: &[&Command], area: Rect) {
+    if found.is_empty() {
+        return;
+    }
+    let room = area.height.saturating_sub(1) as usize;
+    let shown = if found.len() > room { room.saturating_sub(1) } else { found.len() };
+    let mut lines = vec![section("COMMANDS", "", area.width)];
+    lines.extend(found[..shown].iter().map(|c| fit(Line::from(item(c.usage, c.what)), area.width as usize)));
+    if shown < found.len() {
+        lines.push(Line::styled(format!("  … {} more · :h shows them all", found.len() - shown), fg(DIM)));
+    }
+    f.render_widget(Paragraph::new(lines), area);
 }
 
 pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) {
@@ -59,10 +76,7 @@ pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) {
     let room = (inner.width as usize).saturating_sub(prefix + 1);
     let skip = typed.saturating_sub(room);
     if shown.is_empty() && app.running.is_none() {
-        line.push(Span::styled(
-            truncate("a command, ? a question, :m to make, :t to test, :a to audit", room),
-            fg(DIM),
-        ));
+        line.push(Span::styled(truncate("a command, ? to ask, : for the rest", room), fg(DIM)));
     } else {
         line.push(Span::styled(skip_width(&shown, skip), fg(TEXT)));
         if let Some(ghost) = app.editor.ghost() {

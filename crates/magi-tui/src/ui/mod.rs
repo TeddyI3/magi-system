@@ -102,10 +102,19 @@ pub fn draw(f: &mut Frame, app: &App, tick: u64, meters: &Meters) -> Limits {
         limits.mission = Some(mission::draw(f, &v, page));
     } else {
         let hint = app.suggestion.is_some() as u16;
-        let [out, tip, line] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(hint), Constraint::Length(3)]).areas(main);
+        let found = magi_app::commands::completing(app.editor.text());
+        // With its title; in a small window the end of the list gives way, not what is on screen.
+        let list = if found.is_empty() { 0 } else { (found.len() as u16 + 1).min(main.height * 3 / 5) };
+        let [out, tip, help, line] = Layout::vertical([
+            Constraint::Min(1),
+            Constraint::Length(hint),
+            Constraint::Length(list),
+            Constraint::Length(3),
+        ])
+        .areas(main);
         limits.transcript = transcript::draw(f, app, Rect { x: out.x + 2, width: out.width.saturating_sub(4), ..out });
         prompt::suggestion(f, app, Rect { x: tip.x + 1, width: tip.width.saturating_sub(2), ..tip });
+        prompt::helper(f, &found, Rect { x: help.x + 2, width: help.width.saturating_sub(4), ..help });
         prompt::draw(f, &v, line);
     }
     limits
@@ -271,7 +280,7 @@ mod tests {
     fn the_shell_draws_at_every_size() {
         let state = PrivateDir::new().unwrap();
         let mut a = app(&state);
-        assert!(everywhere(&a).contains("a command, ? a question"));
+        assert!(everywhere(&a).contains("a command, ? to ask, : for the rest"));
         a.editor.set("rm -rf ./dist");
         assert!(everywhere(&a).contains("the council will vote · destructive"), "the frame warns while typing");
         a.editor.set("? ".to_string() + &"a very long question ".repeat(20));
@@ -279,6 +288,21 @@ mod tests {
         a.editor.clear();
         a.help = true;
         assert!(everywhere(&a).contains("WHAT YOU TYPE"));
+    }
+
+    #[test]
+    fn a_colon_opens_the_helper_and_the_name_narrows_it() {
+        let state = PrivateDir::new().unwrap();
+        let mut a = app(&state);
+        a.editor.set(":");
+        let all = everywhere(&a);
+        assert!(all.contains(":d[ispatch] work") && all.contains(":angels"), "{all}");
+        assert!(screen(&a, 60, 14).contains("more · :h shows them all"), "cut, and said so");
+        a.editor.set(":m");
+        let some = everywhere(&a);
+        assert!(some.contains(":missions [id]") && !some.contains(":t[est]"), "{some}");
+        a.editor.set(":m fix the login");
+        assert!(!everywhere(&a).contains(":missions [id]"), "the name is over");
     }
 
     #[test]

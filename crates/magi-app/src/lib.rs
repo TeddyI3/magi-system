@@ -7,6 +7,7 @@
 //! - [`view`]: rows and semantic inks
 //! - `input`: keys and submission
 //! - `builtins`: cd, export, unset, :nodes, :angels, :missions, :copy, :help
+//! - [`commands`]: what can be typed after a colon, for the helper, the help and the manual
 //! - `deliberation`: the council's votes
 //! - `questions`: the `?` questions and their answers
 //! - `supervision`: SEELE (alarms and rulings)
@@ -16,6 +17,7 @@
 //! - [`copy`]: the text on screen without the rest (`:copy`, F4)
 
 mod builtins;
+pub mod commands;
 pub mod copy;
 mod deliberation;
 pub mod dispatch;

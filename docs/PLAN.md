@@ -56,6 +56,8 @@ The most important architectural decision is taken here:
 - [x] Completion from the session's history (fish style)
 - [ ] Completion: paths, commands on `$PATH`, then suggestions from CASPER in grey
 - [x] **One letter** for what you ask (`?`, `:m`, `:t`, `:a`, `:b`, `:d`), as in vim; the whole words still work. It takes the place of guessing from a sentence whether it is a question or work: what Enter does stays certain. 26 December 2026
+- [x] **A helper**: a colon opens the list of the commands above the line, and each letter shortens it; `:h` for the whole page. 26 December 2026
+- [x] **A manual**: `man magi` (`man/magi.1`). A test wants in it every option of `magi --help` and every command of the shell. 26 December 2026
 - [ ] Hot reload of `magi.toml`
 - [ ] Mode without colours and ASCII hexagons for limited terminals
 

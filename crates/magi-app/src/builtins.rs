@@ -42,7 +42,7 @@ impl App {
             [":guide"] => self.show_guide(),
             [":guide", "approve"] => self.approve_guide(),
             [":copy" | ":copia"] => self.copy(),
-            [":help" | ":aiuto" | "help"] => self.help = true,
+            [":h" | ":help" | ":aiuto" | "help"] => self.help = true,
             _ => return false,
         }
         true

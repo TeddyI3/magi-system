@@ -455,6 +455,19 @@ fn work_disguised_as_a_question_gets_a_hint() {
     settle(&mut app, |a| a.node_state.iter().all(|s| *s == NodeState::Idle));
 }
 
+/// What the helper, the help and the manual name is there: it never ends up in the shell.
+#[test]
+fn every_command_in_the_list_exists() {
+    for name in magi_app::commands::COMMANDS.iter().flat_map(|c| [c.short().to_string(), c.word()]) {
+        // The missions are told by the router (and alone some would start).
+        if matches!(magi_router::classify(&name), magi_router::Intent::Shell { .. }) {
+            let mut app = demo_app();
+            type_line(&mut app, &name);
+            assert!(app.running.is_none() && app.deliberation.is_none(), "{name} went to the shell");
+        }
+    }
+}
+
 #[test]
 fn the_command_line_knows_what_enter_will_do() {
     let mut app = demo_app();

@@ -31,7 +31,9 @@ const HELP: &str = "magi — a shell with a council of models (through local CLI
   magi --guide          the project's guide (MAGI.md): its commands, whether it is approved
   magi --guide approve  approve it as it is: every model of a mission follows it
 
-configuration: $MAGI_CONFIG or ~/.config/magi/magi.toml (never the current folder)";
+configuration: $MAGI_CONFIG or ~/.config/magi/magi.toml (never the current folder)
+in the shell: a colon opens the list of the commands, F1 the help
+everything else: man magi";
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -116,4 +118,26 @@ fn main() -> Result<()> {
         },
     );
     magi_tui::run(app, stop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The manual, `--help` and the shell say the same things in the same words.
+    #[test]
+    fn the_manual_has_every_option_and_every_command() {
+        let mut man = include_str!("../../../man/magi.1").to_string();
+        for (mark, plain) in [("\\fB", ""), ("\\fI", ""), ("\\fR", ""), ("\\&", ""), ("\\-", "-")] {
+            man = man.replace(mark, plain);
+        }
+        let options = HELP.lines().filter_map(|l| l.trim().strip_prefix("magi --")?.split("  ").next());
+        let options: Vec<String> = options.map(|o| format!("--{}", o.trim())).collect();
+        assert!(options.len() > 10, "{options:?}");
+        let commands = magi_app::commands::COMMANDS.iter().map(|c| c.usage.to_string());
+        for said in options.into_iter().chain(commands) {
+            assert!(man.lines().any(|l| l == said), "{said} is not in man/magi.1");
+        }
+        assert!(man.contains(&format!("\"magi {}\"", env!("CARGO_PKG_VERSION"))), "the manual is of another version");
+    }
 }

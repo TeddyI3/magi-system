@@ -71,7 +71,7 @@ pub fn banner(app: &mut App, s: &Startup) {
         ("? question", "ask the council"),
         (":m work", "the archangels make it in a copy, then you decide"),
         (":t  :a", "try something, or look for its holes: a report"),
-        ("F1", "everything else"),
+        (":", "the other commands, while you type; F1, the keys too"),
     ] {
         screen.push(Row::new(vec![Seg::new(format!("{key:<16}"), Ink::Accent), Seg::new(what, Ink::Soft)]).hang(16));
     }

@@ -4,25 +4,17 @@ use super::page_title;
 use super::text::wrap;
 use super::widgets::section;
 use crate::theme::*;
+use magi_app::commands::COMMANDS;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-/// As vim writes its commands: what is in brackets may be left out.
+/// What is not a command of magi's own ([`COMMANDS`] are).
 const TYPE: &[(&str, &str)] = &[
     ("any command", "runs as usual; the risky ones go to the council"),
     ("? question", "asks the council (also Ctrl+Space)"),
-    (":m[ission] work", "makes it in a copy of the project; you decide"),
-    (":t[est] [what]", "tries it and runs the tests: a report"),
-    (":a[udit] [what]", "looks for holes, checks each one: a report"),
-    (":b[ase] [work]", "magi works on itself; alone, learns from its errors"),
-    (":d[ispatch] work", "who would do it best, and why; starts nothing"),
-    (":missions [id]", "every mission so far; with an id, opens one"),
-    (":guide [approve]", "the project's MAGI.md and its commands"),
-    (":copy", "the text on screen alone, to select and copy"),
     ("!command", "runs without asking the council"),
-    (":nodes  :angels", "who sits where, and who does which job"),
     ("cd export unset clear", "handled by the shell itself"),
 ];
 
@@ -48,7 +40,7 @@ const NAMES: usize = 24;
 /// From this width on the keys take two columns.
 const WIDE: usize = 116;
 
-fn item(name: &str, what: &str) -> Vec<Span<'static>> {
+pub(super) fn item(name: &str, what: &str) -> Vec<Span<'static>> {
     let pad = NAMES.saturating_sub(name.chars().count()).max(2);
     vec![
         Span::styled(format!("  {name}"), bold(TEXT)),
@@ -64,7 +56,10 @@ pub(super) fn draw(f: &mut Frame, area: Rect) {
     f.render_widget(Paragraph::new(page_title("助言", "HELP".into(), vec![version], title.width)), title);
     let width = body.width as usize;
     let mut lines = vec![section("WHAT YOU TYPE", "", body.width)];
-    for (name, what) in TYPE {
+    // This page needs no way to itself, and how to leave is among the keys.
+    let commands = COMMANDS.iter().filter(|c| ![":h", ":q"].contains(&c.short())).map(|c| (c.usage, c.what));
+    let (first, last) = TYPE.split_at(2);
+    for (name, what) in first.iter().copied().chain(commands).chain(last.iter().copied()) {
         lines.extend(wrap(item(name, what), width, NAMES + 2));
     }
     lines.extend([Line::raw(""), section("KEYS", "", body.width)]);
@@ -83,6 +78,9 @@ pub(super) fn draw(f: &mut Frame, area: Rect) {
         KEYS.iter().for_each(|(name, what)| lines.extend(wrap(item(name, what), width, NAMES + 2)));
     }
     lines.push(Line::raw(""));
-    lines.push(Line::styled("Configuration: ~/.config/magi/magi.toml (see magi.example.toml)", fg(DIM)));
+    lines.push(Line::styled(
+        "Configuration: ~/.config/magi/magi.toml (see magi.example.toml) · Manual: man magi",
+        fg(DIM),
+    ));
     f.render_widget(Paragraph::new(lines), body);
 }

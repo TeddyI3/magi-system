@@ -20,6 +20,7 @@ suitable model, and you decide what goes in.
 
 ```sh
 cargo install --path crates/magi --locked   # installs `magi` in ~/.cargo/bin
+install -Dm644 man/magi.1 ~/.cargo/share/man/man1/magi.1   # and its manual: `man magi`
 magi                                        # the shell
 magi --nodes                                # which CLIs were found, who sits where, who supplies each archangel
 
@@ -57,7 +58,8 @@ To change models or behaviour: `cp magi.example.toml ~/.config/magi/magi.toml`.
 | `:nodes`, `:angels`, `:help` | who sits where; who supplies each archangel; the help page (also F1) |
 
 As in vim, what is in brackets may be left out: `:m fix the login` is `:mission fix the login`, and `:t` or `:a`
-alone take the whole project. `:q` leaves.
+alone take the whole project. `:q` leaves. A colon opens the list of the commands above the line, and each letter
+shortens it. `:h` (or F1) shows all that you can type, `magi --help` the options, `man magi` everything.
 
 The frame of the command line says what Enter will do *while you type*: a question, a mission and of
 which sort, or a command the council will vote on, and why. `→` at the end of the line completes from the history, Tab
