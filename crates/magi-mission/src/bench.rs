@@ -119,6 +119,7 @@ fn loans(project: &Path, copy: &Path) -> Vec<Loan> {
 pub(crate) fn usual(copy: &Path) -> Option<&'static str> {
     let has = |f: &str| copy.join(f).is_file();
     let says = |f: &str, what: &str| std::fs::read_to_string(copy.join(f)).is_ok_and(|t| t.contains(what));
+    let target = |line: &str| line.starts_with("test:");
     if has("Cargo.toml") {
         Some("cargo test --offline --quiet")
     } else if says("package.json", "\"test\":") && !says("package.json", "no test specified") {
@@ -132,7 +133,7 @@ pub(crate) fn usual(copy: &Path) -> Option<&'static str> {
         Some("python3 -m pytest -q")
     } else if has("go.mod") {
         Some("go test ./...")
-    } else if says("Makefile", "\ntest:") {
+    } else if std::fs::read_to_string(copy.join("Makefile")).is_ok_and(|t| t.lines().any(target)) {
         Some("make test")
     } else {
         None
@@ -298,6 +299,14 @@ mod tests {
     fn the_usual_command_comes_from_the_files() {
         let copy = TempDir::new();
         assert_eq!(usual(&copy.0), None);
+        for (makefile, command) in [
+            ("test:\n\ttrue\n", Some("make test")),
+            ("all:\n\ttrue\n\ntest: all\n\ttrue\n", Some("make test")),
+            ("latest:\n\ttrue\n", None),
+        ] {
+            std::fs::write(copy.0.join("Makefile"), makefile).unwrap();
+            assert_eq!(usual(&copy.0), command, "{makefile}");
+        }
         std::fs::write(copy.0.join("package.json"), r#"{"scripts":{"test":"echo \"Error: no test specified\""}}"#)
             .unwrap();
         assert_eq!(usual(&copy.0), None, "npm's placeholder is not a test");
