@@ -25,6 +25,7 @@
 //! - [`base`]: the missions on magi itself, and what its mistakes teach
 //! - [`errand`]: what no mission can do, commit and push, and the commands that do it
 //! - `wire`: the few words they use among themselves
+//! - `note`: what whoever takes over the work is told about it
 //! - `bench`: where magi runs the tests
 //! - [`diff`]: added lines, excerpts and statistics
 //! - `prompts`: the texts for the archangels
@@ -39,6 +40,7 @@ pub mod errand;
 mod flow;
 pub mod guide;
 mod mock;
+mod note;
 pub mod plan;
 mod prompts;
 pub mod record;
@@ -79,16 +81,16 @@ pub struct Team {
     pub cfg: Config,
 }
 
-/// The sentence that sums up a summary: the first line with real text, without
-/// markdown marks (a title such as "**Summary**" says nothing).
+/// The sentence that sums up a summary: what was done, if it says so (`did: …`), or the
+/// first line with real text, without markdown marks (a title such as "**Summary**" says
+/// nothing).
 pub fn headline(summary: &str) -> String {
     let plain =
         |l: &str| l.replace("**", "").replace('`', "").trim_start_matches(['#', '-', '*', ' ']).trim().to_string();
     let lines: Vec<String> = summary.lines().map(plain).filter(|l| !l.is_empty()).collect();
-    lines
-        .iter()
-        .find(|l| l.chars().count() >= 30 && !l.ends_with(':'))
-        .or(lines.first())
+    let did = lines.iter().find_map(|l| l.strip_prefix("did:").map(str::trim)).filter(|l| !l.is_empty());
+    did.or_else(|| lines.iter().map(String::as_str).find(|l| l.chars().count() >= 30 && !l.ends_with(':')))
+        .or(lines.first().map(String::as_str))
         .map(|l| text::one_line(l, 200))
         .unwrap_or_else(|| "(no summary)".to_string())
 }
@@ -704,6 +706,7 @@ pub(crate) mod tests {
     fn headlines_skip_markdown_titles() {
         let s = "**Summary (second round)**\n\n**What I did:** added the tests for `initials`.\n- more";
         assert_eq!(headline(s), "What I did: added the tests for initials.");
+        assert_eq!(headline("did: `--json`\nwhy: other programs read it, not only people"), "--json");
         assert_eq!(headline("Done."), "Done.");
         assert_eq!(headline(""), "(no summary)");
     }

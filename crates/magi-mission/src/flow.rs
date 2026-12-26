@@ -6,6 +6,7 @@
 use crate::audit::{self, Audit};
 use crate::base;
 use crate::bench::{self, Bench};
+use crate::note::{self, Copy, Note};
 use crate::prompts::{self, ReviewRequest, TestRequest, WriteRequest};
 use crate::review::{self, Review};
 use crate::scout::{self, FOCUS, Finding};
@@ -13,8 +14,9 @@ use crate::trial::{self, Outcome, Trial};
 use crate::{Brief, CANCELLED, Event, Phase, Plan, Report, Said, Team, Verdict, diff, mock, plan, project_files, tree};
 use magi_angels::{Agent, AgentEvent, Casting, Course, Host, Order, Request, StandIn, cast};
 use magi_backends::{Place, Reply};
+use magi_council::NodeId;
 use magi_council::seele::{self, Ruling, Subject, Work};
-use magi_git::{Mark, Worktree};
+use magi_git::{Mark, Snapshot, Worktree};
 use magi_router as router;
 use magi_text as text;
 use magi_text::fence::Fence;
@@ -25,6 +27,8 @@ use std::time::{Duration, Instant};
 
 /// How much of the diff a reviewer sees (the rest it reads from the files, if it can).
 const REVIEW_DIFF: usize = 60_000;
+/// Files larger than this are not opened to count their lines.
+const NOTE_FILE: u64 = 4 * 1024 * 1024;
 /// How much of the diff SEELE sees.
 const SEELE_DIFF: usize = 20_000;
 /// Tests that take longer than this do not run a second time on the project as it was.
@@ -53,6 +57,29 @@ fn hide(a: &Agent, s: &str) -> String {
 /// Everything said so far by the agents that changed the files.
 fn all_said(said: &[Said]) -> String {
     said.iter().map(|s| format!("{}: {}", s.angel.name(), s.text)).collect::<Vec<_>>().join("\n")
+}
+
+/// What there is in the copy now, for whoever goes on with the work. `named` finds the
+/// places to open first.
+pub(crate) fn state(
+    wt: &Worktree,
+    snap: &Snapshot,
+    said: &[Said],
+    named: impl FnOnce(&Copy) -> Vec<(String, u32)>,
+) -> Note {
+    let (root, files) = (wt.path().display().to_string(), wt.tracked());
+    let real = wt.path().canonicalize().unwrap_or_else(|_| wt.path().to_path_buf());
+    let length = |path: &str| {
+        // Never through a link, not even one of its folders: the writer chooses where it points.
+        let path = real.join(path).canonicalize().ok().filter(|p| *p == real.join(path))?;
+        let plain = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= NOTE_FILE);
+        let text = plain.then(|| std::fs::read(&path).ok()).flatten()?;
+        let whole = text.iter().filter(|b| **b == b'\n').count();
+        u32::try_from(whole + usize::from(text.last().is_some_and(|b| *b != b'\n'))).ok()
+    };
+    let copy = Copy { root: &root, files: &files, length: &length };
+    let named = named(&copy);
+    Note::new(snap, said, &named, &copy)
 }
 
 /// METATRON's part: what the request is and who has the advantage for each job.
@@ -106,8 +133,13 @@ pub(crate) fn run(
         (team.cfg.seele.stand_in && s.enabled && s.backend.place() == Place::Local && !s.backend.is_mock()).then(
             || StandIn { backend: s.backend.clone(), effort: s.effort.clone(), budget: team.cfg.seele.stand_in_chars },
         );
+    // For whoever stands in for a CLI that failed halfway: the work may have begun.
+    let begun = || match wt.snapshot() {
+        Ok(snap) => state(wt, &snap, &[], |_| Vec::new()).as_text(&Fence::new()),
+        Err(_) => String::new(),
+    };
     let host = Host::new(wt.path(), team.cfg.angels.bounded().at_once, cancel, &agents)
-        .with_stand_in(stand_in)
+        .with_stand_in(stand_in, &begun)
         .with_web(casting.reading.trade.needs_the_web());
     let bench = Bench::new(wt.repo(), wt.path());
     let flow = Flow { brief, wt, team, cancel, emit, host, bench, files: tree(&paths), troubles: &troubles };
@@ -335,6 +367,11 @@ impl Flow<'_> {
                 Some(title) if parts > 1 => format!("part {}/{parts}: {title}", part + 1),
                 _ => "the work".to_string(),
             };
+            let fence = Fence::new();
+            let before = match part {
+                0 => String::new(),
+                _ => hide(&a, &self.note(&self.wt.snapshot()?, &r.said, &[], None).as_text(&fence)),
+            };
             let written = self.change(&a, &task, |user| {
                 *user = prompts::write_request(
                     &WriteRequest {
@@ -343,9 +380,9 @@ impl Flow<'_> {
                         plan: r.plan.as_ref(),
                         part,
                         parts,
-                        done: &all_said(&r.said),
+                        before: &before,
                     },
-                    &Fence::new(),
+                    &fence,
                 );
                 prompts::write_system(&a, r.crew.remiel.is_some())
             });
@@ -365,14 +402,24 @@ impl Flow<'_> {
     /// Raphael, on what the tests and the reviews found.
     fn fix(&self, r: &mut Report, round: u8) -> Result<(), String> {
         let a = r.crew.raphael.clone().ok_or("nobody fixes in this mission")?;
+        let note = self.note(&r.snapshot, &r.said, &r.reviews, r.trial.as_ref());
         let text = self.change(&a, "what tests and reviews found", |user| {
             let reviews = r.reviews.iter().map(|(_, r)| r);
-            *user = prompts::fix_request(&self.brief.task, reviews, r.trial.as_ref(), &Fence::new());
+            let fence = Fence::new();
+            *user = prompts::fix_request(&self.brief.task, reviews, r.trial.as_ref(), &note.as_text(&fence), &fence);
             *user = hide(&a, user);
             prompts::fix_system(&a)
         })?;
         r.said.push(Said::new(&a, round, text));
         Ok(())
+    }
+
+    /// The note for whoever goes on: what changed, what was said, what to open first.
+    fn note(&self, snap: &Snapshot, said: &[Said], reviews: &[(NodeId, Review)], trial: Option<&Trial>) -> Note {
+        state(self.wt, snap, said, |copy| {
+            let issues = reviews.iter().flat_map(|(_, r)| &r.issues).chain(trial.iter().flat_map(|t| t.serious()));
+            note::named(issues, trial, said, copy)
+        })
     }
 
     /// Remiel, then magi's own run of the tests. After a fix the same tests run again

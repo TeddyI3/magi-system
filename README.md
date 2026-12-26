@@ -188,6 +188,13 @@ of the mission shows what each agent cost in tokens. On the same request, before
 each, 22 December 2026), what they tell each other went from 2,650 to 1,670 tokens: about 1% of the
 mission. The rest is each CLI's own prompt and the files it reads.
 
+**A note for whoever takes over.** Raphael, the Michael of the next part and the local model that stands in
+for a failed CLI do not start from nothing. They get a note: where the files changed, what cannot be seen
+in the code (why, what was ruled out, what is left, what is not sure) and which lines to open first. magi writes
+the facts, from the diff and from the places that issues and tests name; the words are those of whoever leaves,
+in the reply it gives anyway, so no call is made for it. The reviewers do not get it: they judge the work, not
+the reasons of whoever did it.
+
 The mission has six pages (activity, angels with METATRON's table, plan, files, review, diff: keys 1–6)
 and goes on if you hide it with Esc.
 

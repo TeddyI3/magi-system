@@ -93,9 +93,9 @@ goes is small and hard.
              then they swap       then they swap                  then they swap
 ```
 
-*Create* also has Raphael, who corrects what the tests and the reviews found, once at most. *They swap*: each
-finding is checked by another auditor. These are the most that are called: a node that cannot do the job, or a
-limit in `[angels]`, makes them fewer.
+*Create* also has Raphael, who corrects what the tests and the reviews found, once at most. He starts from a note:
+what changed, why, and which lines to open first. *They swap*: each finding is checked by another auditor. These
+are the most that are called: a node that cannot do the job, or a limit in `[angels]`, makes them fewer.
 
 | Archangel | Trade | Usual model |
 |---|---|---|

@@ -212,22 +212,19 @@ fn an_unknown_option_starts_nothing() {
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("unknown option --misson"));
 }
 
-/// A fake `claude` that replies as when the safety filters stop the turn.
-fn refusing_claude() -> PrivateDir {
+/// A folder with a fake `claude` that does what `script` says.
+fn claude_that(script: &str) -> PrivateDir {
     use std::os::unix::fs::PermissionsExt;
     let bin = PrivateDir::new().unwrap();
-    let reply = r#"{"is_error":true,"stop_reason":"refusal","result":"API Error: Opus 5.5 safeguards flagged this session. More."}"#;
-    std::fs::write(bin.file("claude"), format!("#!/bin/sh\ncat >/dev/null\necho '{reply}'\nexit 1\n")).unwrap();
+    std::fs::write(bin.file("claude"), format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(bin.file("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
     bin
 }
 
-#[test]
-fn a_safety_refusal_is_explained_and_leaves_nothing_behind() {
-    let (home, repo, bin) = (PrivateDir::new().unwrap(), git_repo(), refusing_claude());
-    std::fs::write(home.file("magi.toml"), ALL_MOCK.replacen("\"mock\"", "\"claude\"", 1)).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_magi"))
-        .args(["--mission", "write a note"])
+/// `magi --mission` with the `claude` of `bin`, and nobody to answer.
+fn mission_with(bin: &PrivateDir, home: &PrivateDir, repo: &PrivateDir, request: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_magi"))
+        .args(["--mission", request])
         .current_dir(repo.path())
         .env("HOME", home.path())
         .env("MAGI_CONFIG", home.file("magi.toml"))
@@ -235,7 +232,45 @@ fn a_safety_refusal_is_explained_and_leaves_nothing_behind() {
         .env_remove("XDG_STATE_HOME")
         .stdin(Stdio::null())
         .output()
+        .unwrap()
+}
+
+/// Whoever fixes starts from what was done and knows where to look; whoever reviews judges
+/// the work without the reasons of who wrote it.
+#[test]
+fn whoever_fixes_gets_the_note_and_whoever_reviews_does_not() {
+    let bin = claude_that(
+        r#"case "$*" in
+*MICHAEL*) who=michael; seq 30 > list.txt; say='"result":"did: list.txt\nwhy: one a line, for the reader\nleft: list.txt:29 the total"' ;;
+*RAPHAEL*) who=raphael; echo total >> list.txt; say='"result":"did: the total"' ;;
+*) who=raguel; say='"structured_output":{"verdict":"approve","summary":"good","issues":[]}'
+   [ -e "$0.raphael" ] || say='"structured_output":{"verdict":"changes","summary":"no","issues":["H list.txt:3 no total -> add it"]}' ;;
+esac
+cat >> "$0.$who"
+printf '%s' "{$say}""#,
+    );
+    let (home, repo) = (PrivateDir::new().unwrap(), git_repo());
+    let real = ALL_MOCK.replacen("\"mock\"", "\"claude:opus\"", 1).replacen("\"mock\"", "\"claude:haiku\"", 1);
+    std::fs::write(home.file("magi.toml"), format!("{real}quota = false\n[angels]\nscouts = 0\ntests = false\n"))
         .unwrap();
+    let out = mission_with(&bin, &home, &repo, "write a list");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let told = |who: &str| std::fs::read_to_string(bin.file(&format!("claude.{who}"))).unwrap();
+    let note = told("raphael");
+    for part in ["A list.txt  +30", "MICHAEL: did: list.txt\nwhy: one a line", "open first:\nlist.txt:1-30\n"] {
+        assert!(note.contains(part), "{part:?} is missing:\n{note}");
+    }
+    assert!(!told("michael").contains("The work so far"), "nothing was done before");
+    assert!(told("raguel").contains("+30\n") && !told("raguel").contains("for the reader"), "{}", told("raguel"));
+}
+
+#[test]
+fn a_safety_refusal_is_explained_and_leaves_nothing_behind() {
+    let reply = r#"{"is_error":true,"stop_reason":"refusal","result":"API Error: Opus 5.5 safeguards flagged this session. More."}"#;
+    let bin = claude_that(&format!("cat >/dev/null\necho '{reply}'\nexit 1"));
+    let (home, repo) = (PrivateDir::new().unwrap(), git_repo());
+    std::fs::write(home.file("magi.toml"), ALL_MOCK.replacen("\"mock\"", "\"claude\"", 1)).unwrap();
+    let out = mission_with(&bin, &home, &repo, "write a note");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
     assert!(err.contains("safety filters") && err.contains("safeguards flagged this session"), "{err}");

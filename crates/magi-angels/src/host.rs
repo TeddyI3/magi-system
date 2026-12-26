@@ -60,6 +60,8 @@ pub struct Host<'a> {
     files: RwLock<()>,
     next: AtomicU32,
     stand_in: Option<StandIn>,
+    /// What the copy holds when somebody who writes is stood in for, told as in a prompt.
+    begun: &'a (dyn Fn() -> String + Sync),
     web: bool,
 }
 
@@ -98,6 +100,7 @@ impl<'a> Host<'a> {
             files: RwLock::new(()),
             next: AtomicU32::new(1),
             stand_in: None,
+            begun: &String::new,
             web: false,
         }
     }
@@ -108,9 +111,10 @@ impl<'a> Host<'a> {
         self
     }
 
-    /// SEELE's local model, to stand in for an agent whose CLI fails.
-    pub fn with_stand_in(mut self, stand_in: Option<StandIn>) -> Host<'a> {
-        self.stand_in = stand_in;
+    /// SEELE's local model, to stand in for an agent whose CLI fails. `begun` tells what is
+    /// already in the copy: who writes may have done a part of the work before failing.
+    pub fn with_stand_in(mut self, stand_in: Option<StandIn>, begun: &'a (dyn Fn() -> String + Sync)) -> Host<'a> {
+        (self.stand_in, self.begun) = (stand_in, begun);
         self
     }
 
@@ -169,8 +173,9 @@ impl<'a> Host<'a> {
             why: error.clone(),
         });
         let writes = agent.tools() == Tools::Edit;
+        let begun = writes.then(self.begun);
         local
-            .work(self.folder, order, writes, agent.node.timeout, self.cancel)
+            .work(self.folder, order, begun.as_deref(), agent.node.timeout, self.cancel)
             .map_err(|e| format!("{error}; SEELE could not stand in: {e}"))
     }
 
@@ -296,7 +301,8 @@ mod tests {
         let echo = magi_backends::CommandSpec { argv: vec!["cat".into()], stdin: true, local: true };
         let local =
             StandIn { backend: Backend::Cmd { name: "echo".into(), spec: echo }, effort: "off".into(), budget: 10_000 };
-        let host = Host::new(Path::new("/"), 1, &cancel, &emit).with_stand_in(Some(local));
+        let begun = || "M a.rs  +1 at 7".to_string();
+        let host = Host::new(Path::new("/"), 1, &cancel, &emit).with_stand_in(Some(local), &begun);
         let mut broken = agent(Angel::Raguel);
         let spec = magi_backends::CommandSpec { argv: vec!["magi-no-such-program".into()], stdin: true, local: false };
         broken.node.backend = Backend::Cmd { name: "none".into(), spec };
@@ -304,6 +310,7 @@ mod tests {
         let reply = host.send(&broken, "the diff", |desk| desk.call(&order));
         let text = reply.expect("the stand-in answers").text;
         assert!(text.contains("the diff") && text.contains("You stand in"), "{text}");
+        assert!(!text.contains("a.rs"), "whoever only reads left nothing halfway");
         let seen = events.lock().unwrap();
         assert!(seen.iter().any(|e| matches!(e, AgentEvent::StoodIn { angel: Angel::Raguel, .. })));
         assert!(
@@ -315,5 +322,22 @@ mod tests {
         let alone = Host::new(Path::new("/"), 1, &cancel, &|_| {});
         let left = alone.send(&broken, "the diff", |desk| desk.call(&order));
         assert!(left.is_err(), "without a stand-in the error stays");
+    }
+
+    #[test]
+    fn whoever_stands_in_for_a_writer_goes_on_from_there() {
+        let (cancel, dir) = (AtomicBool::new(false), magi_backends::process::PrivateDir::new().unwrap());
+        let cmd = |program: &str| {
+            let spec = magi_backends::CommandSpec { argv: vec![program.into()], stdin: true, local: true };
+            Backend::Cmd { name: program.into(), spec }
+        };
+        let mut broken = agent(Angel::Michael);
+        broken.node.backend = cmd("magi-no-such-program");
+        let begun = || "M a.rs  +1 at 7".to_string();
+        let local = StandIn { backend: cmd("cat"), effort: "off".into(), budget: 10_000 };
+        let host = Host::new(dir.path(), 1, &cancel, &|_| {}).with_stand_in(Some(local), &begun);
+        let order = Order { system: "write", user: "the work", schema: None };
+        let text = host.send(&broken, "the work", |desk| desk.call(&order)).unwrap().text;
+        assert!(text.contains("the work") && text.contains("M a.rs  +1 at 7"), "{text}");
     }
 }

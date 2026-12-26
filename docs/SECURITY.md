@@ -169,7 +169,9 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
   another one). Words that leave no doubt come before the model (`Course::sure`: "fix…", "test the…",
   "without changing anything"). The request is fenced and, on its way to the cloud, redacted.
 - **The plan is the text of a model** that read the repository: it reaches the writer fenced, with the
-  note that the request and the code win over it.
+  note that the request and the code win over it. The note for whoever takes over the work is fenced too, and
+  its words are to be checked against the code, not obeyed; the places it says to open are only files that git
+  knows in the copy, and magi never follows a link to count their lines.
 - **The models of a mission are in the cloud**: the copy is read by two or three providers. The writer
   reads the repository as Claude Code opened in the project would.
 - **SEELE stands in for a failed CLI.** A 12B local model then writes in the copy: its files go

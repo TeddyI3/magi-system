@@ -214,7 +214,7 @@ sequenceDiagram
     M->>M: runs the tests in a cage
     M->>A: RAGUEL reviews
     opt tests fail or changes are asked
-        M->>A: RAPHAEL fixes, then tests and review again
+        M->>A: a note on the work: RAPHAEL fixes, then tests and review again
     end
     opt an alarm fires
         M->>S: the case
@@ -237,13 +237,16 @@ Who is called depends on the use and the size:
 - If the tests fail, magi runs them on the project as it was, to tell an old failure from a new one.
 - Uriel is not called when the folder is empty or the request names an earlier mission.
 - The agents exchange short facts, one a line, and each gets only what it needs.
+- Whoever takes over the work (Raphael, the Michael of the next part, the stand-in) gets a **note**: where the files
+  changed, what whoever left says about it, which lines to open first. The reviewers do not.
 
 ### The stand-in
 
 If the CLI of an archangel fails for a technical reason (quota, time, error) and SEELE runs on a local model,
 that model does the piece of work. It has no tools, so magi puts the files in its prompt, writes the files it returns and runs its
-commands in a cage. It never steps in when a provider **refused** a request for its content: magi tells the
-user, who decides. That a stand-in was needed is reported as trouble.
+commands in a cage. If the CLI failed while writing, it is told what is already in the copy and goes on from there.
+It never steps in when a provider **refused** a request for its content: magi tells the user, who decides. That a
+stand-in was needed is reported as trouble.
 
 ### Magi on itself
 

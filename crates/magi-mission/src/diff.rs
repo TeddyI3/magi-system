@@ -1,5 +1,6 @@
 //! A mission's diff read for people and for the alarms: the lines added file by
-//! file, an excerpt for the reviewer, the numbered lines for the view, the statistics.
+//! file, an excerpt for the reviewer, the numbered lines for the view, the places that
+//! changed, the statistics.
 
 use magi_council::seele::WorkFile;
 use magi_git::{FileStat, Snapshot};
@@ -202,6 +203,42 @@ pub fn lines(patch: &str, max: usize) -> Vec<DiffLine> {
     out
 }
 
+/// A run of changed lines, numbered as the file is now. Where lines only went away, it is
+/// the line that took their place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub path: String,
+    pub from: u32,
+    pub to: u32,
+}
+
+/// Where the patch changes the files: one place for each of git's hunks.
+pub fn places(patch: &str) -> Vec<Place> {
+    let mut out: Vec<Place> = Vec::new();
+    // The file, the next line of its new version, and whether the hunk has a place yet.
+    let (mut path, mut next, mut open) = (String::new(), 1, false);
+    for l in lines(patch, usize::MAX) {
+        let at = l.new.unwrap_or(next).max(1);
+        match l.kind {
+            DiffKind::File => path = l.text,
+            DiffKind::Hunk => (next, open) = (at, false),
+            DiffKind::Context => next = at + 1,
+            DiffKind::Added | DiffKind::Removed => {
+                if !open {
+                    out.push(Place { path: path.clone(), from: at, to: at });
+                    open = true;
+                }
+                if l.kind == DiffKind::Added {
+                    out.last_mut().into_iter().for_each(|p| p.to = at);
+                    next = at + 1;
+                }
+            }
+            DiffKind::Note => {}
+        }
+    }
+    out
+}
+
 /// One line per file: status, path, lines added and removed.
 pub fn stat_text(files: &[FileStat]) -> String {
     files.iter().map(stat_line).collect::<Vec<_>>().join("\n")
@@ -268,6 +305,23 @@ mod tests {
         assert!(l.iter().any(|d| d.kind == DiffKind::Note && d.text == "new file"));
         let gone = l.last().unwrap();
         assert_eq!((gone.kind, gone.old, gone.text.as_str()), (DiffKind::Removed, Some(1), "gone"));
+    }
+
+    #[test]
+    fn places_are_numbered_as_the_file_is_now() {
+        let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n\
+                     @@ -8,6 +8,8 @@ fn first() {\n one\n two\n-old\n+new\n+newer\n+newest\n three\n four\n five\n\
+                     @@ -40,5 +42,3 @@ fn second() {\n one\n-gone\n-gone too\n two\n three\n\
+                     diff --git a/raw/a.md b/out/a.md\nsimilarity index 100%\nrename from raw/a.md\nrename to out/a.md\n";
+        let place = |from, to| Place { path: "a.rs".into(), from, to };
+        assert_eq!(places(patch), [place(10, 12), place(43, 43)], "a file only moved has no places");
+        let of = |path: &str| {
+            places(PATCH).into_iter().filter(|p| p.path == path).map(|p| (p.from, p.to)).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (of("src/app.py"), of("dir/spècial file.txt"), of("old.txt")),
+            (vec![(2, 2)], vec![(1, 1)], vec![(1, 1)])
+        );
     }
 
     #[test]

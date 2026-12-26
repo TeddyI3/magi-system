@@ -51,6 +51,9 @@ const WRITING: &str = "You have no tools: magi changes the files for you. To cre
      === RUN: command\n\
      Paths are relative to the project. After the blocks, write your summary.";
 
+const BEGUN: &str = "The agent you stand in for stopped before the end, and may have changed files already. Go on from \
+     there: keep what is right, finish what is missing.";
+
 impl StandIn {
     /// Does the error allow a stand-in? Not a refusal for content, not a cancellation.
     pub fn may_take_over(error: &str) -> bool {
@@ -62,19 +65,27 @@ impl StandIn {
         self.backend.label()
     }
 
-    /// Does the order's work with the local model. `writes` is true for the archangels
-    /// that change files.
+    /// Does the order's work with the local model. `begun` is for the archangels that change
+    /// files: what the one it stands in for left in the folder, empty if nothing.
     pub fn work(
         &self,
         folder: &Path,
         order: &Order,
-        writes: bool,
+        begun: Option<&str>,
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<Reply, String> {
-        let (system, user, schema) = (order.system, order.user, order.schema);
-        let rules = if writes { WRITING } else { READING };
-        let system = format!("{system}\n\n{rules}");
+        let schema = order.schema;
+        let rules = if begun.is_some() { WRITING } else { READING };
+        let system = format!("{}\n\n{rules}", order.system);
+        let mut user = order.user.to_string();
+        if let Some(begun) = begun.filter(|b| !b.is_empty()) {
+            let begun = format!("\n\n{BEGUN}\n{begun}");
+            // Useful, not necessary: the order comes first.
+            if system.len() + user.len() + begun.len() <= self.budget {
+                user.push_str(&begun);
+            }
+        }
         let base = system.len() + user.len();
         if base > self.budget {
             return Err(format!(
@@ -100,7 +111,7 @@ impl StandIn {
                 })
                 .map_err(|e| format!("{e:#}"))
         };
-        if !writes {
+        if begun.is_none() {
             return ask(&system, &user, schema);
         }
         let first = ask(&system, &user, None)?;
@@ -380,6 +391,25 @@ mod tests {
         assert!(!b.contains("print('a')"), "only what is named");
         assert!(!b.contains("TOKEN"), "never a credential file");
         assert!(bundle(dir.path(), "src/b.py", 10).is_empty(), "nothing when nothing fits");
+    }
+
+    #[test]
+    fn what_was_begun_is_told_if_there_is_room() {
+        let dir = PrivateDir::new().unwrap();
+        // `cat` gives the prompt back.
+        let spec = magi_backends::CommandSpec { argv: vec!["cat".into()], stdin: true, local: true };
+        let order = Order { system: "", user: "the work", schema: None };
+        let asked = |begun: Option<&str>, room: usize| {
+            let backend = Backend::Cmd { name: "echo".into(), spec: spec.clone() };
+            let local = StandIn { backend, effort: "off".into(), budget: WRITING.len() + order.user.len() + room };
+            local.work(dir.path(), &order, begun, Duration::from_secs(5), &AtomicBool::new(false)).unwrap().text
+        };
+        let told = asked(Some("M a.rs"), 1_000);
+        assert!(told.contains(&format!("the work\n\n{BEGUN}\nM a.rs")), "{told}");
+        let tight = asked(Some("M a.rs"), 50);
+        assert!(tight.contains("the work") && !tight.contains("M a.rs"), "the order comes first: {tight}");
+        assert!(!asked(Some(""), 1_000).contains(BEGUN), "nothing was begun");
+        assert!(!asked(None, 1_000).contains(BEGUN), "whoever only reads leaves nothing halfway");
     }
 
     #[test]

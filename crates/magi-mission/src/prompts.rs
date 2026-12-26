@@ -39,8 +39,16 @@ const DELIVER: &str = "The user can apply only file changes in this folder. If a
      name for a new one. If the request allows leaving everything unchanged and no change is needed, or if no change \
      here can meet the request, change nothing and say why. Never create a file just to show a change.";
 
-const SUMMARY: &str = "When you are done reply with at most 5 short lines in English: what you did, how to try it, \
-     what is left open. No list of files and no code: magi shows the diff.";
+/// The reply of whoever changes the files. The user reads it in the report, and whoever
+/// takes over the work finds it in the note ([`crate::note`]): only what the diff does not show.
+const SUMMARY: &str = "When you are done reply with at most 5 short lines in English, one for each of these labels, \
+     without those that have nothing to say:\n\
+     did: what you did and how to try it\n\
+     why: the choices that the code does not explain\n\
+     dropped: what you tried or ruled out, and why\n\
+     left: what is still to do, with path:line\n\
+     unknown: what you are not sure of\n\
+     No list of files and no code: magi shows the diff.";
 
 pub(crate) fn explore_system(a: &Agent, focus: &str) -> String {
     format!(
@@ -126,8 +134,8 @@ pub(crate) struct WriteRequest<'a> {
     /// The part to write (from 0) and how many there are.
     pub part: usize,
     pub parts: usize,
-    /// What was said about the parts already written.
-    pub done: &'a str,
+    /// The note on the parts already written, fenced.
+    pub before: &'a str,
 }
 
 pub(crate) fn write_request(r: &WriteRequest, fence: &Fence) -> String {
@@ -145,9 +153,7 @@ pub(crate) fn write_request(r: &WriteRequest, fence: &Fence) -> String {
             r.part + 1,
             r.parts
         ));
-        if !r.done.is_empty() {
-            s.push_str(&format!("\nThe parts before it are in the folder:\n{}", fence.wrap("done", r.done)));
-        }
+        s.push_str(&after("\n", r.before));
     }
     s
 }
@@ -165,14 +171,20 @@ pub(crate) fn fix_system(a: &Agent) -> String {
     )
 }
 
+/// `text` after `gap`, or nothing.
+fn after(gap: &str, text: &str) -> String {
+    if text.is_empty() { String::new() } else { format!("{gap}{text}") }
+}
+
+/// The note, already fenced, comes last: it ends with what to open first.
 pub(crate) fn fix_request<'a>(
     brief: &str,
     reviews: impl IntoIterator<Item = &'a Review>,
     trial: Option<&Trial>,
+    note: &str,
     fence: &Fence,
 ) -> String {
-    let mut s =
-        format!("User's request:\n{brief}\n\nThe work so far is in the folder, as changes since the last commit.");
+    let mut s = format!("User's request:\n{brief}");
     let (mut issues, mut bare): (Vec<&Issue>, Vec<&str>) = (Vec::new(), Vec::new());
     for r in reviews {
         issues.extend(&r.issues);
@@ -189,7 +201,7 @@ pub(crate) fn fix_request<'a>(
     if let Some(t) = trial.filter(|t| t.to_fix()) {
         s.push_str(&format!("\n\nWhat the tests found:\n{}", fence.wrap("tests", &t.as_text())));
     }
-    s
+    s + &after("\n\n", note)
 }
 
 /// Who runs the tests: magi does. `lent` names the dependencies that only magi's run has.
@@ -459,18 +471,19 @@ mod tests {
         let part = |t: &str| Part { title: t.into(), steps: vec![format!("{t}.rs do it")] };
         let plan = Plan { approach: "two".into(), parts: vec![part("core"), part("page")], ..Default::default() };
         let fence = Fence::new();
-        let ask = |part, parts, done| {
-            let r = WriteRequest { brief: "x", findings: "a.rs:1 f", plan: Some(&plan), part, parts, done };
+        let ask = |part, parts, before| {
+            let r = WriteRequest { brief: "x", findings: "a.rs:1 f", plan: Some(&plan), part, parts, before };
             write_request(&r, &fence)
         };
-        let second = ask(1, 2, "core is done");
-        assert!(second.contains("part 2 of 2") && second.contains("core is done") && second.contains("page.rs"));
+        let second = ask(1, 2, "the note on the core");
+        assert!(second.contains("part 2 of 2") && second.ends_with("\nthe note on the core"), "{second}");
+        assert!(second.contains("page.rs"));
         assert!(
             !second.contains("core.rs do it") && !second.contains("a.rs:1 f"),
             "neither others' steps nor findings"
         );
         assert!(!ask(0, 1, "").contains("part 1 of 1"));
-        let alone = WriteRequest { brief: "x", findings: "a.rs:1 f", plan: None, part: 0, parts: 1, done: "" };
+        let alone = WriteRequest { brief: "x", findings: "a.rs:1 f", plan: None, part: 0, parts: 1, before: "" };
         assert!(write_request(&alone, &fence).contains("a.rs:1 f"), "without a plan the findings are all it has");
     }
 
@@ -517,12 +530,12 @@ mod tests {
         let raw = |s: &str| s.matches("</untrusted-data>").count();
         let check = |s: &str, fences: usize| assert_eq!((closings(s), raw(s)), (fences, 0), "{s}");
 
-        let fix = fix_request("add x", [&bad, &bare], Some(&trial), &fence);
-        assert!(fix.starts_with("User's request:\nadd x"));
+        let fix = fix_request("add x", [&bad, &bare], Some(&trial), "", &fence);
+        assert!(fix.starts_with("User's request:\nadd x") && !fix.ends_with('\n'));
         check(&fix, 2);
         let write =
-            WriteRequest { brief: "add x", findings: &hostile, plan: Some(&plan), part: 0, parts: 2, done: &hostile };
-        check(&write_request(&write, &fence), 2);
+            WriteRequest { brief: "add x", findings: &hostile, plan: Some(&plan), part: 0, parts: 2, before: "" };
+        check(&write_request(&write, &fence), 1);
         check(&write_request(&WriteRequest { plan: None, ..write }, &fence), 1);
         let ruling = ReviewRequest {
             brief: "add x",
