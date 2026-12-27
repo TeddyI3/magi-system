@@ -224,8 +224,8 @@ fn who_runs(a: &Agent, lent: &str) -> String {
         )
     };
     format!(
-        "{own}magi runs the tests after you, with the command you give, in this folder, without network (localhost \
-         works){lent}."
+        "{own}magi runs the tests after you, with the command you give, in this folder: they must not need the network \
+         (localhost is fine){lent}."
     )
 }
 

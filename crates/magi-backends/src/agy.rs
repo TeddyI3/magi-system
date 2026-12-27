@@ -2,10 +2,9 @@
 //! system prompt and does not read stdin: the prompt is the value of `-p`, last.
 //!
 //! agy does not contain itself: neither `--mode plan` nor `--sandbox` stops it
-//! from writing files, inside and outside its folder (verified). So it always
-//! runs in a cage (see [`super::cage`]) where the disk is read-only. Without
-//! bubblewrap magi uses it only if the user says so (`[security] agy_without_cage`),
-//! and then only to vote and answer. It never writes for a mission.
+//! from writing files, inside and outside its folder (verified). So it
+//! is told not to, and with `[security] cage` it runs in one (see [`super::cage`])
+//! where the disk is read-only. It never writes for a mission.
 
 use super::process::{Job, PrivateDir, run};
 use super::{Call, Reply, cage, fail, strings, structured_or};
@@ -135,7 +134,7 @@ mod tests {
         let prompt = a.last().unwrap();
         assert!(prompt.starts_with("S\n") && prompt.ends_with("\n\nU") && prompt.contains("read-only"));
         let caged = caged(a, None, Path::new("/x/tmp"));
-        assert_eq!(caged[0], "bwrap", "the cage comes first");
+        assert_eq!(caged[0], "bwrap", "in the cage if the user wants one");
         assert!(caged.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
         let long = pointer(Path::new("/x/tmp/instructions.md"));
         assert!(long.contains("/x/tmp/instructions.md") && long.len() < 1024);

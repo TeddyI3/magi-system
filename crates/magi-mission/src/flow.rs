@@ -131,7 +131,7 @@ pub(crate) fn run(
     let s = &team.seele;
     let stand_in =
         (team.cfg.seele.stand_in && s.enabled && s.backend.place() == Place::Local && !s.backend.is_mock()).then(
-            || StandIn { backend: s.backend.clone(), effort: s.effort.clone(), budget: team.cfg.seele.stand_in_chars },
+            || StandIn { backend: s.backend.clone(), effort: s.effort.clone(), budget: team.cfg.seele.stand_in_chars, caged: team.cfg.security.cage },
         );
     // For whoever stands in for a CLI that failed halfway: the work may have begun.
     let begun = || match wt.snapshot() {
@@ -140,9 +140,9 @@ pub(crate) fn run(
     };
     let host = Host::new(wt.path(), team.cfg.angels.bounded().at_once, cancel, &agents)
         .with_stand_in(stand_in, &begun)
-        .with_local_budget(team.cfg.seele.stand_in_chars)
+        .with_local(team.cfg.seele.stand_in_chars, team.cfg.security.cage)
         .with_web(casting.reading.trade.needs_the_web());
-    let bench = Bench::new(wt.repo(), wt.path());
+    let bench = Bench::new(wt.repo(), wt.path(), team.cfg.security.cage);
     let flow = Flow { brief, wt, team, cancel, emit, host, bench, files: tree(&paths), troubles: &troubles };
     let mut report = Report::new(casting.reading.course, casting.crew, wt.snapshot()?);
     match report.course {

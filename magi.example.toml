@@ -44,7 +44,7 @@ interactive = ["vim", "nvim", "nano", "less", "man", "htop", "btop", "ssh", "tmu
 #   local              the model named in local_model
 #   claude[:model]     Claude Code       claude -p, no tools (aliases: opus, sonnet, haiku)
 #   codex[:model]      OpenAI Codex      codex exec --sandbox read-only
-#   agy[:model]        Antigravity       agy -p in a read-only cage (see: agy models; needs bubblewrap)
+#   agy[:model]        Antigravity       agy -p (see: agy models)
 #   ollama:<model>     local model       ollama run
 #   cmd:<name>         your own CLI, defined below in [commands.<name>]
 #   mock               fixed rules, no model
@@ -91,7 +91,7 @@ uriel = "auto"     # explores the project; several on a large request, side by s
 gabriel = "auto"   # plans a large request and splits it into parts ([mission] plan: every request)
 michael = "auto"   # writes the code, and plans it when there is no gabriel
 raphael = "auto"   # fixes what tests and reviews found (whoever wrote, unless you name another)
-remiel = "auto"    # writes the missing tests and tries them (magi runs them again, in its cage)
+remiel = "auto"    # writes the missing tests and tries them (magi runs them again)
 raguel = "auto"    # reviews; from another family than whoever wrote, if there is one
 # How many, at most. Every agent uses quota: a small request gets only michael and raguel, a
 # normal one a single agent for each trade but gabriel, a large one as many as these allow.
@@ -167,7 +167,7 @@ backends = ["local", "claude:haiku", "codex", "agy", "mock"]
 effort = "low"
 on_unavailable = "ask"   # if SEELE does not answer: "ask" asks you, "allow" lets it pass
 stand_in = true          # an archangel's CLI fails (quota, time, error): SEELE's local model does
-                         # its work, reading, writing and running in a cage without network.
+                         # its work, reading, writing and running commands.
                          # Never when a provider refuses the request for its content.
 stand_in_chars = 36000   # prompt it reads when standing in; raise it with num_ctx in its Modelfile
 triggers = [
@@ -191,13 +191,10 @@ triggers = [
 # The models' CLIs run in an empty private folder instead of the project: no hooks, CLAUDE.md,
 # AGENTS.md or rules from the repository. magi passes the context itself.
 isolate_cli = true
-# agy can write anywhere, so it runs in a bubblewrap cage. Where there is none (macOS) magi does
-# not use it, unless this is true: then it votes and answers without a cage, with nothing but its
-# instructions to keep it from writing, and takes no part in missions. No effect where the cage works.
-agy_without_cage = false
-# With agy_without_cage, missions too: agy explores and reviews. It then reads the project's files with
-# nothing to stop it from writing anywhere, should one of them talk it into it.
-agy_in_missions = false
+# magi acts on the system as any other CLI does: agy and the tests of a mission run with your own
+# permissions. true puts them in a bubblewrap cage (Linux only): disk read-only except the copy, the
+# common key folders hidden, no network for the tests. Without bubblewrap they are then not run.
+cage = false
 
 # Any other CLI. Placeholders in argv: {prompt} {system}. Each one becomes a single argument:
 # a shell (sh -c "… {prompt}") is refused, because it would interpret the models' text. The

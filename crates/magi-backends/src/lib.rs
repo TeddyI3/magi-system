@@ -3,7 +3,7 @@
 //!
 //! - `claude[:model]`  → Claude Code (`claude -p`, no tools; the web through [`browser`])
 //! - `codex[:model]`   → OpenAI Codex (`codex exec`, read-only sandbox)
-//! - `agy[:model]`     → Google Antigravity (`agy -p`, in a read-only cage; without one only if the user says so)
+//! - `agy[:model]`     → Google Antigravity (`agy -p`; in a read-only cage with `[security] cage`)
 //! - `ollama:<model>`  → local model (`ollama run`)
 //! - `cmd:<name>`      → any other CLI, defined in `[commands.<name>]`
 //! - `mock`            → fixed rules, no model
@@ -156,22 +156,12 @@ pub struct Call<'a> {
     pub cancel: Option<&'a AtomicBool>,
 }
 
-/// What keeps agy, which does not contain itself. Without the cage only where bubblewrap does
-/// not work, and only as far as the user accepts it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Hold {
-    Cage,
-    /// Free, but only to vote and answer (`agy_without_cage`).
-    Council,
-    /// Free, and it reads the project in missions too (`agy_in_missions`).
-    Missions,
-}
-
 #[derive(Clone, Debug)]
 pub enum Backend {
     Claude { model: Option<String> },
     Codex { model: Option<String> },
-    Agy { model: Option<String>, hold: Hold },
+    /// `caged`: inside bubblewrap (`[security] cage`).
+    Agy { model: Option<String>, caged: bool },
     Ollama { model: String },
     Cmd { name: String, spec: CommandSpec },
     Mock,
@@ -203,13 +193,7 @@ impl Backend {
 
     /// Does it read the files of the working folder by itself (otherwise it only sees the prompt)?
     pub fn reads_files(&self) -> bool {
-        matches!(self, Backend::Claude { .. } | Backend::Codex { .. } | Backend::Agy { .. }) && self.joins_missions()
-    }
-
-    /// May it work in a mission? agy without its cage only if the user says so: it reads the
-    /// project's files, and whatever they talk it into it can write, in the copy or anywhere else.
-    pub fn joins_missions(&self) -> bool {
-        !matches!(self, Backend::Agy { hold: Hold::Council, .. })
+        matches!(self, Backend::Claude { .. } | Backend::Codex { .. } | Backend::Agy { .. })
     }
 
     /// The model's family: two nodes of the same family make similar mistakes.
@@ -276,9 +260,6 @@ impl Backend {
         if self.is_mock() {
             bail!("mock backend: no model");
         }
-        if call.tools != Tools::None && !self.joins_missions() {
-            bail!("{}: takes no part in missions without its cage", self.label());
-        }
         if call.tools == Tools::Edit {
             if !self.can_edit() {
                 bail!("{}: cannot edit files while staying inside the working folder", self.label());
@@ -295,7 +276,7 @@ impl Backend {
         let reply = match self {
             Backend::Claude { model } => claude::complete(model.as_deref(), call, cwd),
             Backend::Codex { model } => codex::complete(model.as_deref(), call, cwd, &dir),
-            Backend::Agy { model, hold } => agy::complete(model.as_deref(), *hold == Hold::Cage, call, cwd, &dir),
+            Backend::Agy { model, caged } => agy::complete(model.as_deref(), *caged, call, cwd, &dir),
             Backend::Ollama { model } => ollama::complete(model, call, cwd),
             Backend::Cmd { spec, .. } => custom::complete(spec, call, cwd),
             Backend::Mock => unreachable!(),
@@ -406,7 +387,7 @@ mod tests {
 
     #[test]
     fn silence_is_an_error_except_for_the_writer() {
-        let agy = Backend::Agy { model: None, hold: Hold::Cage };
+        let agy = Backend::Agy { model: None, caged: true };
         let err = check_not_empty(&agy, Tools::None, Reply { text: " \n".into(), ..Default::default() }).unwrap_err();
         assert_eq!(err.to_string(), "agy: empty reply");
         assert!(check_not_empty(&agy, Tools::Edit, Reply::default()).is_ok());
@@ -425,15 +406,9 @@ mod tests {
             web: false,
             cancel: None,
         };
-        let refused = Backend::Agy { model: None, hold: Hold::Cage }.complete(&call).unwrap_err().to_string();
+        let refused = Backend::Agy { model: None, caged: true }.complete(&call).unwrap_err().to_string();
         assert!(refused.contains("cannot edit files"), "{refused}");
         assert!(Backend::Ollama { model: "qwen3:14b".into() }.complete(&call).is_err());
-        let reads = Call { tools: Tools::Read, ..call };
-        let open = Backend::Agy { model: None, hold: Hold::Council };
-        assert!(open.complete(&reads).unwrap_err().to_string().contains("without its cage"));
-        assert!(!open.reads_files() && !open.joins_missions());
-        let free = Backend::Agy { model: None, hold: Hold::Missions };
-        assert!(free.reads_files() && free.joins_missions() && !free.can_edit(), "it reads, it never writes for magi");
         let isolated = Call { workdir: Workdir::Isolated, ..call };
         let err = Backend::Claude { model: None }.complete(&isolated).unwrap_err().to_string();
         assert!(err.contains("without a working folder"), "{err}");

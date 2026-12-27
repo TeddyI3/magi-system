@@ -68,6 +68,7 @@ pub struct Host<'a> {
     web: bool,
     /// Characters a local model reads in one prompt.
     local_budget: usize,
+    caged: bool,
 }
 
 /// An agent's place of work while its turn lasts: it calls its model from here, and what
@@ -108,12 +109,14 @@ impl<'a> Host<'a> {
             begun: &String::new,
             web: false,
             local_budget: LOCAL_BUDGET,
+            caged: false,
         }
     }
 
-    /// How much a local model reads in one prompt, when it is an agent itself.
-    pub fn with_local_budget(mut self, chars: usize) -> Host<'a> {
-        self.local_budget = chars;
+    /// How much a local model reads in one prompt, when it is an agent itself, and whether its
+    /// commands run in a cage.
+    pub fn with_local(mut self, chars: usize, caged: bool) -> Host<'a> {
+        (self.local_budget, self.caged) = (chars, caged);
         self
     }
 
@@ -196,7 +199,7 @@ impl<'a> Host<'a> {
         // A local model has no tools: magi does their work around it, as for a stand-in.
         if node.backend.writes_through_magi() {
             let (backend, effort) = (node.backend.clone(), node.effort.clone());
-            let local = StandIn { backend, effort, budget: self.local_budget };
+            let local = StandIn { backend, effort, budget: self.local_budget, caged: self.caged };
             let begun = (agent.tools() == Tools::Edit).then(self.begun);
             return local
                 .work(self.folder, order, begun.as_deref(), node.timeout, self.cancel)
@@ -321,7 +324,7 @@ mod tests {
         // `cat` gives the prompt back: enough to see what the local model was asked.
         let echo = magi_backends::CommandSpec { argv: vec!["cat".into()], stdin: true, local: true };
         let local =
-            StandIn { backend: Backend::Cmd { name: "echo".into(), spec: echo }, effort: "off".into(), budget: 10_000 };
+            StandIn { backend: Backend::Cmd { name: "echo".into(), spec: echo }, effort: "off".into(), budget: 10_000, caged: false };
         let begun = || "M a.rs  +1 at 7".to_string();
         let host = Host::new(Path::new("/"), 1, &cancel, &emit).with_stand_in(Some(local), &begun);
         let mut broken = agent(Angel::Raguel);
@@ -372,7 +375,7 @@ mod tests {
         let mut broken = agent(Angel::Michael);
         broken.node.backend = cmd("magi-no-such-program");
         let begun = || "M a.rs  +1 at 7".to_string();
-        let local = StandIn { backend: cmd("cat"), effort: "off".into(), budget: 10_000 };
+        let local = StandIn { backend: cmd("cat"), effort: "off".into(), budget: 10_000, caged: false };
         let host = Host::new(dir.path(), 1, &cancel, &|_| {}).with_stand_in(Some(local), &begun);
         let order = Order { system: "write", user: "the work", schema: None };
         let text = host.send(&broken, "the work", |desk| desk.call(&order)).unwrap().text;

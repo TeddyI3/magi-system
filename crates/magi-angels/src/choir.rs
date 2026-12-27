@@ -83,6 +83,8 @@ impl Choir {
         let tuning = self.tunings[node.id.index()].get(&angel).cloned().unwrap_or_default();
         // Exploring is reading: a low effort is enough unless the user wants otherwise.
         let usual = match cfg.mission.effort.as_str() {
+            // Reasoning long, a local model fills its context before it answers.
+            "auto" if node.backend.writes_through_magi() => "medium",
             "auto" => difficulty.effort(angel),
             _ if angel == Angel::Uriel => "low",
             fixed => fixed,
@@ -119,6 +121,16 @@ pub(crate) fn seat(s: Seat) -> Option<NodeId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_model_never_reasons_long_by_itself() {
+        let (choir, mut cfg) = (Choir::demo(), Config::default());
+        let local = node(NodeId::Casper, Backend::Ollama { model: "x".into() });
+        let effort = |cfg: &Config| choir.agent(Angel::Michael, &local, cfg, Difficulty::Hard).node.effort;
+        assert_eq!(effort(&cfg), "medium");
+        cfg.mission.effort = "high".into();
+        assert_eq!(effort(&cfg), "high", "unless the user wants it");
+    }
 
     fn node(id: NodeId, backend: Backend) -> Node {
         Node { id, backend, effort: "medium".into(), timeout: Duration::from_secs(1), isolate: true }

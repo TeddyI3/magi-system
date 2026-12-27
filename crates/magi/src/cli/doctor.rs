@@ -33,8 +33,8 @@ pub fn doctor(nodes: &[Node; 3], cfg: &Config, probe: &Probe) -> Result<()> {
             line(name, "not signed in", login);
         } else if !probe.has(name) {
             line(name, "missing", &format!("{}, then {login}", install(name)));
-        } else if name == "agy" && !probe.cage && !probe.agy_without_cage {
-            line(name, "not used", "needs bubblewrap, or agy_without_cage = true in [security]");
+        } else if name == "agy" && probe.wants_cage && !probe.cage {
+            line(name, "not used", "cage = true needs bubblewrap");
         } else {
             line(name, "ok", "");
         }

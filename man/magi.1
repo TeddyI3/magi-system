@@ -283,9 +283,10 @@ and
 .I ~/.local/state/magi/missions
 The copies missions work on.
 .SH NOTES
-The tests of a mission run in a cage without network, made with
-.BR bwrap (1);
-without it they are not run, and magi says so.
+The tests of a mission run in the copy with the user's permissions. With
+.B cage = true
+they run in a cage without network, made with
+.BR bwrap (1).
 .SH EXAMPLES
 .EX
 magi \-\-ask "command to see the free space"

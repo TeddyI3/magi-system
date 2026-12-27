@@ -296,7 +296,12 @@ impl Terminal {
         let (pid, magi) = (home.file("pid"), env!("CARGO_BIN_EXE_magi"));
         let inside = format!("stty rows 40 cols 120; echo $$ > {}; exec {magi}", pid.display());
         let script = Command::new("script")
-            .args(["-qfec", &inside, "/dev/null"])
+            // The BSD one (macOS) takes the command as its last arguments.
+            .args(if cfg!(target_os = "macos") {
+                vec!["-q", "/dev/null", "sh", "-c", &inside]
+            } else {
+                vec!["-qfec", &inside, "/dev/null"]
+            })
             .current_dir(home.path())
             .env("HOME", home.path())
             .env("SHELL", "/bin/sh")
@@ -318,7 +323,8 @@ impl Terminal {
     /// The program that runs in it.
     fn name(&self) -> String {
         let pid = std::fs::read_to_string(self.home.file("pid")).unwrap_or_default();
-        std::fs::read_to_string(format!("/proc/{}/comm", pid.trim())).unwrap_or_default().trim().to_string()
+        let ps = Command::new("ps").args(["-o", "comm=", "-p", pid.trim()]).output().unwrap();
+        String::from_utf8_lossy(&ps.stdout).trim().rsplit('/').next().unwrap_or_default().to_string()
     }
 
     fn keys(&mut self, keys: &str) {

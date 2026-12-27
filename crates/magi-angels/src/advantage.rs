@@ -256,9 +256,7 @@ impl Scales<'_> {
             if angel == Angel::Raguel && same_node {
                 add(OWN_WORK, "own work".into());
             }
-            fit.barred = if !backend.joins_missions() {
-                Some(Bar::Never("has no cage here".into()))
-            } else if angel.writes() && !backend.can_edit() && !backend.writes_through_magi() {
+            fit.barred = if angel.writes() && !backend.can_edit() && !backend.writes_through_magi() {
                 Some(Bar::Never("may not write files here".into()))
             } else if angel == Angel::Uriel && !backend.reads_files() {
                 Some(Bar::Never("cannot read files by itself".into()))

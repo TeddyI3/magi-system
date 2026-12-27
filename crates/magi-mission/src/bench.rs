@@ -1,7 +1,7 @@
-//! The workbench where magi runs the tests of a mission: its cage, without network (the
-//! loopback works), where only the copy can change. The dependencies installed in the
+//! The workbench where magi runs the tests of a mission: in the copy, as the user would, or
+//! in a cage with `[security] cage`. The dependencies installed in the
 //! project but ignored by git (`node_modules`, `.venv`…) are missing from the copy: they
-//! are lent to it for the run, without the project ever changing.
+//! are lent to it for the run.
 
 use crate::trial::Outcome;
 use magi_backends::cage::{self, Loan};
@@ -25,12 +25,13 @@ const LAST_LINES: usize = 6;
 pub(crate) struct Bench {
     copy: PathBuf,
     loans: Vec<Loan>,
+    caged: bool,
     works: bool,
 }
 
 impl Bench {
-    pub fn new(project: &Path, copy: &Path) -> Bench {
-        Bench { copy: copy.to_path_buf(), loans: loans(project, copy), works: cage::works() }
+    pub fn new(project: &Path, copy: &Path, caged: bool) -> Bench {
+        Bench { copy: copy.to_path_buf(), loans: loans(project, copy), caged, works: !caged || cage::works() }
     }
 
     /// The names of the folders lent: `node_modules, web/node_modules`.
@@ -42,10 +43,10 @@ impl Bench {
     /// Runs the tests in the copy. What they leave there is for the caller to undo.
     pub fn run(&self, command: &str, cancel: &AtomicBool) -> Outcome {
         if !self.works {
-            return Outcome::Impossible("magi runs them only in its cage, and bubblewrap does not work here".into());
+            return Outcome::Impossible("cage = true, and bubblewrap does not work here".into());
         }
         let script = format!("{}{command}", self.prelude());
-        match cage::run_in(&self.copy, &[self.copy.join(".git")], &self.loans, &script, LIMIT, Some(cancel)) {
+        match cage::run_in(&self.copy, &[self.copy.join(".git")], &self.loans, self.caged, &script, LIMIT, Some(cancel)) {
             Ok(o) if o.ok => Outcome::Passed,
             Ok(o) => match cannot_run(&o, &self.copy) {
                 Some(why) => Outcome::Impossible(why),
@@ -243,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn dependencies_are_lent_and_the_project_never_changes() {
+    fn dependencies_are_lent_for_the_run() {
         let (project, copy) = (TempDir::new(), TempDir::new());
         for d in ["node_modules/.bin", "web/node_modules", ".venv/bin"] {
             std::fs::create_dir_all(project.0.join(d)).unwrap();
@@ -251,7 +252,7 @@ mod tests {
         std::fs::write(project.0.join("node_modules/dep.js"), "dep").unwrap();
         std::fs::write(project.0.join(".venv/pyvenv.cfg"), "").unwrap();
         std::fs::create_dir(copy.0.join("web")).unwrap();
-        let bench = Bench::new(&project.0, &copy.0);
+        let bench = Bench::new(&project.0, &copy.0, false);
         assert_eq!(bench.lent(), "node_modules, .venv, web/node_modules");
         assert!(bench.prelude().contains("/.venv/bin'") && bench.prelude().contains("PYTHONPATH="));
         if !bench.works {
@@ -260,8 +261,9 @@ mod tests {
         let stop = AtomicBool::new(false);
         let test = "grep -q dep node_modules/dep.js && echo x > node_modules/made && echo x > left.log";
         assert_eq!(bench.run(test, &stop), Outcome::Passed);
-        assert!(!project.0.join("node_modules/made").exists() && copy.0.join("left.log").exists());
-        assert_eq!(Bench::new(&project.0, &copy.0).loans.len(), 3, "the empty folders it left are lent again");
+        assert!(copy.0.join("left.log").exists() && !copy.0.join("node_modules").exists(), "the loan ends with the run");
+        assert!(project.0.join("node_modules/made").exists(), "without a cage it is the project's own folder");
+        assert_eq!(Bench::new(&project.0, &copy.0, false).loans.len(), 3, "the empty folders it left are lent again");
         let failed = bench.run("echo 'expected 2'; echo 'fine'; exit 1", &stop);
         assert_eq!(failed, Outcome::Failed { lines: vec!["expected 2".into(), "fine".into()], before: false });
         let missing = bench.run("no-such-runner-magi --all", &stop);

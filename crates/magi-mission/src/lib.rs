@@ -516,10 +516,8 @@ pub(crate) mod tests {
         assert_eq!((report.findings.len(), report.said.len()), (1, 2));
         let runs = events.iter().filter(|e| matches!(e, Event::Running(_))).count();
         assert_eq!(runs, 2, "after the fix magi runs the same tests again, without asking anybody");
-        if magi_backends::cage::works() {
-            assert_eq!(report.trial.as_ref().map(Trial::label), Some("tests pass"));
-            assert!(report.clean_approval() && report.alarms.is_empty() && report.ruling.is_none());
-        }
+        assert_eq!(report.trial.as_ref().map(Trial::label), Some("tests pass"));
+        assert!(report.clean_approval() && report.alarms.is_empty() && report.ruling.is_none());
         assert!(!project.0.join(mock::FILE).exists(), "nothing enters the project by itself");
 
         worktree.apply(&report.snapshot).unwrap();
@@ -605,7 +603,7 @@ pub(crate) mod tests {
         let copy = prepared.worktree.path().to_path_buf();
         let mut t = demo_team();
         t.cfg.angels.michael = Seat::Casper;
-        t.nodes[2].backend = Backend::Agy { model: None, hold: magi_backends::Hold::Cage };
+        t.nodes[2].backend = Backend::Agy { model: None, caged: true };
         let err = run(&Brief::plain("x"), prepared.worktree, &t, &AtomicBool::new(false), &|_| {}).unwrap_err();
         assert!(err.contains("cannot be kept inside the working copy"), "{err}");
         assert!(!copy.exists());

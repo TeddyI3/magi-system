@@ -384,16 +384,14 @@ pub struct SecurityConfig {
     /// The models' CLIs run in an empty private folder instead of the project: no
     /// hooks, CLAUDE.md, AGENTS.md or rules from the repository.
     pub isolate_cli: bool,
-    /// Where bubblewrap does not work (macOS), use agy all the same, without its cage: it can
-    /// write anywhere. It votes and answers; it takes no part in missions.
-    pub agy_without_cage: bool,
-    /// With `agy_without_cage`, missions too: agy explores and reviews the project uncaged.
-    pub agy_in_missions: bool,
+    /// agy and the tests of a mission in a bubblewrap cage (Linux only). Without it they act on
+    /// the system as any other CLI does.
+    pub cage: bool,
 }
 
 impl Default for SecurityConfig {
     fn default() -> Self {
-        SecurityConfig { isolate_cli: true, agy_without_cage: false, agy_in_missions: false }
+        SecurityConfig { isolate_cli: true, cage: false }
     }
 }
 
@@ -632,9 +630,7 @@ impl Config {
         let mut used: Vec<String> = lists.flatten().filter_map(|b| b.split(':').next()).map(String::from).collect();
         used.sort();
         used.dedup();
-        let s = &self.security;
-        let (agy_without_cage, agy_in_missions) = (s.agy_without_cage, s.agy_in_missions);
-        Wishes { agy_without_cage, agy_in_missions, used, state: state_dir() }
+        Wishes { cage: self.security.cage, used, state: state_dir() }
     }
 
     /// A list of backends with `local` replaced by `local_model` (dropped if unset).
@@ -803,8 +799,8 @@ mod tests {
         assert!(parse("[seele]\nenable = false").is_err());
         assert!(parse("[seele]\non_unavailble = \"allow\"").is_err());
         assert!(parse("[security]\nisolate_cli = false").is_ok());
-        assert!(!parse("").unwrap().security.agy_without_cage, "only if the user asks for it");
-        assert!(parse("[security]\nagy_without_cage = true").unwrap().security.agy_without_cage);
+        assert!(!parse("").unwrap().security.cage, "only if the user asks for it");
+        assert!(parse("[security]\ncage = true").unwrap().security.cage);
     }
 
     #[test]

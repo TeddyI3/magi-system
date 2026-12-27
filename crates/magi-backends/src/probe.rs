@@ -1,6 +1,6 @@
 //! What is installed on this machine: detected once, at startup.
 
-use super::{Hold, browser};
+use super::browser;
 use super::process::{Job, PrivateDir, run};
 use super::spec::CommandSpec;
 use std::collections::BTreeMap;
@@ -11,10 +11,8 @@ use std::time::Duration;
 /// What the configuration wants to know about this machine.
 #[derive(Debug, Clone, Default)]
 pub struct Wishes {
-    /// `[security] agy_without_cage`.
-    pub agy_without_cage: bool,
-    /// `[security] agy_in_missions`.
-    pub agy_in_missions: bool,
+    /// `[security] cage`.
+    pub cage: bool,
     /// The CLIs some list of backends names: only these are asked whether they are signed in.
     pub used: Vec<String>,
     /// Where magi remembers that agy is signed in: asking takes it seconds.
@@ -28,12 +26,10 @@ pub struct Probe {
     /// Installed, but without a login: as if they were not there.
     pub signed_out: Vec<String>,
     pub ollama_models: Option<Vec<String>>,
-    /// Bubblewrap works: the CLIs that do not contain themselves can be used.
+    /// The user wants bubblewrap around agy and the tests (`[security] cage`).
+    pub wants_cage: bool,
+    /// And it works here.
     pub cage: bool,
-    /// The user lets agy run without a cage (`[security] agy_without_cage`).
-    pub agy_without_cage: bool,
-    /// And lets it work in missions like that (`[security] agy_in_missions`).
-    pub agy_in_missions: bool,
     /// Blood Browser, the web of claude.
     pub browser: Option<PathBuf>,
     /// claude is among the CLIs in use: without the browser it has no web.
@@ -64,7 +60,7 @@ impl Probe {
         });
         let programs: Vec<String> = found.into_iter().filter(|p| !signed_out.contains(p)).collect();
         let ollama_models = programs.iter().any(|p| p == "ollama").then(list_ollama).flatten();
-        let cage = programs.iter().any(|p| p == "agy") && super::cage::works();
+        let cage = wishes.cage && super::cage::works();
         let browser = find(browser::PROGRAM);
         if let Some(program) = &browser {
             browser::enable(program.clone());
@@ -74,20 +70,10 @@ impl Probe {
             programs,
             signed_out,
             ollama_models,
+            wants_cage: wishes.cage,
             cage,
-            agy_without_cage: wishes.agy_without_cage,
-            agy_in_missions: wishes.agy_in_missions,
             browser,
             wants_browser,
-        }
-    }
-
-    /// What keeps agy on this machine, once it may be used.
-    pub(crate) fn hold(&self) -> Hold {
-        match (self.cage, self.agy_in_missions) {
-            (true, _) => Hold::Cage,
-            (false, true) => Hold::Missions,
-            (false, false) => Hold::Council,
         }
     }
 
@@ -104,19 +90,12 @@ impl Probe {
         if self.wants_browser && self.browser.is_none() {
             out.push("blood-browser is not installed: claude has no web (magi --doctor says how)".into());
         }
-        if self.has("agy") && !self.cage {
-            out.push(if self.agy_without_cage && self.agy_in_missions {
-                "agy runs without a cage, in missions too (agy_in_missions): it reads the project and can write anywhere"
-                    .into()
-            } else if self.agy_without_cage {
-                "agy runs without a cage (agy_without_cage): it can write anywhere; it votes and answers, but takes \
-                 no part in missions"
-                    .into()
-            } else {
-                "agy is not used: it can write anywhere and bubblewrap (bwrap), which contains it, does not work here \
-                 (to use it all the same: agy_without_cage in [security])"
-                    .into()
-            });
+        if self.wants_cage && !self.cage {
+            out.push(
+                "bubblewrap (bwrap) does not work here: with cage = true agy is not used and the tests of a mission \
+                 are not run"
+                    .into(),
+            );
         }
         out
     }

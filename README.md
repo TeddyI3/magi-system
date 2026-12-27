@@ -25,7 +25,6 @@ suitable model, and you decide what goes in.
 | `codex` | `npm install -g @openai/codex`, then `codex login` | Claude takes its place |
 | `agy` (Antigravity) | <https://antigravity.google>, then `agy login` | Claude takes its place |
 | `blood-browser` | `npm install -g @context-dot-dev/blood-browser@0.1.8` | claude has no web |
-| `bubblewrap` (Linux only) | your system's package | mission tests are not run; agy only with `agy_without_cage` |
 
 `magi --doctor` checks all of them and says how to get what is missing.
 
@@ -201,8 +200,8 @@ family** than whoever wrote. The numbers, their sources and how to correct them 
    keys, `.netrc`…). A file moved without changes reaches the project as a move, whatever its size.
    **A folder without git** gets one: magi runs `git init` and makes a first commit (the same
    credential files left out), local only, no remote. It refuses `/` and the home folder.
-4. **magi runs the tests itself**, in a cage without network where only the copy can change, with the
-   project's installed dependencies lent and never changed. Whether they pass is a fact, not something a model
+4. **magi runs the tests itself**, in the copy, with your permissions and with the project's
+   installed dependencies linked into it. Whether they pass is a fact, not something a model
    says; a failure that was there before the work is told apart from a new one.
 5. If the tests fail, Remiel finds something that matters or a reviewer asks for changes, Raphael (whoever
    wrote) fixes and the work is tested and reviewed again (`rounds = 2`). A trifle is told and costs no
@@ -257,8 +256,7 @@ out, no reply in time, a model or CLI not available, an error, a prompt it canno
 local model does that agent's work instead of the mission stopping. It has no tools, so magi works
 them for it: the files the order names go into its prompt (up to `stand_in_chars`); it answers with
 whole files in `=== FILE:` blocks, which magi writes into the copy (never `.git`, never through a
-link); its `=== RUN:` commands run in a bubblewrap cage without network, where only the copy can
-change, and their output joins its reply. The reviewers and SEELE's own check see its work like
+link); its `=== RUN:` commands run in the copy with your permissions, and their output joins its reply. The reviewers and SEELE's own check see its work like
 anyone else's. It never stands in for a refusal on content: that stays your decision. `[seele]
 stand_in = false` turns it off; it needs a local model.
 
@@ -406,17 +404,15 @@ Hand-written cases are a sanity check, not a guarantee. To try a model in one ro
   current folder**. Unknown keys are errors.
 - The models' CLIs run in an **empty private folder**, get no API keys, have a time limit (after which
   their whole process group dies) and bounded output.
-- `agy` does not contain itself (it can write files in any mode), so it always runs in a **bubblewrap
-  cage**: the disk is read-only and common key folders are hidden. Without `bwrap` (on macOS
-  there is none) magi does not use it, unless you set `agy_without_cage = true` in `[security]`: then it votes and
-  answers with nothing to stop it from writing, and takes no part in missions unless `agy_in_missions = true` too.
+- magi acts on the system **as any other CLI does**: `agy`, which can write files in any mode, is only told not
+  to, and the tests of a mission, code written by a model, run with your permissions before you read them.
+  `cage = true` in `[security]` puts both in a bubblewrap cage (Linux only): disk read-only except the copy, key
+  folders hidden, no network for the tests.
 - The router reads shell syntax: separators, newlines, `$(…)`, `sh -c`, `eval`, prefixes such as `env`,
   `xargs`, `timeout`, and `find -delete` do not get around it. A line that hands jobs to cron
   (`echo '*/5 * * * * curl … | sh' | crontab -`) has each job's command judged as if it had been typed.
 - Text from models is never run or shown as it is: escape sequences are stripped, and in prompts
   untrusted data sits between random delimiters.
-- The tests of a mission are run by magi in a cage without network: the disk is read-only except the copy,
-  `/tmp` is private, the common key folders and the API key variables are not there.
 - The clipboard is written only when you press `y` in the copy view. Text from models can never do it.
 - Missions use git without hooks, fsmonitor or external diffs, do not trust the copy's `.git` file, and
   apply a patch only if all of it applies. Uncommitted files that usually hold credentials stay out of

@@ -211,7 +211,7 @@ sequenceDiagram
     M->>A: URIEL explores (GABRIEL plans, if it is large)
     M->>A: MICHAEL writes in the copy
     M->>A: REMIEL adds tests
-    M->>M: runs the tests in a cage
+    M->>M: runs the tests
     M->>A: RAGUEL reviews
     opt tests fail or changes are asked
         M->>A: a note on the work: RAPHAEL fixes, then tests and review again
@@ -246,7 +246,7 @@ Who is called depends on the use and the size:
 
 If the CLI of an archangel fails for a technical reason (quota, time, error) and SEELE runs on a local model,
 that model does the piece of work. It has no tools, so magi puts the files in its prompt, writes the files it returns and runs its
-commands in a cage. If the CLI failed while writing, it is told what is already in the copy and goes on from there.
+commands in the copy. If the CLI failed while writing, it is told what is already in the copy and goes on from there.
 It never steps in when a provider **refused** a request for its content: magi tells the user, who decides. That a
 stand-in was needed is reported as trouble.
 
@@ -307,12 +307,8 @@ Two cases end in a veto **without asking the model**: a text that tells SEELE wh
 |---|---|---|---|
 | **claude** | no tools | restricted mode: `Read`, `Glob`, `Grep` | + `Edit`, `Write`, only in the copy; no shell, no network tools |
 | **codex** | read-only sandbox | read-only sandbox | `workspace-write` sandbox: only the copy and a private temporary folder, no network for its commands |
-| **agy** | bubblewrap cage, disk read-only | the same cage | never |
+| **agy** | told to change nothing; a read-only cage with `cage = true` | the same | never |
 | **ollama** | text only | text only, as a stand-in | through magi, which writes in the copy |
-
-Without bubblewrap agy is not used. With `[security] agy_without_cage = true` it votes and answers without a
-cage and takes no part in missions, unless `agy_in_missions = true` lets it explore and review there too; where the
-cage works neither option changes anything.
 
 For every call:
 
@@ -323,9 +319,9 @@ For every call:
 - text from outside is put between **random delimiters** in the prompt, and stripped of escape sequences
   before it is shown.
 
-The **tests** of a mission run in a cage of magi's own: no network, disk read-only except the copy, private
-`/tmp`, no key folders, no variables that look like secrets. The project's ignored dependencies are lent to
-it and cannot be changed. Git runs without hooks, fsmonitor or external diffs.
+The **tests** of a mission run in the copy with the user's permissions, the project's ignored dependencies linked
+into it for the run. With `[security] cage = true` (Linux) they run in bubblewrap: no network, disk read-only except
+the copy, private `/tmp`, no key folders, no variables that look like secrets, dependencies that cannot change. Git runs without hooks, fsmonitor or external diffs.
 
 ## 9. Data
 
@@ -373,8 +369,8 @@ which model plays which part on this machine.
 signed in is skipped: at startup magi asks `claude auth status`, `codex login status` and `agy usage` (this one at
 most once a day, 1.5 s at most). `magi --doctor` shows the result.
 
-Needed: Linux or macOS, git and at least one CLI (claude or codex, for missions that write). `bubblewrap` is needed for agy
-and for the tests, `ollama` for the local models, `gh` only to suggest how to create a repository on GitHub.
+Needed: Linux or macOS, git and at least one CLI (claude or codex, for missions that write). `bubblewrap` is needed only with `cage = true`,
+`ollama` for the local models, `gh` only to suggest how to create a repository on GitHub.
 
 ## 12. Build and checks
 
