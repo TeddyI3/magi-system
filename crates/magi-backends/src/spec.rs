@@ -2,6 +2,8 @@
 //! reading, checking and choosing the first one available.
 
 use super::Backend;
+#[cfg(test)]
+use super::Hold;
 use super::probe::Probe;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -90,7 +92,7 @@ fn available(spec: Spec, commands: &BTreeMap<String, CommandSpec>, probe: &Probe
         Spec::Codex(model) => probe.has("codex").then_some(Backend::Codex { model }),
         // Where the cage works agy is always in it, whatever the configuration says.
         Spec::Agy(model) => (probe.has("agy") && (probe.cage || probe.agy_without_cage))
-            .then_some(Backend::Agy { model, caged: probe.cage }),
+            .then(|| Backend::Agy { model, hold: probe.hold() }),
         Spec::Ollama(model) => probe.has_ollama_model(&model).then_some(Backend::Ollama { model }),
         Spec::Cmd(name) => {
             let cmd = commands.get(&name)?;
@@ -152,10 +154,13 @@ mod tests {
     fn agy_leaves_the_cage_only_if_the_user_says_so_and_there_is_none() {
         let agy = ["agy".to_string()];
         let allowed = Probe { cage: false, agy_without_cage: true, ..probe(&["agy"]) };
-        assert!(matches!(resolve(&agy, &BTreeMap::new(), &allowed), Backend::Agy { caged: false, .. }));
+        assert!(matches!(resolve(&agy, &BTreeMap::new(), &allowed), Backend::Agy { hold: Hold::Council, .. }));
         assert!(allowed.warnings()[0].contains("without a cage"), "never silently");
+        let missions = Probe { agy_in_missions: true, ..allowed.clone() };
+        assert!(matches!(resolve(&agy, &BTreeMap::new(), &missions), Backend::Agy { hold: Hold::Missions, .. }));
+        assert!(missions.warnings()[0].contains("missions too"));
         let works = Probe { cage: true, ..allowed.clone() };
-        assert!(matches!(resolve(&agy, &BTreeMap::new(), &works), Backend::Agy { caged: true, .. }));
+        assert!(matches!(resolve(&agy, &BTreeMap::new(), &works), Backend::Agy { hold: Hold::Cage, .. }));
         assert!(works.warnings().is_empty());
     }
 

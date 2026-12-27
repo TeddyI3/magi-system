@@ -390,7 +390,7 @@ mod tests {
         let crew = [
             auditor(Melchior, Backend::Codex { model: None }),
             auditor(Balthasar, Backend::Codex { model: None }),
-            auditor(Casper, Backend::Agy { model: None, caged: true }),
+            auditor(Casper, Backend::Agy { model: None, hold: magi_backends::Hold::Cage }),
         ];
         let mut duties = a.duties(&crew);
         let of = |id: NodeId| duties.iter().find(|d| d.checker.id() == id).map(|d| d.check.clone()).unwrap_or_default();

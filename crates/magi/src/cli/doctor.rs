@@ -27,7 +27,7 @@ pub fn doctor(nodes: &[Node; 3], cfg: &Config, probe: &Probe) -> Result<()> {
     let git = on_path("git");
     line("git", if git { "ok" } else { "missing" }, "");
     for (name, login) in ACCOUNTS {
-        if cfg.mode == Mode::Claude && name != "claude" {
+        if cfg.mode == Mode::Local || (cfg.mode == Mode::Claude && name != "claude") {
             line(name, "not needed", "");
         } else if probe.signed_out.iter().any(|p| p == name) {
             line(name, "not signed in", login);
@@ -53,8 +53,8 @@ pub fn doctor(nodes: &[Node; 3], cfg: &Config, probe: &Probe) -> Result<()> {
     } else {
         println!("council: {seats}");
     }
-    if !git || !nodes.iter().any(|n| n.backend.can_edit()) {
-        bail!("magi cannot carry out missions: it needs git and at least one of claude and codex, signed in");
+    if !git || !nodes.iter().any(|n| n.backend.can_edit() || n.backend.writes_through_magi()) {
+        bail!("magi cannot carry out missions: it needs git and claude or codex signed in, or a local model");
     }
     Ok(())
 }

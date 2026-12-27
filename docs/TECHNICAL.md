@@ -311,7 +311,8 @@ Two cases end in a veto **without asking the model**: a text that tells SEELE wh
 | **ollama** | text only | text only, as a stand-in | through magi, which writes in the copy |
 
 Without bubblewrap agy is not used. With `[security] agy_without_cage = true` it votes and answers without a
-cage and takes no part in missions; where the cage works the option changes nothing.
+cage and takes no part in missions, unless `agy_in_missions = true` lets it explore and review there too; where the
+cage works neither option changes anything.
 
 For every call:
 

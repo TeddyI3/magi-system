@@ -9,6 +9,8 @@
 #            to the next one, Claude in the usual lists
 #   claude   Claude Code alone (opus, sonnet, haiku), whatever else is installed: one subscription.
 #            It replaces the lists of backends below; a local model may still be SEELE and Metatron
+#   local    the local_model alone, in every seat: nothing leaves this machine. In missions magi reads
+#            and writes the files for it, as far as [seele] stand_in_chars and its context allow
 mode = "auto"
 
 shell = "/bin/sh"            # runs your commands: <shell> -c "<cmd>"
@@ -193,6 +195,9 @@ isolate_cli = true
 # not use it, unless this is true: then it votes and answers without a cage, with nothing but its
 # instructions to keep it from writing, and takes no part in missions. No effect where the cage works.
 agy_without_cage = false
+# With agy_without_cage, missions too: agy explores and reviews. It then reads the project's files with
+# nothing to stop it from writing anywhere, should one of them talk it into it.
+agy_in_missions = false
 
 # Any other CLI. Placeholders in argv: {prompt} {system}. Each one becomes a single argument:
 # a shell (sh -c "… {prompt}") is refused, because it would interpret the models' text. The

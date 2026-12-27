@@ -140,6 +140,7 @@ pub(crate) fn run(
     };
     let host = Host::new(wt.path(), team.cfg.angels.bounded().at_once, cancel, &agents)
         .with_stand_in(stand_in, &begun)
+        .with_local_budget(team.cfg.seele.stand_in_chars)
         .with_web(casting.reading.trade.needs_the_web());
     let bench = Bench::new(wt.repo(), wt.path());
     let flow = Flow { brief, wt, team, cancel, emit, host, bench, files: tree(&paths), troubles: &troubles };

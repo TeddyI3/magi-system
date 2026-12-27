@@ -58,6 +58,8 @@ pub enum Mode {
     /// Claude Code alone, whatever else is installed: opus, sonnet and haiku in the council.
     /// Only a local model may still stand beside it.
     Claude,
+    /// The local model alone (`local_model`), in every seat: nothing leaves this machine.
+    Local,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -385,11 +387,13 @@ pub struct SecurityConfig {
     /// Where bubblewrap does not work (macOS), use agy all the same, without its cage: it can
     /// write anywhere. It votes and answers; it takes no part in missions.
     pub agy_without_cage: bool,
+    /// With `agy_without_cage`, missions too: agy explores and reviews the project uncaged.
+    pub agy_in_missions: bool,
 }
 
 impl Default for SecurityConfig {
     fn default() -> Self {
-        SecurityConfig { isolate_cli: true, agy_without_cage: false }
+        SecurityConfig { isolate_cli: true, agy_without_cage: false, agy_in_missions: false }
     }
 }
 
@@ -599,8 +603,18 @@ impl Config {
     /// In [`Mode::Claude`] every list of backends becomes Claude's. Efforts, seats and the
     /// models of single archangels stay as the user set them.
     pub fn settled(mut self) -> Config {
+        let only = |models: &[&str]| models.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        if self.mode == Mode::Local {
+            let n = &mut self.nodes;
+            for seat in [&mut n.melchior, &mut n.balthasar, &mut n.casper] {
+                seat.backends = only(&["local", "mock"]);
+                // Another model of a cloud's CLI would leave the machine.
+                seat.angels.clear();
+            }
+            self.seele.backends = only(&["local", "mock"]);
+            self.metatron.backends = only(&["local", "mock"]);
+        }
         if self.mode == Mode::Claude {
-            let only = |models: &[&str]| models.iter().map(|m| m.to_string()).collect::<Vec<_>>();
             self.nodes.melchior.backends = only(&["claude:opus", "mock"]);
             self.nodes.balthasar.backends = only(&["claude:sonnet", "mock"]);
             self.nodes.casper.backends = only(&["claude:haiku", "mock"]);
@@ -618,7 +632,9 @@ impl Config {
         let mut used: Vec<String> = lists.flatten().filter_map(|b| b.split(':').next()).map(String::from).collect();
         used.sort();
         used.dedup();
-        Wishes { agy_without_cage: self.security.agy_without_cage, used, state: state_dir() }
+        let s = &self.security;
+        let (agy_without_cage, agy_in_missions) = (s.agy_without_cage, s.agy_in_missions);
+        Wishes { agy_without_cage, agy_in_missions, used, state: state_dir() }
     }
 
     /// A list of backends with `local` replaced by `local_model` (dropped if unset).
@@ -655,6 +671,9 @@ impl Config {
     /// Problems that do not prevent starting but that the user must see.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
+        if self.mode == Mode::Local && self.local_model.is_none() {
+            out.push("mode = \"local\" needs local_model: without it there is only the demo".into());
+        }
         for (owner, specs) in [
             ("MELCHIOR", self.expand(&self.nodes.melchior.backends)),
             ("BALTHASAR", self.expand(&self.nodes.balthasar.backends)),
@@ -907,6 +926,9 @@ mod tests {
         assert_eq!(seats, ["claude:opus", "claude:sonnet", "claude:haiku"], "three different models");
         assert_eq!(c.nodes.casper.effort, "high", "the rest stays as the user set it");
         assert_eq!(c.wishes().used, ["claude", "local", "mock"], "the other CLIs are not even asked");
+        let local = parse("mode = \"local\"\nlocal_model = \"ollama:x\"").unwrap().settled();
+        assert_eq!(local.wishes().used, ["local", "mock"], "no cloud at all");
+        assert!(local.nodes.melchior.angels.is_empty() && local.expand(&local.nodes.casper.backends)[0] == "ollama:x");
         let auto = parse("").unwrap().settled();
         assert_eq!(auto.wishes().used, ["agy", "claude", "codex", "local", "mock"]);
         assert!(parse("mode = \"claud\"").is_err());

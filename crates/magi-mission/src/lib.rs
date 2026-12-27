@@ -605,7 +605,7 @@ pub(crate) mod tests {
         let copy = prepared.worktree.path().to_path_buf();
         let mut t = demo_team();
         t.cfg.angels.michael = Seat::Casper;
-        t.nodes[2].backend = Backend::Agy { model: None, caged: true };
+        t.nodes[2].backend = Backend::Agy { model: None, hold: magi_backends::Hold::Cage };
         let err = run(&Brief::plain("x"), prepared.worktree, &t, &AtomicBool::new(false), &|_| {}).unwrap_err();
         assert!(err.contains("cannot be kept inside the working copy"), "{err}");
         assert!(!copy.exists());

@@ -3,7 +3,7 @@
 //! has no number: nobody is left out because of it.
 
 use super::process::{Job, PrivateDir, first_line, run};
-use super::{Backend, agy, strings};
+use super::{Backend, Hold, agy, strings};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -52,10 +52,10 @@ pub fn read(backend: &Backend, timeout: Duration, cancel: Option<&AtomicBool>) -
             let job = Job::new(&argv, dir.path(), timeout).stdin(CODEX_ASKS).cancel(cancel);
             codex(&first_line(&job, |l| codex(l).is_some()).ok()??)
         }
-        Backend::Agy { model, caged } => {
+        Backend::Agy { model, hold } => {
             let home = std::env::var_os("HOME").map(PathBuf::from);
             let argv = strings(["agy", "usage"]);
-            let argv = if *caged { agy::caged(argv, home.as_deref(), dir.path()) } else { argv };
+            let argv = if *hold == Hold::Cage { agy::caged(argv, home.as_deref(), dir.path()) } else { argv };
             agy_table(&ask(&argv)?, model.as_deref())
         }
         Backend::Ollama { .. } | Backend::Cmd { .. } | Backend::Mock => None,

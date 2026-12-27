@@ -145,7 +145,7 @@ fn settle(s: &Scales, course: Course, size: Size) -> Result<(Crew, Vec<Choice>),
     Ok((crew, choices))
 }
 
-const NO_WRITER: &str = "no node can write: at least one needs claude or codex, the CLIs that stay in the working copy";
+const NO_WRITER: &str = "no node can write: at least one needs claude, codex or a local model, which stay in the working copy";
 
 /// A seat fixed on a node that cannot do the job is an error to correct, not to work around.
 fn check_fixed_seats(s: &Scales, course: Course) -> Result<(), String> {
@@ -154,7 +154,7 @@ fn check_fixed_seats(s: &Scales, course: Course) -> Result<(), String> {
         let n = &s.nodes[id.index()];
         if !n.backend.joins_missions() {
             return Err(format!(
-                "[angels] {} is {}, but {} takes no part in missions without its cage: use \"auto\" or another node",
+                "[angels] {} is {}, but {} takes no part in missions without its cage: use \"auto\", another node or agy_in_missions",
                 angel.key(),
                 n.id.name(),
                 n.backend.label()
@@ -167,7 +167,7 @@ fn check_fixed_seats(s: &Scales, course: Course) -> Result<(), String> {
     for angel in Angel::ALL.into_iter().filter(|x| x.writes()) {
         let Some(id) = crate::choir::seat(s.cfg.angels.seat(angel)) else { continue };
         let n = &s.nodes[id.index()];
-        if !n.backend.can_edit() && !n.backend.is_mock() {
+        if !n.backend.can_edit() && !n.backend.writes_through_magi() && !n.backend.is_mock() {
             return Err(format!(
                 "[angels] {} is {}, but {} cannot be kept inside the working copy: use \"auto\" or a node with claude or codex",
                 angel.key(),
@@ -184,7 +184,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::Kind;
     use NodeId::*;
-    use magi_backends::{Backend, Probe};
+    use magi_backends::{Backend, Hold, Probe};
     use magi_config::Skill;
     use magi_council::NodeId;
 
@@ -203,7 +203,7 @@ pub(crate) mod tests {
         nodes([
             Backend::Claude { model: Some("opus".into()) },
             Backend::Codex { model: None },
-            Backend::Agy { model: None, caged: true },
+            Backend::Agy { model: None, hold: Hold::Cage },
         ])
     }
 
@@ -351,17 +351,20 @@ pub(crate) mod tests {
         assert_eq!(audit.settle(Course::Audit, Size::Small).unwrap().1[0].job, "audits");
         let mut readers = Case::new(Kind::Sec);
         readers.nodes[0].backend = Backend::Ollama { model: "x".into() };
-        readers.nodes[1].backend = Backend::Agy { model: None, caged: true };
+        readers.nodes[1].backend = Backend::Agy { model: None, hold: Hold::Cage };
         assert_eq!(ids(&readers.crew(Course::Audit, Size::Large).raguel), [Balthasar, Casper], "only who reads files");
     }
 
     #[test]
     fn agy_without_a_cage_stays_out_of_missions() {
         let mut case = Case::new(Kind::Dev);
-        case.nodes[2].backend = Backend::Agy { model: None, caged: false };
+        case.nodes[2].backend = Backend::Agy { model: None, hold: Hold::Council };
         for course in [Course::Create, Course::Test, Course::Audit] {
             assert_eq!(case.crew(course, Size::Large).angels_of(Casper), [], "{course:?}");
         }
+        let mut free = Case::new(Kind::Dev);
+        free.nodes[2].backend = Backend::Agy { model: None, hold: Hold::Missions };
+        assert!(!free.crew(Course::Create, Size::Large).angels_of(Casper).is_empty(), "the user let it in");
         case.cfg.angels.raguel = Seat::Casper;
         for course in [Course::Create, Course::Audit] {
             assert!(case.settle(course, Size::Small).unwrap_err().contains("without its cage"), "{course:?}");
@@ -400,8 +403,14 @@ pub(crate) mod tests {
         assert!(crew.same_family());
         assert_eq!(crew.angels_of(Casper), [], "nobody is played by a missing CLI");
 
+        let local = || Backend::Ollama { model: "x".into() };
+        let mut alone = Case::new(Kind::Dev);
+        alone.nodes = nodes([local(), local(), local()]);
+        let crew = alone.crew(Course::Create, Size::Large);
+        assert!(crew.michael.is_some() && crew.remiel.is_some(), "a local model writes through magi");
+        assert!(crew.uriel.is_empty(), "but it cannot explore by itself");
         let mut nobody = Case::new(Kind::Dev);
-        nobody.nodes = nodes([Backend::Agy { model: None, caged: true }, Backend::Mock, Backend::Mock]);
+        nobody.nodes = nodes([Backend::Agy { model: None, hold: Hold::Cage }, Backend::Mock, Backend::Mock]);
         assert!(nobody.settle(Course::Create, Size::Small).unwrap_err().contains("no node can write"));
     }
 

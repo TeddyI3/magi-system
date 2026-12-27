@@ -37,7 +37,7 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 /// How much of a command's output goes back.
 const MAX_RUN_OUTPUT: usize = 3000;
 
-const READING: &str = "You stand in for another agent whose tool failed. You have no tools: the files of the project \
+const READING: &str = "You have no tools: the files of the project \
      you need are below, as far as they fit; if something you need is missing, say so instead of guessing.";
 
 const WRITING: &str = "You have no tools: magi changes the files for you. To create or change a file, write the whole \
@@ -51,8 +51,8 @@ const WRITING: &str = "You have no tools: magi changes the files for you. To cre
      === RUN: command\n\
      Paths are relative to the project. After the blocks, write your summary.";
 
-const BEGUN: &str = "The agent you stand in for stopped before the end, and may have changed files already. Go on from \
-     there: keep what is right, finish what is missing.";
+const BEGUN: &str = "Part of the work may already be in the folder, done by you or by another agent. Go on from there: keep \
+     what is right, finish what is missing.";
 
 impl StandIn {
     /// Does the error allow a stand-in? Not a refusal for content, not a cancellation.

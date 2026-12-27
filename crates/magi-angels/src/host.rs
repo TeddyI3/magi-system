@@ -12,6 +12,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError, RwLock};
 
+/// The usual `[seele] stand_in_chars`.
+const LOCAL_BUDGET: usize = 36_000;
+
 /// What an agent is asked.
 pub struct Order<'a> {
     pub system: &'a str,
@@ -63,6 +66,8 @@ pub struct Host<'a> {
     /// What the copy holds when somebody who writes is stood in for, told as in a prompt.
     begun: &'a (dyn Fn() -> String + Sync),
     web: bool,
+    /// Characters a local model reads in one prompt.
+    local_budget: usize,
 }
 
 /// An agent's place of work while its turn lasts: it calls its model from here, and what
@@ -102,7 +107,14 @@ impl<'a> Host<'a> {
             stand_in: None,
             begun: &String::new,
             web: false,
+            local_budget: LOCAL_BUDGET,
         }
+    }
+
+    /// How much a local model reads in one prompt, when it is an agent itself.
+    pub fn with_local_budget(mut self, chars: usize) -> Host<'a> {
+        self.local_budget = chars;
+        self
     }
 
     /// Lets the agents search the web, where their CLI can: for requests that are research.
@@ -181,6 +193,15 @@ impl<'a> Host<'a> {
 
     fn call_own(&self, agent: &Agent, order: &Order) -> Result<Reply, String> {
         let node = &agent.node;
+        // A local model has no tools: magi does their work around it, as for a stand-in.
+        if node.backend.writes_through_magi() {
+            let (backend, effort) = (node.backend.clone(), node.effort.clone());
+            let local = StandIn { backend, effort, budget: self.local_budget };
+            let begun = (agent.tools() == Tools::Edit).then(self.begun);
+            return local
+                .work(self.folder, order, begun.as_deref(), node.timeout, self.cancel)
+                .map_err(|e| format!("{}: {e}", agent.name()));
+        }
         node.backend
             .complete(&Call {
                 system: order.system,
@@ -309,7 +330,7 @@ mod tests {
         let order = Order { system: "review", user: "the diff", schema: None };
         let reply = host.send(&broken, "the diff", |desk| desk.call(&order));
         let text = reply.expect("the stand-in answers").text;
-        assert!(text.contains("the diff") && text.contains("You stand in"), "{text}");
+        assert!(text.contains("the diff") && text.contains("You have no tools"), "{text}");
         assert!(!text.contains("a.rs"), "whoever only reads left nothing halfway");
         let seen = events.lock().unwrap();
         assert!(seen.iter().any(|e| matches!(e, AgentEvent::StoodIn { angel: Angel::Raguel, .. })));
@@ -322,6 +343,23 @@ mod tests {
         let alone = Host::new(Path::new("/"), 1, &cancel, &|_| {});
         let left = alone.send(&broken, "the diff", |desk| desk.call(&order));
         assert!(left.is_err(), "without a stand-in the error stays");
+    }
+
+    #[test]
+    fn a_local_model_is_an_agent_through_magi() {
+        let (cancel, dir) = (AtomicBool::new(false), magi_backends::process::PrivateDir::new().unwrap());
+        let events = Mutex::new(Vec::new());
+        let emit = |e: AgentEvent| events.lock().unwrap().push(e);
+        // `cat` answers with the order, which holds a block: magi writes the file it asks for.
+        let spec = magi_backends::CommandSpec { argv: vec!["cat".into()], stdin: true, local: true };
+        let mut writer = agent(Angel::Michael);
+        writer.node.backend = Backend::Cmd { name: "echo".into(), spec };
+        let order = Order { system: "write", user: "\n=== FILE: made.txt\nhello\n=== END\n", schema: None };
+        let host = Host::new(dir.path(), 1, &cancel, &emit);
+        host.send(&writer, "the work", |desk| desk.call(&order)).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.file("made.txt")).unwrap(), "hello\n");
+        let seen = events.lock().unwrap();
+        assert!(!seen.iter().any(|e| matches!(e, AgentEvent::StoodIn { .. })), "it does its own work");
     }
 
     #[test]
