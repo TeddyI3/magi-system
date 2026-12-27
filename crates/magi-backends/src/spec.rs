@@ -122,9 +122,8 @@ mod tests {
     fn probe(programs: &[&str]) -> Probe {
         Probe {
             programs: programs.iter().map(|s| s.to_string()).collect(),
-            ollama_models: None,
             cage: true,
-            agy_without_cage: false,
+            ..Default::default()
         }
     }
 
@@ -155,7 +154,7 @@ mod tests {
         let allowed = Probe { cage: false, agy_without_cage: true, ..probe(&["agy"]) };
         assert!(matches!(resolve(&agy, &BTreeMap::new(), &allowed), Backend::Agy { caged: false, .. }));
         assert!(allowed.warnings()[0].contains("without a cage"), "never silently");
-        let works = Probe { cage: true, ..allowed };
+        let works = Probe { cage: true, ..allowed.clone() };
         assert!(matches!(resolve(&agy, &BTreeMap::new(), &works), Backend::Agy { caged: true, .. }));
         assert!(works.warnings().is_empty());
     }

@@ -1023,7 +1023,7 @@ fn main() {
     let number = |i: usize| args.get(i).and_then(|n| n.parse().ok()).unwrap_or(1).max(1);
     let (rounds, at_once): (usize, usize) = (number(1), number(2));
     let cfg = Config::default();
-    let probe = Probe::detect(&cfg.commands, cfg.security.agy_without_cage);
+    let probe = Probe::detect(&cfg.commands, &cfg.wishes());
     let backend = resolve(std::slice::from_ref(&spec), &cfg.commands, &probe);
     assert!(!backend.is_mock(), "{spec}: not available here");
     let timeout = Duration::from_secs(120);

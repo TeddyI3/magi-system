@@ -28,6 +28,7 @@ const HELP: &str = "magi — a shell with a council of models (through local CLI
   magi --ask QUESTION   ask the council and exit
   magi --vote COMMAND   have the council vote on a command and exit (it is never run)
   magi --nodes          the CLIs found, the nodes and who supplies each archangel
+  magi --doctor         what magi needs on this machine, what is missing and how to get it
   magi --guide          the project's guide (MAGI.md): its commands, whether it is approved
   magi --guide approve  approve it as it is: every model of a mission follows it
 
@@ -50,7 +51,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         "" | "--mission" | "--missione" | "--test" | "--audit" | "--base" | "--dispatch" | "--missions" | "--ask"
-        | "--vote" | "--nodes" | "--guide" => {}
+        | "--vote" | "--nodes" | "--doctor" | "--guide" => {}
         other => bail!("unknown option {other}: magi --help lists them"),
     }
 
@@ -65,7 +66,8 @@ fn main() -> Result<()> {
         "--vote" if words.is_empty() => bail!("usage: magi --vote \"command\""),
         _ => {}
     }
-    let probe = Probe::detect(&loaded.config.commands, loaded.config.security.agy_without_cage);
+    loaded.config = loaded.config.settled();
+    let probe = Probe::detect(&loaded.config.commands, &loaded.config.wishes());
     loaded.warnings.extend(probe.warnings());
     loaded.warnings.extend(magi_angels::kind::warnings(&loaded.config));
     let (nodes, seele) = engine::assemble(&loaded.config, &probe);
@@ -77,6 +79,7 @@ fn main() -> Result<()> {
             cli::nodes(&nodes, &seele, &choir, &loaded.config, &probe);
             return Ok(());
         }
+        "--doctor" => return cli::doctor(&nodes, &loaded.config, &probe),
         "--ask" => return cli::ask(&words, &nodes, &seele, &loaded.config),
         "--vote" => return cli::vote(&words, &nodes, &seele),
         _ => {}

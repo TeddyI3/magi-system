@@ -5,7 +5,7 @@
 //! error (a typo does not go unnoticed) and invalid backends become warnings shown
 //! at startup.
 
-use magi_backends::{Backend, CommandSpec, spec};
+use magi_backends::{Backend, CommandSpec, Wishes, spec};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -13,6 +13,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Whether the council is made of every CLI there is, or of Claude alone.
+    pub mode: Mode,
     /// Interpreter used to run the commands (`<shell> -c "<cmd>"`).
     pub shell: String,
     /// Full-screen programs: they run with the real terminal, outside the TUI.
@@ -43,6 +45,19 @@ pub struct Config {
     pub security: SecurityConfig,
     /// Extra CLIs, usable as `cmd:<name>`.
     pub commands: BTreeMap<String, CommandSpec>,
+}
+
+/// Which CLIs magi works with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Each list of backends as it is: a CLI that is missing or not signed in gives its place
+    /// to the next one, which in the usual lists is Claude.
+    #[default]
+    Auto,
+    /// Claude Code alone, whatever else is installed: opus, sonnet and haiku in the council.
+    /// Only a local model may still stand beside it.
+    Claude,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -486,6 +501,7 @@ fn default_skill(key: &str, family: &str) -> Skill {
         good_at: good_at.into(),
     };
     match (key, family) {
+        ("claude:sonnet", _) => s([7, 8, 8, 8, 8], &["dev", "tst"], "everyday code, tests and reviews"),
         ("claude:haiku", _) => s([5, 6, 5, 7, 5], &[], "small, quick edits"),
         (_, "claude") => s(
             [9, 9, 8, 8, 8],
@@ -544,7 +560,7 @@ impl Default for Nodes {
         melchior.angels.insert(Angel::Uriel, quick);
         Nodes {
             melchior,
-            balthasar: node(&["codex", "claude:haiku", "agy", "mock"], "low"),
+            balthasar: node(&["codex", "claude:sonnet", "agy", "mock"], "low"),
             casper: node(&["agy", "claude:haiku", "codex", "mock"], "low"),
         }
     }
@@ -553,6 +569,7 @@ impl Default for Nodes {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            mode: Mode::Auto,
             shell: "/bin/sh".into(),
             interactive: [
                 "vim", "nvim", "vi", "nano", "emacs", "helix", "hx", "less", "more", "man", "top", "htop", "btop",
@@ -579,6 +596,31 @@ impl Default for Config {
 }
 
 impl Config {
+    /// In [`Mode::Claude`] every list of backends becomes Claude's. Efforts, seats and the
+    /// models of single archangels stay as the user set them.
+    pub fn settled(mut self) -> Config {
+        if self.mode == Mode::Claude {
+            let only = |models: &[&str]| models.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+            self.nodes.melchior.backends = only(&["claude:opus", "mock"]);
+            self.nodes.balthasar.backends = only(&["claude:sonnet", "mock"]);
+            self.nodes.casper.backends = only(&["claude:haiku", "mock"]);
+            self.seele.backends = only(&["local", "claude:haiku", "mock"]);
+            self.metatron.backends = only(&["local", "claude:haiku", "mock"]);
+        }
+        self
+    }
+
+    /// What to look for on this machine.
+    pub fn wishes(&self) -> Wishes {
+        let n = &self.nodes;
+        let lists = [&n.melchior.backends, &n.balthasar.backends, &n.casper.backends];
+        let lists = lists.into_iter().chain([&self.seele.backends, &self.metatron.backends]);
+        let mut used: Vec<String> = lists.flatten().filter_map(|b| b.split(':').next()).map(String::from).collect();
+        used.sort();
+        used.dedup();
+        Wishes { agy_without_cage: self.security.agy_without_cage, used, state: state_dir() }
+    }
+
     /// A list of backends with `local` replaced by `local_model` (dropped if unset).
     pub fn expand(&self, backends: &[String]) -> Vec<String> {
         self.expand_with(backends, None)
@@ -854,5 +896,19 @@ mod tests {
     #[test]
     fn current_directory_is_never_a_candidate() {
         assert!(!candidates().iter().any(|p| p == &PathBuf::from("magi.toml")));
+    }
+
+    #[test]
+    fn claude_alone_takes_every_seat() {
+        let text = "mode = \"claude\"\n[nodes.casper]\nbackends = [\"agy\"]\neffort = \"high\"";
+        let c = parse(text).unwrap().settled();
+        let first = |n: &NodeConfig| n.backends[0].clone();
+        let seats = [&c.nodes.melchior, &c.nodes.balthasar, &c.nodes.casper].map(first);
+        assert_eq!(seats, ["claude:opus", "claude:sonnet", "claude:haiku"], "three different models");
+        assert_eq!(c.nodes.casper.effort, "high", "the rest stays as the user set it");
+        assert_eq!(c.wishes().used, ["claude", "local", "mock"], "the other CLIs are not even asked");
+        let auto = parse("").unwrap().settled();
+        assert_eq!(auto.wishes().used, ["agy", "claude", "codex", "local", "mock"]);
+        assert!(parse("mode = \"claud\"").is_err());
     }
 }

@@ -1,7 +1,7 @@
 //! The nodes' backends: every model is a CLI installed on this machine, used with
 //! the login it already has (no API, no key).
 //!
-//! - `claude[:model]`  → Claude Code (`claude -p`, no tools)
+//! - `claude[:model]`  → Claude Code (`claude -p`, no tools; the web through [`browser`])
 //! - `codex[:model]`   → OpenAI Codex (`codex exec`, read-only sandbox)
 //! - `agy[:model]`     → Google Antigravity (`agy -p`, in a read-only cage; without one only if the user says so)
 //! - `ollama:<model>`  → local model (`ollama run`)
@@ -19,6 +19,7 @@
 //! without the CLI) and an entry in [`Backend`] and in [`spec::Spec`].
 
 mod agy;
+pub mod browser;
 pub mod cage;
 mod claude;
 mod codex;
@@ -29,7 +30,7 @@ pub mod process;
 pub mod quota;
 pub mod spec;
 
-pub use probe::Probe;
+pub use probe::{Probe, Wishes};
 pub use spec::{CommandSpec, resolve};
 
 use anyhow::{Result, anyhow, bail};
@@ -149,7 +150,7 @@ pub struct Call<'a> {
     pub workdir: Workdir<'a>,
     pub timeout: Duration,
     pub tools: Tools,
-    /// May it search the web? (codex; the other CLIs decide by themselves or cannot.)
+    /// May it search the web? (codex with its own search, claude with [`browser`]; agy decides by itself.)
     pub web: bool,
     /// If it becomes true, the CLI is stopped.
     pub cancel: Option<&'a AtomicBool>,

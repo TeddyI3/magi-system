@@ -11,10 +11,33 @@ suitable model, and you decide what goes in.
 | Node | Role in the council | Backends, in order (the first one installed wins) |
 |---|---|---|
 | **MELCHIOR · 1** | the scientist: plans, reasons | `claude` opus → agy → codex |
-| **BALTHASAR · 2** | the mother: safety, privacy | `codex` → claude haiku → agy |
+| **BALTHASAR · 2** | the mother: safety, privacy | `codex` → claude sonnet → agy |
 | **CASPER · 3** | the woman: practical intuition, quick answers | `agy` → claude haiku → codex |
 | **SEELE** | the supervisor: silent, it speaks when something is dangerous or goes wrong | its local model → claude haiku → codex → agy → rules |
 | **METATRON** | the dispatcher: reads each request and shows who would do it best, and by how much | its local model → claude haiku → the words of the request |
+
+## Requirements
+
+| What | Install | Without it |
+|---|---|---|
+| `git` | your system's package | no missions |
+| `claude` (Claude Code) | `curl -fsSL https://claude.ai/install.sh \| bash`, then `claude auth login` | codex writes the missions |
+| `codex` | `npm install -g @openai/codex`, then `codex login` | Claude takes its place |
+| `agy` (Antigravity) | <https://antigravity.google>, then `agy login` | Claude takes its place |
+| `blood-browser` | `npm install -g @context-dot-dev/blood-browser@0.1.8` | claude has no web |
+| `bubblewrap` (Linux only) | your system's package | mission tests are not run; agy only with `agy_without_cage` |
+
+`magi --doctor` checks all of them and says how to get what is missing.
+
+**Claude alone.** With no `codex` or `agy`, or no subscription for them, Claude Code agents take every place by
+themselves: opus, sonnet and haiku in the council. A CLI that is installed but not signed in counts as missing. To
+have it so even with the others installed: `mode = "claude"` in `magi.toml`. Three models of one family make similar
+mistakes, so their votes and reviews are worth less than those of three providers.
+
+**The web.** claude reads it through [Blood Browser](https://bloodbrowser.context.dev), which runs on your machine:
+only the text it reads is paid for. It has it for questions and research, never for votes or work on a project.
+codex and agy use their own search. The browser is young (pre-alpha, its TLS is not audited): do not use it for
+pages with secrets.
 
 ## Start
 

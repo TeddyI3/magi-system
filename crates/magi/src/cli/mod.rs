@@ -2,11 +2,14 @@
 //! ([`magi_council::engine`], [`magi_mission`]) and clean everything that comes from the
 //! models before printing it: no escape sequences reach the terminal.
 //!
+//! - `doctor`: `--doctor`
 //! - here: `--nodes`, `--ask`, `--vote`, `--missions`, `--guide`
 //! - `mission`: `--mission`, `--test`, `--audit`, `--dispatch`
 
+mod doctor;
 mod mission;
 
+pub use doctor::doctor;
 pub use mission::{base, dispatch, mission};
 
 use anyhow::{Result, anyhow, bail};

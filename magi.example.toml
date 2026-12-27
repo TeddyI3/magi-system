@@ -4,6 +4,13 @@
 # the models, define commands or switch SEELE off. Unknown keys are errors, so a typo
 # does not go unnoticed.
 
+# Who sits in the council.
+#   auto     every list below as it is: a CLI that is missing or not signed in gives its place
+#            to the next one, Claude in the usual lists
+#   claude   Claude Code alone (opus, sonnet, haiku), whatever else is installed: one subscription.
+#            It replaces the lists of backends below; a local model may still be SEELE and Metatron
+mode = "auto"
+
 shell = "/bin/sh"            # runs your commands: <shell> -c "<cmd>"
 complexity_threshold = 0.6   # questions above this go to MELCHIOR
 timeout_secs = 180           # longest wait for a vote or an answer
@@ -46,7 +53,7 @@ backends = ["claude:opus", "agy", "codex", "mock"]
 effort = "medium"
 
 [nodes.balthasar]  # the mother: guardian of safety and privacy
-backends = ["codex", "claude:haiku", "agy", "mock"]
+backends = ["codex", "claude:sonnet", "agy", "mock"]
 effort = "low"
 
 [nodes.casper]     # the woman: practical intuition, quick answers

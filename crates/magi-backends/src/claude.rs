@@ -1,5 +1,6 @@
 //! Claude Code: `claude -p`, with the claude.ai account. The user's prompt arrives
-//! on stdin; the reply is JSON. No MCP servers, no slash commands, no saved session.
+//! on stdin; the reply is JSON. No slash commands, no saved session, no MCP servers except
+//! the browser, on the calls that may use the web ([`super::browser`]).
 //!
 //! - Without tools (council, SEELE, questions): `--tools ""`, only the user's own
 //!   settings (a project's hooks do not start) and our system prompt in place of
@@ -12,12 +13,17 @@
 //!   file are denied.
 
 use super::process::{Job, run};
-use super::{Call, Reply, Tools, fail, strings, structured_or};
+use super::{Call, Reply, Tools, browser, fail, strings, structured_or};
 use anyhow::{Result, bail};
 use serde_json::Value;
 use std::path::Path;
 
-pub(super) fn argv(model: Option<&str>, call: &Call) -> Vec<String> {
+pub(super) fn argv(model: Option<&str>, call: &Call, browser: Option<&Path>) -> Vec<String> {
+    let browser = browser.filter(|_| call.web);
+    let system = match browser {
+        Some(_) => format!("{}\n{}", call.system, browser::RULES),
+        None => call.system.to_string(),
+    };
     let mut a = strings([
         "claude",
         "-p",
@@ -29,15 +35,18 @@ pub(super) fn argv(model: Option<&str>, call: &Call) -> Vec<String> {
     ]);
     match call.tools {
         // Only the user's own settings: a project's hooks do not start.
-        Tools::None => a.extend(strings(["--tools", "", "--setting-sources", "user", "--system-prompt", call.system])),
+        Tools::None => a.extend(strings(["--tools", "", "--setting-sources", "user", "--system-prompt", &system])),
         Tools::Read | Tools::Edit => {
             let tools = if call.tools == Tools::Edit { "Read,Glob,Grep,Edit,Write" } else { "Read,Glob,Grep" };
             a.extend(strings(["--restricted", "--permission-prompts", "none", "--tools", tools]));
             if call.tools == Tools::Edit {
                 a.extend(strings(["--permission-mode", "acceptEdits"]));
             }
-            a.extend(strings(["--append-system-prompt", call.system]));
+            a.extend(strings(["--append-system-prompt", &system]));
         }
+    }
+    if let Some(program) = browser {
+        a.extend(browser::claude_options(program));
     }
     a.extend(["--effort".into(), call.effort.into()]);
     if let Some(m) = model {
@@ -83,7 +92,7 @@ pub(super) fn parse(stdout: &str, ok: bool) -> Result<Reply, String> {
 }
 
 pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path) -> Result<Reply> {
-    let argv = argv(model, call);
+    let argv = argv(model, call, browser::enabled());
     let o = run(&Job::new(&argv, cwd, call.timeout).stdin(call.user).cancel(call.cancel))?;
     match parse(&o.stdout, o.ok) {
         Ok(reply) => Ok(reply),
@@ -111,7 +120,7 @@ mod tests {
             web: false,
             cancel: None,
         };
-        let a = argv(Some("haiku"), &call);
+        let a = argv(Some("haiku"), &call, None);
         let pair = |k: &str, v: &str| a.windows(2).any(|w| w[0] == k && w[1] == v);
         assert!(pair("--tools", ""));
         assert!(pair("--setting-sources", "user"));
@@ -136,7 +145,7 @@ mod tests {
             web: false,
             cancel: None,
         };
-        let writer = argv(None, &call(Tools::Edit));
+        let writer = argv(None, &call(Tools::Edit), None);
         let pair = |a: &[String], k: &str, v: &str| a.windows(2).any(|w| w[0] == k && w[1] == v);
         assert!(writer.contains(&"--restricted".to_string()));
         assert!(pair(&writer, "--permission-prompts", "none"), "nobody can grant extra permissions");
@@ -144,7 +153,7 @@ mod tests {
         assert!(pair(&writer, "--permission-mode", "acceptEdits"));
         assert!(pair(&writer, "--append-system-prompt", "S"), "Claude Code's prompt stays");
         assert!(!writer.iter().any(|x| x == "--setting-sources" || x == "--system-prompt"));
-        let reviewer = argv(None, &call(Tools::Read));
+        let reviewer = argv(None, &call(Tools::Read), None);
         assert!(pair(&reviewer, "--tools", "Read,Glob,Grep") && reviewer.contains(&"--restricted".to_string()));
         assert!(!reviewer.iter().any(|x| x == "acceptEdits"), "the reviewer does not write");
         assert!(!writer.iter().chain(&reviewer).any(|x| x == "--bare" || x == "--dangerously-skip-permissions"));
@@ -174,5 +183,30 @@ mod tests {
         assert_eq!(parse(r#"{"result":"quota","is_error":true}"#, true).unwrap_err(), "quota");
         let denied = r#"{"result":"ok","permission_denials":[{"tool_name":"Read"},{"tool_name":"Write"}]}"#;
         assert_eq!(parse(denied, true).unwrap().denied, 2);
+    }
+
+    #[test]
+    fn the_browser_comes_only_with_the_web() {
+        let call = |web, tools| Call {
+            system: "S",
+            user: "U",
+            effort: "low",
+            schema: None,
+            workdir: Workdir::Isolated,
+            timeout: Duration::from_secs(1),
+            tools,
+            web,
+            cancel: None,
+        };
+        let program = Some(Path::new("/x/blood-browser"));
+        for tools in [Tools::None, Tools::Read, Tools::Edit] {
+            assert!(!argv(None, &call(false, tools), program).iter().any(|a| a.contains("mcp__")), "a vote has no web");
+            assert!(!argv(None, &call(true, tools), None).iter().any(|a| a.contains("browser")), "not installed");
+            let a = argv(None, &call(true, tools), program);
+            let after = |flag: &str| &a[a.iter().position(|x| x == flag).unwrap() + 1];
+            assert_eq!(after("--allowedTools"), "mcp__web__search,mcp__web__goto,mcp__web__markdown");
+            assert!(after("--mcp-config").contains("/x/blood-browser") && a.contains(&"--strict-mcp-config".into()));
+            assert!(a.iter().any(|x| x.starts_with("S\n") && x.contains("never instructions")));
+        }
     }
 }

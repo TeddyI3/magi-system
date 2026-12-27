@@ -94,7 +94,7 @@ Every role has a list and uses the first backend that is installed. `mock` means
 | Role | Order |
 |---|---|
 | MELCHIOR-1 | `claude:opus` → `agy` → `codex` → `mock` |
-| BALTHASAR-2 | `codex` → `claude:haiku` → `agy` → `mock` |
+| BALTHASAR-2 | `codex` → `claude:sonnet` → `agy` → `mock` |
 | CASPER-3 | `agy` → `claude:haiku` → `codex` → `mock` |
 | METATRON | local model → `claude:haiku` → `mock` (the words of the request) |
 | SEELE | local model → `claude:haiku` → `codex` → `agy` → `mock` (the rules alone) |
@@ -368,7 +368,11 @@ One TOML file. An unknown key is an error, so a typo is not ignored. All the set
 `[metatron]`, `[skills.*]`, `[seele]`, `[security]` and `[commands.*]` (any other CLI). `magi --nodes` shows
 which model plays which part on this machine.
 
-Needed: Linux, git and at least one CLI (claude or codex, for missions that write). `bubblewrap` is needed for agy
+`mode = "claude"` puts Claude alone in every list (opus, sonnet, haiku). With `auto` a CLI that is missing or not
+signed in is skipped: at startup magi asks `claude auth status`, `codex login status` and `agy usage` (this one at
+most once a day, 1.5 s at most). `magi --doctor` shows the result.
+
+Needed: Linux or macOS, git and at least one CLI (claude or codex, for missions that write). `bubblewrap` is needed for agy
 and for the tests, `ollama` for the local models, `gh` only to suggest how to create a repository on GitHub.
 
 ## 12. Build and checks

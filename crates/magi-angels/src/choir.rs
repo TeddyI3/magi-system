@@ -137,9 +137,8 @@ mod tests {
         let cfg = Config::default();
         let probe = Probe {
             programs: ["claude", "codex"].map(String::from).to_vec(),
-            ollama_models: None,
             cage: true,
-            agy_without_cage: false,
+            ..Default::default()
         };
         let usual = nodes(Backend::Claude { model: Some("opus".into()) });
         let choir = Choir::assemble(&cfg, &probe, &usual);

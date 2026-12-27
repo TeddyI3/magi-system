@@ -443,9 +443,8 @@ pub(crate) mod tests {
         case.quotas = [left([71; 3])[0], week(15), week(8)];
         let probe = Probe {
             programs: ["claude", "codex", "agy"].map(String::from).to_vec(),
-            ollama_models: None,
             cage: true,
-            agy_without_cage: false,
+            ..Default::default()
         };
         let choir = Choir::assemble(&case.cfg, &probe, &case.nodes);
         let scales = Scales {

@@ -100,6 +100,11 @@ request names it (`fix what aud_261222 found`). Whether the tests pass is a fact
 Agents have the web only when the request is not work on the project (research, a trip, a purchase): in a
 project nothing they read in the files can send them looking for it.
 
+claude has the web through Blood Browser (`magi-backends` · `browser`): search, open and read, with no clicks,
+forms, scripts of its own or files, and private networks closed. What remains: a hostile page could talk the model
+into opening an address that carries something from its context (the terminal's text, with secrets redacted, or the
+files of a research mission); only its instructions forbid it. The browser is pre-alpha and its TLS is not audited.
+
 **What magi learns from.** `:base` alone sends the models what went wrong in the archived missions: magi's own
 words, cut at the first sentence, secrets redacted, the home folder's name removed. The requests stay out.
 An error of a CLI is quoted, so its first sentence can go along; the list is shown when the mission starts.
