@@ -88,7 +88,9 @@ fn available(spec: Spec, commands: &BTreeMap<String, CommandSpec>, probe: &Probe
     match spec {
         Spec::Claude(model) => probe.has("claude").then_some(Backend::Claude { model }),
         Spec::Codex(model) => probe.has("codex").then_some(Backend::Codex { model }),
-        Spec::Agy(model) => (probe.has("agy") && probe.cage).then_some(Backend::Agy { model }),
+        // Where the cage works agy is always in it, whatever the configuration says.
+        Spec::Agy(model) => (probe.has("agy") && (probe.cage || probe.agy_without_cage))
+            .then_some(Backend::Agy { model, caged: probe.cage }),
         Spec::Ollama(model) => probe.has_ollama_model(&model).then_some(Backend::Ollama { model }),
         Spec::Cmd(name) => {
             let cmd = commands.get(&name)?;
@@ -118,7 +120,12 @@ mod tests {
     use super::*;
 
     fn probe(programs: &[&str]) -> Probe {
-        Probe { programs: programs.iter().map(|s| s.to_string()).collect(), ollama_models: None, cage: true }
+        Probe {
+            programs: programs.iter().map(|s| s.to_string()).collect(),
+            ollama_models: None,
+            cage: true,
+            agy_without_cage: false,
+        }
     }
 
     #[test]
@@ -140,6 +147,17 @@ mod tests {
         let open = Probe { cage: false, ..probe(&["agy"]) };
         assert!(resolve(&agy, &BTreeMap::new(), &open).is_mock(), "no cage, no agy");
         assert_eq!(open.warnings().len(), 1);
+    }
+
+    #[test]
+    fn agy_leaves_the_cage_only_if_the_user_says_so_and_there_is_none() {
+        let agy = ["agy".to_string()];
+        let allowed = Probe { cage: false, agy_without_cage: true, ..probe(&["agy"]) };
+        assert!(matches!(resolve(&agy, &BTreeMap::new(), &allowed), Backend::Agy { caged: false, .. }));
+        assert!(allowed.warnings()[0].contains("without a cage"), "never silently");
+        let works = Probe { cage: true, ..allowed };
+        assert!(matches!(resolve(&agy, &BTreeMap::new(), &works), Backend::Agy { caged: true, .. }));
+        assert!(works.warnings().is_empty());
     }
 
     #[test]

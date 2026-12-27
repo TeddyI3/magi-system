@@ -310,6 +310,9 @@ Two cases end in a veto **without asking the model**: a text that tells SEELE wh
 | **agy** | bubblewrap cage, disk read-only | the same cage | never |
 | **ollama** | text only | text only, as a stand-in | through magi, which writes in the copy |
 
+Without bubblewrap agy is not used. With `[security] agy_without_cage = true` it votes and answers without a
+cage and takes no part in missions; where the cage works the option changes nothing.
+
 For every call:
 
 - outside a mission the CLI runs in an **empty private folder**, so files of the project such as hooks or

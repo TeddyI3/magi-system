@@ -3,8 +3,9 @@
 //!
 //! agy does not contain itself: neither `--mode plan` nor `--sandbox` stops it
 //! from writing files, inside and outside its folder (verified). So it always
-//! runs in a cage (see [`super::cage`]) where the disk is read-only, and without
-//! bubblewrap magi does not use it. It never writes for a mission.
+//! runs in a cage (see [`super::cage`]) where the disk is read-only. Without
+//! bubblewrap magi uses it only if the user says so (`[security] agy_without_cage`),
+//! and then only to vote and answer. It never writes for a mission.
 
 use super::process::{Job, PrivateDir, run};
 use super::{Call, Reply, cage, fail, strings, structured_or};
@@ -84,7 +85,7 @@ pub(super) fn parse(stdout: &str) -> Result<Reply, String> {
     })
 }
 
-pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path, dir: &PrivateDir) -> Result<Reply> {
+pub(super) fn complete(model: Option<&str>, in_cage: bool, call: &Call, cwd: &Path, dir: &PrivateDir) -> Result<Reply> {
     let tmp = dir.file("tmp");
     std::fs::DirBuilder::new().mode(0o700).create(&tmp)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -99,7 +100,8 @@ pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path, dir: &Priva
             .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()))?;
         text = pointer(&file);
     }
-    let argv = caged(argv(model, call, text), home.as_deref(), &tmp);
+    let argv = argv(model, call, text);
+    let argv = if in_cage { caged(argv, home.as_deref(), &tmp) } else { argv };
     // A little margin beyond the --print-timeout that agy applies by itself.
     let job = Job::new(&argv, cwd, call.timeout + Duration::from_secs(10)).cancel(call.cancel);
     let o = run(&job.env("TMPDIR", tmp.display().to_string()))?;
@@ -133,7 +135,7 @@ mod tests {
         let prompt = a.last().unwrap();
         assert!(prompt.starts_with("S\n") && prompt.ends_with("\n\nU") && prompt.contains("read-only"));
         let caged = caged(a, None, Path::new("/x/tmp"));
-        assert_eq!(caged[0], "bwrap", "agy never runs outside the cage");
+        assert_eq!(caged[0], "bwrap", "the cage comes first");
         assert!(caged.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
         let long = pointer(Path::new("/x/tmp/instructions.md"));
         assert!(long.contains("/x/tmp/instructions.md") && long.len() < 1024);

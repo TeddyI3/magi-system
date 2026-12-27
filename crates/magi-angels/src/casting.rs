@@ -149,6 +149,18 @@ const NO_WRITER: &str = "no node can write: at least one needs claude or codex, 
 
 /// A seat fixed on a node that cannot do the job is an error to correct, not to work around.
 fn check_fixed_seats(s: &Scales, course: Course) -> Result<(), String> {
+    for angel in Angel::ALL {
+        let Some(id) = crate::choir::seat(s.cfg.angels.seat(angel)) else { continue };
+        let n = &s.nodes[id.index()];
+        if !n.backend.joins_missions() {
+            return Err(format!(
+                "[angels] {} is {}, but {} takes no part in missions without its cage: use \"auto\" or another node",
+                angel.key(),
+                n.id.name(),
+                n.backend.label()
+            ));
+        }
+    }
     if !course.writes() {
         return Ok(());
     }
@@ -191,7 +203,7 @@ pub(crate) mod tests {
         nodes([
             Backend::Claude { model: Some("opus".into()) },
             Backend::Codex { model: None },
-            Backend::Agy { model: None },
+            Backend::Agy { model: None, caged: true },
         ])
     }
 
@@ -339,8 +351,21 @@ pub(crate) mod tests {
         assert_eq!(audit.settle(Course::Audit, Size::Small).unwrap().1[0].job, "audits");
         let mut readers = Case::new(Kind::Sec);
         readers.nodes[0].backend = Backend::Ollama { model: "x".into() };
-        readers.nodes[1].backend = Backend::Agy { model: None };
+        readers.nodes[1].backend = Backend::Agy { model: None, caged: true };
         assert_eq!(ids(&readers.crew(Course::Audit, Size::Large).raguel), [Balthasar, Casper], "only who reads files");
+    }
+
+    #[test]
+    fn agy_without_a_cage_stays_out_of_missions() {
+        let mut case = Case::new(Kind::Dev);
+        case.nodes[2].backend = Backend::Agy { model: None, caged: false };
+        for course in [Course::Create, Course::Test, Course::Audit] {
+            assert_eq!(case.crew(course, Size::Large).angels_of(Casper), [], "{course:?}");
+        }
+        case.cfg.angels.raguel = Seat::Casper;
+        for course in [Course::Create, Course::Audit] {
+            assert!(case.settle(course, Size::Small).unwrap_err().contains("without its cage"), "{course:?}");
+        }
     }
 
     #[test]
@@ -376,7 +401,7 @@ pub(crate) mod tests {
         assert_eq!(crew.angels_of(Casper), [], "nobody is played by a missing CLI");
 
         let mut nobody = Case::new(Kind::Dev);
-        nobody.nodes = nodes([Backend::Agy { model: None }, Backend::Mock, Backend::Mock]);
+        nobody.nodes = nodes([Backend::Agy { model: None, caged: true }, Backend::Mock, Backend::Mock]);
         assert!(nobody.settle(Course::Create, Size::Small).unwrap_err().contains("no node can write"));
     }
 
@@ -416,8 +441,12 @@ pub(crate) mod tests {
         let mut case = Case::new(Kind::Dev);
         let week = |used| Some(Quota { hours: Some(0), week: Some(used) });
         case.quotas = [left([71; 3])[0], week(15), week(8)];
-        let probe =
-            Probe { programs: ["claude", "codex", "agy"].map(String::from).to_vec(), ollama_models: None, cage: true };
+        let probe = Probe {
+            programs: ["claude", "codex", "agy"].map(String::from).to_vec(),
+            ollama_models: None,
+            cage: true,
+            agy_without_cage: false,
+        };
         let choir = Choir::assemble(&case.cfg, &probe, &case.nodes);
         let scales = Scales {
             nodes: &case.nodes,

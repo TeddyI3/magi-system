@@ -135,7 +135,12 @@ mod tests {
     #[test]
     fn a_node_can_play_an_archangel_with_another_model_of_its_cli() {
         let cfg = Config::default();
-        let probe = Probe { programs: ["claude", "codex"].map(String::from).to_vec(), ollama_models: None, cage: true };
+        let probe = Probe {
+            programs: ["claude", "codex"].map(String::from).to_vec(),
+            ollama_models: None,
+            cage: true,
+            agy_without_cage: false,
+        };
         let usual = nodes(Backend::Claude { model: Some("opus".into()) });
         let choir = Choir::assemble(&cfg, &probe, &usual);
         let uriel = choir.agent(Angel::Uriel, &usual[0], &cfg, Difficulty::Easy);

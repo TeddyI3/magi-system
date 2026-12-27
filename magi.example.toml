@@ -182,6 +182,10 @@ triggers = [
 # The models' CLIs run in an empty private folder instead of the project: no hooks, CLAUDE.md,
 # AGENTS.md or rules from the repository. magi passes the context itself.
 isolate_cli = true
+# agy can write anywhere, so it runs in a bubblewrap cage. Where there is none (macOS) magi does
+# not use it, unless this is true: then it votes and answers without a cage, with nothing but its
+# instructions to keep it from writing, and takes no part in missions. No effect where the cage works.
+agy_without_cage = false
 
 # Any other CLI. Placeholders in argv: {prompt} {system}. Each one becomes a single argument:
 # a shell (sh -c "… {prompt}") is refused, because it would interpret the models' text. The

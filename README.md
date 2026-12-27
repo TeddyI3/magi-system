@@ -381,7 +381,9 @@ Hand-written cases are a sanity check, not a guarantee. To try a model in one ro
 - The models' CLIs run in an **empty private folder**, get no API keys, have a time limit (after which
   their whole process group dies) and bounded output.
 - `agy` does not contain itself (it can write files in any mode), so it always runs in a **bubblewrap
-  cage**: the disk is read-only and common key folders are hidden. Without `bwrap` magi does not use it.
+  cage**: the disk is read-only and common key folders are hidden. Without `bwrap` (on macOS
+  there is none) magi does not use it, unless you set `agy_without_cage = true` in `[security]`: then it votes and
+  answers with nothing to stop it from writing, and takes no part in missions.
 - The router reads shell syntax: separators, newlines, `$(…)`, `sh -c`, `eval`, prefixes such as `env`,
   `xargs`, `timeout`, and `find -delete` do not get around it. A line that hands jobs to cron
   (`echo '*/5 * * * * curl … | sh' | crontab -`) has each job's command judged as if it had been typed.

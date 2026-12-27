@@ -65,7 +65,7 @@ fn main() -> Result<()> {
         "--vote" if words.is_empty() => bail!("usage: magi --vote \"command\""),
         _ => {}
     }
-    let probe = Probe::detect(&loaded.config.commands);
+    let probe = Probe::detect(&loaded.config.commands, loaded.config.security.agy_without_cage);
     loaded.warnings.extend(probe.warnings());
     loaded.warnings.extend(magi_angels::kind::warnings(&loaded.config));
     let (nodes, seele) = engine::assemble(&loaded.config, &probe);

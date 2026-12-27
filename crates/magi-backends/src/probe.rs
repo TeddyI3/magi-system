@@ -10,17 +10,19 @@ pub struct Probe {
     pub ollama_models: Option<Vec<String>>,
     /// Bubblewrap works: the CLIs that do not contain themselves can be used.
     pub cage: bool,
+    /// The user lets agy run without a cage (`[security] agy_without_cage`).
+    pub agy_without_cage: bool,
 }
 
 impl Probe {
-    pub fn detect(commands: &BTreeMap<String, CommandSpec>) -> Probe {
+    pub fn detect(commands: &BTreeMap<String, CommandSpec>, agy_without_cage: bool) -> Probe {
         let mut wanted: Vec<String> = ["claude", "codex", "agy", "ollama"].map(String::from).to_vec();
         wanted.extend(commands.values().filter_map(|c| c.argv.first().cloned()));
         wanted.dedup();
         let programs: Vec<String> = wanted.into_iter().filter(|p| on_path(p)).collect();
         let ollama_models = programs.iter().any(|p| p == "ollama").then(list_ollama).flatten();
         let cage = programs.iter().any(|p| p == "agy") && super::cage::works();
-        Probe { programs, ollama_models, cage }
+        Probe { programs, ollama_models, cage, agy_without_cage }
     }
 
     pub fn has(&self, program: &str) -> bool {
@@ -29,14 +31,17 @@ impl Probe {
 
     /// What the user should know about the CLIs of this machine.
     pub fn warnings(&self) -> Vec<String> {
-        if self.has("agy") && !self.cage {
-            vec![
-                "agy is not used: it can write anywhere and bubblewrap (bwrap), which contains it, does not work here"
-                    .into(),
-            ]
-        } else {
-            Vec::new()
+        if !self.has("agy") || self.cage {
+            return Vec::new();
         }
+        let warning = if self.agy_without_cage {
+            "agy runs without a cage (agy_without_cage): it can write anywhere; it votes and answers, but takes no part \
+             in missions"
+        } else {
+            "agy is not used: it can write anywhere and bubblewrap (bwrap), which contains it, does not work here \
+             (to use it all the same: agy_without_cage in [security])"
+        };
+        vec![warning.into()]
     }
 
     pub fn has_ollama_model(&self, model: &str) -> bool {
