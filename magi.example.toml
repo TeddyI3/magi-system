@@ -80,6 +80,16 @@ effort = "auto"         # reasoning effort of the archangels: METATRON reads how
 timeout_secs = 900      # longest wait for each agent (uriel: 240 at most; whoever writes: three times this)
 # dir = "/absolute/path"   # where the copies are made (default: ~/.local/state/magi/missions)
 
+# What magi remembers between one mission and the next, whatever model comes: a note for each
+# fact, in Markdown, linked as [[name]] (Obsidian can open them). Those of a project are in its
+# magi-notes folder: missions propose them, and they go in only with your yes. Your own hold for
+# every project: `:prefer tabs, not spaces` writes one.
+[memory]
+enabled = true          # false: no note goes along with a request, and no mission proposes one
+chars = 6000            # how much of them goes along with a request (yours count apart); beyond
+                        # that only the ones that concern it (500-20000)
+# dir = "/absolute/path"   # your own notes, a folder of your vault too (default: ~/.config/magi/notes)
+
 # The archangels: one trade each, the same for every model. "auto" gives an archangel to the
 # most competent node for the request; a name (melchior | balthasar | casper) fixes it.
 # Only claude and codex may write (michael, raphael, remiel). claude has a shell, so that it can

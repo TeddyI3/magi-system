@@ -264,6 +264,75 @@ printf '%s' "{$say}""#,
     assert!(told("raguel").contains("+30\n") && !told("raguel").contains("for the reader"), "{}", told("raguel"));
 }
 
+/// What the writer says is worth knowing is a note in the project once the user says yes, and
+/// whoever works on the next request reads it, next to what the user wants everywhere.
+#[test]
+fn a_mission_remembers_and_the_next_one_knows() {
+    let bin = claude_that(
+        r#"case "$*" in
+*MICHAEL*) who=michael; seq 3 >> list.txt
+   say='"result":"did: list.txt\nnote: one-a-line — One number a line, since the scale reads it so. See [[scale]]."' ;;
+*) who=raguel; say='"structured_output":{"verdict":"approve","summary":"good","issues":[]}' ;;
+esac
+{ echo "$*"; cat; } > "$0.$who"
+printf '%s' "{$say}""#,
+    );
+    let (home, repo) = (PrivateDir::new().unwrap(), git_repo());
+    let real = ALL_MOCK.replacen("\"mock\"", "\"claude:opus\"", 1).replacen("\"mock\"", "\"claude:haiku\"", 1);
+    std::fs::write(home.file("magi.toml"), format!("{real}quota = false\n[angels]\nscouts = 0\ntests = false\n"))
+        .unwrap();
+    std::fs::create_dir_all(home.file(".config/magi/notes")).unwrap();
+    std::fs::write(home.file(".config/magi/notes/tabs.md"), "Tabs, not spaces.\n").unwrap();
+    let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap());
+    let mission = |answer: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_magi"))
+            .args(["--mission", "write a list"])
+            .current_dir(repo.path())
+            .env("HOME", home.path())
+            .env("MAGI_CONFIG", home.file("magi.toml"))
+            .env("PATH", &path)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(answer.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr))
+    };
+    let told = |who: &str| std::fs::read_to_string(bin.file(&format!("claude.{who}"))).unwrap();
+    let note = repo.file("magi-notes/one-a-line.md");
+
+    let said = mission("n\na\n");
+    assert!(said.contains("n leave the notes out") && said.contains("the notes are left out"), "{said}");
+    assert!(repo.file("list.txt").exists() && !note.exists(), "the work without the note");
+    let first = told("michael");
+    assert!(first.contains("note: short-name") && !first.contains("What earlier work left"), "{first}");
+    assert!(first.contains("What the user wants in every project") && first.contains("[[tabs]] Tabs"), "{first}");
+    assert!(!told("raguel").contains("the scale reads it"), "the reviewers judge the work alone");
+
+    let said = mission("a\n");
+    assert!(said.contains("## Notes") && said.contains("- new `one-a-line`: One number a line"), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(&note).unwrap(),
+        "One number a line, since the scale reads it so. See [[scale]].\n"
+    );
+    let said = mission("x\n");
+    assert!(said.contains("1 note from earlier work: one-a-line"), "{said}");
+    assert!(!said.contains("## Notes"), "the same words again change nothing: {said}");
+    for who in ["michael", "raguel"] {
+        assert!(told(who).contains("[[one-a-line]] One number a line"), "{}", told(who));
+    }
+
+    let config = home.file("magi.toml");
+    let list = stdout(&magi(home.path(), repo.path(), Some(&config), &["--notes"]));
+    assert!(list.contains("one-a-line  One number a line") && list.contains("tabs  Tabs, not spaces."), "{list}");
+    let one = stdout(&magi(home.path(), repo.path(), Some(&config), &["--notes", "one-a-line"]));
+    assert!(one.contains("→ scale  not written yet"), "{one}");
+}
+
 /// What Remiel writes while the reviewers read reaches them in the round after, and what it
 /// had found is settled only by whoever looks at the last fix.
 #[test]

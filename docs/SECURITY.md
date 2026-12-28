@@ -112,6 +112,15 @@ files of a research mission); only its instructions forbid it. The browser is pr
 words, cut at the first sentence, secrets redacted, the home folder's name removed. The requests stay out.
 An error of a CLI is quoted, so its first sentence can go along; the list is shown when the mission starts.
 
+**What magi remembers.** A note is read at every mission, so a hostile one would last. Those of a project
+(`magi-notes/`) may come from whoever wrote the repository: unlike `MAGI.md` they are never instructions. They reach the
+models fenced, as facts that the code can deny; one with the typical sentences of an injection is not read, and the
+mission says so; links are not followed. What a mission proposes is text of a model that may have read hostile files: it
+goes through the diff, SEELE's alarms and the user's yes like any other file, and SEELE is told that no reviewer saw it.
+Tokens and keys are redacted when notes are written by a mission and when they are read; `:note` and `:prefer` refuse
+them. An audit does not get the project's notes: "this was checked already" is what a hostile project would write. The
+user's own notes speak with the user's voice, and only `:prefer` or the user's editor writes them.
+
 **Copying.** The copy view prints text from models and commands on the terminal's own screen. It is cleaned
 like everything else (`magi_text::plain`: no escape sequences, tabs kept for the patches), and the
 clipboard is written (OSC 52) only when the user presses `y`, never by a text (S7).
@@ -128,6 +137,9 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
   safety net against mistakes and wrong suggestions, not a sandbox. The next step is the dry run in a sandbox
   (bubblewrap) planned for Phase 3.
 - **`!command` and `y` skip everything**, by choice: they are the user's explicit decisions.
+- **A false note is believed more than a file.** A model that was misled can propose one that sounds right, and the
+  next missions read it. It is shown whole before the yes, and in `:notes` afterwards; the models are told that the code
+  wins.
 - **Injection is reduced, not gone.** Models still read untrusted text. The fence makes it harder to
   pass for instructions, SEELE wakes on the typical sentences, and a suggested command runs only after
   Tab and Enter.

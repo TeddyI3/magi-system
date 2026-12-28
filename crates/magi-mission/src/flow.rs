@@ -6,6 +6,7 @@
 use crate::audit::{self, Audit, Reach};
 use crate::base;
 use crate::bench::{self, Bench};
+use crate::memory::{self, FOLDER};
 use crate::note::{self, Copy, Note};
 use crate::prompts::{self, ReviewRequest, TestRequest, WriteRequest};
 use crate::review::{self, Review, Severity};
@@ -37,6 +38,8 @@ const SHORT_RUN: Duration = Duration::from_secs(120);
 /// A mission under way: what every phase needs.
 struct Flow<'a> {
     brief: &'a Brief,
+    /// The request as the agents read it, with what is known of the project.
+    task: String,
     wt: &'a Worktree,
     team: &'a Team,
     cancel: &'a AtomicBool,
@@ -146,14 +149,19 @@ pub(crate) fn run(
         .with_local(team.cfg.seele.stand_in_chars, team.cfg.security.cage)
         .with_web(casting.reading.trade.needs_the_web());
     let bench = Bench::new(wt.repo(), wt.path(), team.cfg.security.cage);
-    let flow = Flow { brief, wt, team, cancel, emit, host, bench, files: tree(&paths), troubles: &troubles };
-    let mut report = Report::new(casting.reading.course, casting.crew, wt.snapshot()?);
+    let course = casting.reading.course;
+    // Whoever looks for holes looks with its own eyes, not with what the project says of itself.
+    let known = if course == Course::Audit { String::new() } else { brief.known.as_text() };
+    let task = format!("{}{known}", brief.task);
+    let flow = Flow { brief, task, wt, team, cancel, emit, host, bench, files: tree(&paths), troubles: &troubles };
+    let mut report = Report::new(course, casting.crew, wt.snapshot()?);
     match report.course {
         Course::Create => flow.create(&mut report)?,
         Course::Test => flow.prove(&mut report)?,
         Course::Audit => flow.audit(&mut report)?,
     }
     flow.check_stop()?;
+    flow.remember(&mut report)?;
     flow.close(&mut report);
     flow.check_stop()?;
     Ok(report)
@@ -324,7 +332,7 @@ impl Flow<'_> {
                     return Ok(mock::audit(a.id(), name));
                 }
                 let system = prompts::audit_system(a, share, auditors.len() > 1);
-                let user = prompts::explore_request(&self.brief.task, &self.files, &Fence::new());
+                let user = prompts::explore_request(&self.task, &self.files, &Fence::new());
                 let order = Order { system: &system, user: &user, schema: Some(&audit::schema()) };
                 audit::parse(&desk.call(&order)?.text, a.id(), name)
             });
@@ -405,7 +413,7 @@ impl Flow<'_> {
                     return Ok(mock::explore(a.id(), focus));
                 }
                 let system = prompts::explore_system(a, what);
-                let user = prompts::explore_request(&self.brief.task, &self.files, &Fence::new());
+                let user = prompts::explore_request(&self.task, &self.files, &Fence::new());
                 let order = Order { system: &system, user: &user, schema: Some(&scout::schema()) };
                 scout::parse(&desk.call(&order)?.text, a.id(), focus)
             });
@@ -430,7 +438,7 @@ impl Flow<'_> {
             }
             let system = prompts::plan_system(a, r.crew.parts, r.crew.remiel.is_some());
             let findings = hide(a, &scout::as_text(&r.findings));
-            let user = prompts::plan_request(&self.brief.task, first_line(&self.files), &findings, &Fence::new());
+            let user = prompts::plan_request(&self.task, first_line(&self.files), &findings, &Fence::new());
             let order = Order { system: &system, user: &user, schema: Some(&plan::schema()) };
             plan::parse(&desk.call(&order)?.text, r.crew.parts)
         });
@@ -468,7 +476,7 @@ impl Flow<'_> {
             let written = self.change(&a, &task, |user| {
                 *user = prompts::write_request(
                     &WriteRequest {
-                        brief: &self.brief.task,
+                        brief: &self.task,
                         findings: &hide(&a, &scout::as_text(&r.findings)),
                         plan: r.plan.as_ref(),
                         part,
@@ -477,7 +485,8 @@ impl Flow<'_> {
                     },
                     &fence,
                 );
-                prompts::write_system(&a, r.plan.is_some(), r.crew.remiel.is_some())
+                let system = prompts::write_system(&a, r.plan.is_some(), r.crew.remiel.is_some());
+                prompts::remembering(system, self.team.cfg.memory.enabled)
             });
             self.check_stop()?;
             match written {
@@ -499,9 +508,9 @@ impl Flow<'_> {
         let text = self.change(&a, "what tests and reviews found", |user| {
             let reviews = r.reviews.iter().map(|(_, r)| r);
             let fence = Fence::new();
-            *user = prompts::fix_request(&self.brief.task, reviews, r.trial.as_ref(), &note.as_text(&fence), &fence);
+            *user = prompts::fix_request(&self.task, reviews, r.trial.as_ref(), &note.as_text(&fence), &fence);
             *user = hide(&a, user);
-            prompts::fix_system(&a)
+            prompts::remembering(prompts::fix_system(&a), self.team.cfg.memory.enabled)
         })?;
         r.said.push(Said::new(&a, round, text));
         Ok(())
@@ -540,11 +549,11 @@ impl Flow<'_> {
             self.watching(|| {
                 self.host.send(&a, task, |desk| {
                     if a.is_mock() {
-                        return mock::trial(self.wt.path(), r.course, &self.brief.task);
+                        return mock::trial(self.wt.path(), r.course, &self.task);
                     }
                     let system = prompts::test_system(&a, r.course, &self.bench.lent());
                     let (said, limits) = (&hide(&a, &said), &limits(r));
-                    let request = TestRequest { brief: &self.brief.task, files, said, limits, previous };
+                    let request = TestRequest { brief: &self.task, files, said, limits, previous };
                     let user = prompts::test_request(&request, &Fence::new());
                     let order = Order { system: &system, user: &user, schema: Some(&trial::schema()) };
                     let mut t = trial::parse(&desk.call(&order)?.text)?;
@@ -646,10 +655,10 @@ impl Flow<'_> {
             let task = if r.course == Course::Test { "the report" } else { "the changes" };
             let review: Result<Review, String> = self.host.send(a, task, |desk| {
                 if a.is_mock() {
-                    return Ok(mock::review(if r.course == Course::Test { 2 } else { round }, &self.brief.task));
+                    return Ok(mock::review(if r.course == Course::Test { 2 } else { round }, &self.task));
                 }
                 let request = ReviewRequest {
-                    brief: &self.brief.task,
+                    brief: &self.task,
                     approach: r.plan.as_ref().map_or("", |p| &p.approach),
                     limits: &limits(r),
                     trial: &hide(a, &trial),
@@ -723,6 +732,28 @@ impl Flow<'_> {
             done.store(true, Ordering::Relaxed);
             out
         })
+    }
+
+    /// What the writers say is worth knowing next time becomes notes in the copy. After the
+    /// reviews, which are about the work alone; before SEELE, which sees them, and the user.
+    fn remember(&self, r: &mut Report) -> Result<(), String> {
+        if !self.team.cfg.memory.enabled || !r.has_work() {
+            return Ok(());
+        }
+        let (mut notes, mut lost) = memory::write_down(self.wt.path(), &r.said);
+        if !notes.is_empty() {
+            r.snapshot = self.wt.snapshot()?;
+            let ignored = |p: &memory::Proposed| !memory::seen(p, &r.snapshot.files);
+            if notes.iter().any(ignored) {
+                memory::take_back(self.wt.path(), &mut notes, ignored)?;
+                lost = Some(format!("git ignores {FOLDER}/ in this project"));
+            }
+        }
+        if !notes.is_empty() || lost.is_some() {
+            self.emit(Event::Noted { notes: notes.clone(), lost });
+        }
+        r.notes = notes;
+        Ok(())
     }
 
     /// The end of the mission: everything that went wrong is put together, and SEELE wakes
@@ -839,6 +870,12 @@ fn facts(r: &Report, shortened: bool) -> String {
     }
     if r.snapshot.files.is_empty() {
         out.push("no file of the project was changed");
+    }
+    if !r.notes.is_empty() {
+        out.push(
+            "the changes in magi-notes/ are notes for later missions: magi wrote them, from the last words of whoever \
+             did the work, after the reviews; the reviewers did not see them, and the user can leave them out",
+        );
     }
     if shortened {
         out.push("the diff was shortened to fit here: what is missing from it is not missing from the work");

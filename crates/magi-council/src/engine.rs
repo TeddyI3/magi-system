@@ -50,24 +50,39 @@ impl Responder {
     }
 }
 
+/// A question, and what goes along with it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Question<'a> {
+    pub text: &'a str,
+    /// The terminal: untrusted, and it may hold secrets.
+    pub context: &'a str,
+    /// What is remembered of the project: untrusted too, but its secrets are gone already.
+    pub facts: &'a str,
+    /// What the user wants from every answer, in their own words. Its secrets are gone already.
+    pub wishes: &'a str,
+}
+
 /// How to treat a question: who answers and what they are sent.
 #[derive(Debug, Clone)]
 pub struct QuestionPlan {
     pub responder: Responder,
     pub complexity: f32,
     pub question: String,
+    /// The terminal, and what is remembered.
     pub context: String,
+    pub wishes: String,
     /// Secrets redacted before sending the question to the cloud.
     pub redacted: usize,
     /// Why SEELE answers locally (secrets), if that is the case.
     pub local_reason: Option<String>,
 }
 
-pub fn plan_question(question: &str, context: &str, nodes: &[Node; 3], seele: &Seele, threshold: f32) -> QuestionPlan {
-    let complexity = router::complexity(question);
+pub fn plan_question(q: &Question, nodes: &[Node; 3], seele: &Seele, threshold: f32) -> QuestionPlan {
+    let complexity = router::complexity(q.text);
+    let along = |context: String| if q.facts.is_empty() { context } else { format!("{context}\n{}", q.facts) };
     let target = if complexity >= threshold { NodeId::Melchior } else { NodeId::Casper };
     let cloud = nodes[target.index()].backend.place() == Place::Cloud;
-    let secrets = router::redact(&format!("{question}\n{context}")).1;
+    let secrets = router::redact(&format!("{}\n{}", q.text, q.context)).1;
     let local_reason = if secrets > 0 && seele.armed(Trigger::Secrets) {
         Some(format!("{secrets} secrets in the question"))
     } else {
@@ -78,27 +93,31 @@ pub fn plan_question(question: &str, context: &str, nodes: &[Node; 3], seele: &S
         return QuestionPlan {
             responder: Responder::Seele,
             complexity,
-            question: question.into(),
-            context: context.into(),
+            question: q.text.into(),
+            context: along(q.context.into()),
+            wishes: q.wishes.into(),
             redacted: 0,
             local_reason,
         };
     }
-    let (question, context, redacted) = if cloud {
-        let (q, a) = router::redact(question);
-        let (c, b) = router::redact(context);
-        (q, c, a + b)
-    } else {
-        (question.to_string(), context.to_string(), 0)
-    };
-    QuestionPlan { responder: Responder::Node(target), complexity, question, context, redacted, local_reason: None }
+    let hide = |s: &str| if cloud { router::redact(s) } else { (s.to_string(), 0) };
+    let ((question, a), (context, b)) = (hide(q.text), hide(q.context));
+    QuestionPlan {
+        responder: Responder::Node(target),
+        complexity,
+        question,
+        context: along(context),
+        wishes: q.wishes.into(),
+        redacted: a + b,
+        local_reason: None,
+    }
 }
 
 /// Carries out the planned question. Blocking: the TUI calls it from a thread.
 pub fn answer(plan: &QuestionPlan, nodes: &[Node; 3], seele: &Seele, cwd: &Path) -> Result<Reply> {
     match plan.responder {
-        Responder::Node(id) => crate::ask(&nodes[id.index()], &plan.question, &plan.context, cwd),
-        Responder::Seele => seele::answer(seele, &plan.question, &plan.context, cwd),
+        Responder::Node(id) => crate::ask(&nodes[id.index()], &plan.question, &plan.context, &plan.wishes, cwd),
+        Responder::Seele => seele::answer(seele, &plan.question, &plan.context, &plan.wishes, cwd),
     }
 }
 
@@ -186,8 +205,8 @@ mod tests {
     #[test]
     fn simple_and_hard_questions_go_to_different_nodes() {
         let s = seele_with(Backend::Mock);
-        let easy = plan_question("command to see the date", "", &cloud_council(), &s, 0.6);
-        let hard = plan_question("why does the build fail?", "", &cloud_council(), &s, 0.6);
+        let plan = |text| plan_question(&Question { text, ..Default::default() }, &cloud_council(), &s, 0.6);
+        let (easy, hard) = (plan("command to see the date"), plan("why does the build fail?"));
         assert_eq!(easy.responder, Responder::Node(NodeId::Casper));
         assert_eq!(hard.responder, Responder::Node(NodeId::Melchior));
     }
@@ -195,9 +214,18 @@ mod tests {
     #[test]
     fn secrets_stay_home_when_seele_is_local() {
         let q = "why does it fail? GITHUB_TOKEN=ghp_0123456789abcdefABCDEF";
-        let plan = plan_question(q, "", &cloud_council(), &seele_with(local()), 0.6);
+        let ask = |text, facts| {
+            let q = Question { text, context: "$ make", facts, wishes: "be short" };
+            plan_question(&q, &cloud_council(), &seele_with(local()), 0.6)
+        };
+        let plan = ask(q, "");
         assert_eq!(plan.responder, Responder::Seele);
         assert!(plan.question.contains("ghp_0123"), "locally nothing is redacted");
+        // A note that is about a token would keep every question here.
+        let plan = ask("why does it fail?", "The token lasts an hour: refresh it.");
+        assert!(matches!(plan.responder, Responder::Node(_)) && plan.redacted == 0);
+        assert_eq!(plan.context, "$ make\nThe token lasts an hour: refresh it.");
+        assert_eq!(plan.wishes, "be short");
     }
 
     #[test]
@@ -205,7 +233,8 @@ mod tests {
         let q = "why does it fail? GITHUB_TOKEN=ghp_0123456789abcdefABCDEF";
         let ctx = "export AWS_SECRET_ACCESS_KEY=abc";
         let claude = Backend::Claude { model: None, caged: false };
-        let plan = plan_question(q, ctx, &cloud_council(), &seele_with(claude), 0.6);
+        let q = Question { text: q, context: ctx, ..Default::default() };
+        let plan = plan_question(&q, &cloud_council(), &seele_with(claude), 0.6);
         assert!(matches!(plan.responder, Responder::Node(_)));
         assert_eq!(plan.redacted, 2);
         assert!(!plan.question.contains("ghp_0123") && !plan.context.contains("abc"));

@@ -176,6 +176,7 @@ The router classifies a line without any model.
 | `?question` | one node |
 | `:m[ission]`, `:t[est]`, `:a[udit]`, `:b[ase]` | a mission |
 | `:d[ispatch]` | METATRON's analysis alone |
+| `:n[ote]`, `:p[refer]`, `:notes` | the notes: a file written, or shown |
 | a mission that only asks to commit, push or create a remote | the commands to run, no mission |
 
 Risky is what destroys, gives secrets away, weakens the machine, or cannot be read before it runs. `risk` walks the
@@ -273,6 +274,23 @@ stand-in was needed is reported as trouble.
 `:base` is a mission on magi's own source. Alone, it starts from what went wrong in the archived missions.
 The magi in use changes only when the user installs it.
 
+### The memory
+
+A note is a Markdown file with one fact; `[[name]]` links another, compared without case, accents or dashes. There is
+no index to keep: the folder is read at each request.
+
+1. *Along with a request.* `Brief::remembering` adds the user's own notes to the request and puts the project's next
+   to it, fenced, as facts to check. Up to `[memory] chars` all of them go; beyond that, those that share words with
+   the request (a word that few notes have weighs more), then those they link, then the names of up to 40 others. A
+   note that names a file not in the project any more says so. An audit gets the user's notes alone.
+2. *Along with a question.* The same, in 2,000 characters.
+3. *Proposed.* The order of whoever writes asks for `note: name — fact and reason` or `forget: name` at the end of the
+   reply, only for what the code and its docs do not say. After the last review magi writes them in the copy: at most
+   3 new ones of 700 characters, tokens and keys redacted. They are in the diff, SEELE sees them, and the user takes
+   them with the work or leaves them out (`n`).
+
+A mission that changes no file proposes no note.
+
 ## 6. Assignment: METATRON
 
 1. **The model reads.** It gives a unit, a size, a kind and a difficulty, bound to a JSON schema. Words that leave no
@@ -350,6 +368,8 @@ the copy, private `/tmp`, no key folders, no variables that look like secrets, d
 | working copies | `~/.local/state/magi/missions`, removed when applied or discarded |
 | archive | `~/.local/state/magi/archive/<id>`: `mission.json`, `report.md`, `diff.patch` |
 | project guide | `MAGI.md`, used only after the user approves that exact content |
+| notes of a project | `magi-notes/<name>.md` at its root: data, never instructions |
+| the user's own notes | `~/.config/magi/notes/<name>.md`, or `[memory] dir`: the user's words |
 
 **What reaches a cloud provider.** The request, and the text magi puts in the prompt, with the secrets it
 recognises redacted. In a mission the CLIs also **read the files of the copy by themselves**, and magi does not
@@ -376,11 +396,12 @@ The web tools of claude are off in a mission; agy decides by itself.
 | patch of a mission | 16 MiB | – |
 | diff read by a reviewer / by SEELE | 60,000 / 20,000 characters | – |
 | prompt of the stand-in | 36,000 characters | `[seele] stand_in_chars` |
+| notes along with a request, the project's and the user's each | 6,000 characters | `[memory] chars` |
 
 ## 11. Configuration
 
 One TOML file. An unknown key is an error, so a typo is not ignored. All the settings with their defaults are in
-[`magi.example.toml`](../magi.example.toml); the sections are `[nodes.*]`, `[mission]`, `[angels]`,
+[`magi.example.toml`](../magi.example.toml); the sections are `[nodes.*]`, `[mission]`, `[memory]`, `[angels]`,
 `[metatron]`, `[skills.*]`, `[seele]`, `[security]` and `[commands.*]` (any other CLI). `magi --nodes` shows
 which model plays which part on this machine.
 
@@ -395,7 +416,7 @@ Needed: Linux or macOS, git and at least one CLI (claude or codex, for missions 
 
 ```sh
 cargo install --path crates/magi --locked      # ~/.cargo/bin/magi
-cargo test --workspace --locked                # 295 tests, no model called
+cargo test --workspace --locked                # 374 tests, no model called
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo run --release -p magi --example local_trial -- ollama:magi-seele 3 1 off seele   # measures a local model
 ```
@@ -417,5 +438,7 @@ by hand with the real program: the automatic tests do not call it.
   to be read before applying the work.
 - The list of files that wake `own_rules` is fixed in the code: a guard moved elsewhere has to be added.
 - The interfaces of the CLIs change with their versions, and magi depends on them.
+- Which notes concern a request is decided by the words they share: a request in one language misses a note written in
+  another, unless they name the same things. While the notes are few, all of them go.
 
 All the remaining risks are in [SECURITY.md](SECURITY.md).

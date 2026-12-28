@@ -72,10 +72,10 @@ The rules, and who enforces them:
 | `magi-config` | `Config` and its sections, `load()` (never from the current folder), `parse()`, default skills, warnings | `magi-backends`, `magi-text` |
 | `magi-council` | nodes, votes and quorum; `calls` (fenced prompts), `mock`; `seele` (alarms on votes, answers and the work of missions; one-way ruling); `engine` (assembly, questions, conclusion of votes) | `magi-backends`, `magi-config`, `magi-router`, `magi-text` |
 | `magi-angels` | `Angel` (from the configuration), `Agent`, `Crew`; `reading` (METATRON's model: unit, size, kind and difficulty of a request), `effort` (how long each archangel reasons), `advantage` (how well each node fits each archangel, who wins, by how much and why; the table), `casting` (the crew that comes out of the two), `unit` (the seven units of the base: from the unit follow the course and the kinds allowed), `kind` (the 34 kinds of mission and the guess from the request's words), `choir` (what is known at startup: Metatron, models per node and archangel), `host` (the agents at work: cap, one writer at a time, tokens, `AgentEvent`), `stand_in` (SEELE's local model doing the work of a failed CLI: files in the prompt, whole-file blocks, commands in `cage::run_in`) | `magi-backends`, `magi-config`, `magi-council`, `magi-router`, `magi-text` |
-| `magi-mission` | `Team` (nodes, choir, SEELE, configuration), `prepare`, `dispatch`, `run`, `Event` for whoever shows it, `Report`; `flow` (the course of a mission: make, test or audit; rounds, troubles, SEELE); `base` (magi on itself: where its source is, what its mistakes teach); `errand` (commit, push, a new remote: the commands, never run); `scout`, `plan`, `trial`, `review`, `audit` (the replies of Uriel, Gabriel, Remiel, Raguel), `wire` (the few words they use: one fact a line), `note` (what whoever takes over the work is told about it), `bench` (magi runs the tests in the cage, with the project's dependencies lent), `diff` (added lines per file, excerpts, numbered lines, statistics), `record` (a mission told in Markdown, part by part), `archive` (ids by kind and date, `report.md`, `diff.patch`, list and read back), `guide` (`MAGI.md`), `prompts`, `mock` | `magi-angels`, `magi-backends`, `magi-config`, `magi-council`, `magi-git`, `magi-router`, `magi-text` |
-| `magi-app` | `App` and its modules: `editor`, `input` (with `Key`), `builtins`, `commands` (what can be typed after a colon: one list for the helper, the help page and `man/magi.1`), `deliberation`, `questions`, `supervision`, `dispatch` (METATRON's table), `guide`, `copy` (the text on screen without the rest); `mission/` (`story`: every event as state and as a line of the activity, also for the commands without a TUI; `events`, `decide`, `shelf`); `view` (rows with semantic inks and a role: content, what was typed, magi's remarks) | `magi-angels`, `magi-backends`, `magi-config`, `magi-council`, `magi-git`, `magi-mission`, `magi-router`, `magi-shell`, `magi-text` |
+| `magi-mission` | `Team` (nodes, choir, SEELE, configuration), `prepare`, `dispatch`, `run`, `Event` for whoever shows it, `Report`; `flow` (the course of a mission: make, test or audit; rounds, troubles, SEELE); `base` (magi on itself: where its source is, what its mistakes teach); `errand` (commit, push, a new remote: the commands, never run); `scout`, `plan`, `trial`, `review`, `audit` (the replies of Uriel, Gabriel, Remiel, Raguel), `wire` (the few words they use: one fact a line), `note` (what whoever takes over the work is told about it), `bench` (magi runs the tests in the cage, with the project's dependencies lent), `diff` (added lines per file, excerpts, numbered lines, statistics), `record` (a mission told in Markdown, part by part), `archive` (ids by kind and date, `report.md`, `diff.patch`, list and read back), `guide` (`MAGI.md`), `memory` (the notes of a project and the user's own: read, chosen for a request, proposed by a mission, shown), `prompts`, `mock` | `magi-angels`, `magi-backends`, `magi-config`, `magi-council`, `magi-git`, `magi-router`, `magi-text` |
+| `magi-app` | `App` and its modules: `editor`, `input` (with `Key`), `builtins`, `commands` (what can be typed after a colon: one list for the helper, the help page and `man/magi.1`), `deliberation`, `questions`, `supervision`, `dispatch` (METATRON's table), `guide`, `notes`, `copy` (the text on screen without the rest); `mission/` (`story`: every event as state and as a line of the activity, also for the commands without a TUI; `events`, `decide`, `shelf`); `view` (rows with semantic inks and a role: content, what was typed, magi's remarks) | `magi-angels`, `magi-backends`, `magi-config`, `magi-council`, `magi-git`, `magi-mission`, `magi-router`, `magi-shell`, `magi-text` |
 | `magi-tui` | `input` (the keyboard in its own thread), `keys` (Crossterm → `Key`), `theme` (inks → colours), `meters` (video memory), `copy` (a text by itself on the terminal's own screen; OSC 52 for the clipboard), `ui` (views: `transcript`, `prompt`, `vote`, `mission` and its `pages`, `help`, `council` panel; `text` for wrapping, `widgets`, `glyphs` for the large kanji and SEELE's lettering), event loop, orderly exit on a signal | `magi-angels`, `magi-app`, `magi-backends`, `magi-council`, `magi-mission`, `magi-router`, `magi-shell` |
-| `magi` | `main` (arguments, signals, assembly), `cli` (`--nodes`, `--ask`, `--vote`, `--missions`, `--guide`), `cli/mission` (`--mission`, `--test`, `--audit`, `--dispatch`) | the others, except `magi-shell` |
+| `magi` | `main` (arguments, signals, assembly), `cli` (`--nodes`, `--ask`, `--vote`, `--missions`, `--guide`, `--notes`), `cli/mission` (`--mission`, `--test`, `--audit`, `--dispatch`) | the others, except `magi-shell` |
 
 **Why the app does not know the graphics.** The app receives `Key` (not Crossterm events) and
 describes what must be shown with `view::Row`: segments of text with an *ink* that tells the role
@@ -98,8 +98,8 @@ mission as Markdown (the diff as a patch), cleaned with `magi_text::plain` → `
 event loop leaves its screen and `magi_tui::copy::show` prints the text on the terminal's own; `y` sends
 the last answer to the clipboard. Nothing keeps running afterwards.
 
-**A `?` question.** `engine::plan_question` picks who answers (complexity, secrets) and redacts for
-the cloud → thread with `engine::answer` → `questions::on_answer` cleans, shows, extracts the
+**A `?` question.** `memory::for_question` picks what goes along of the notes → `engine::plan_question`
+picks who answers (complexity, secrets) and redacts for the cloud → thread with `engine::answer` → `questions::on_answer` cleans, shows, extracts the
 suggestion (`engine::suggestion`) → `seele::answer_alarms` → if an alarm fires the suggestion is held
 until `seele::review` has ruled.
 
@@ -110,7 +110,8 @@ veto) → `engine::runs_automatically` decides whether it runs; otherwise the us
 
 **A mission.** `:mission …` → `magi_router::classify` (the text stays whole, no lexer) →
 `mission::start_mission` (with `guide::Guide::brief` when the project's `MAGI.md` is approved: the
-archangels get the request and the guide, Metatron and SEELE a short form) → thread with
+archangels get the request and the guide, Metatron and SEELE a short form; and with `Brief::remembering`, what
+is remembered) → thread with
 `magi_mission::prepare` (copy of the project as it is in
 `~/.local/state/magi/missions`) and `magi_mission::run`:
 
@@ -128,7 +129,9 @@ archangels get the request and the guide, Metatron and SEELE a short form) → t
 3. **to test**: Remiel uses the thing and writes the tests, `bench` runs them, a Raguel checks the report;
 4. **to audit**: the Raguels share out the project (`audit::shares`), `Audit::gather` puts the same finding
    of two of them together, `Audit::duties` gives each finding to somebody else to check;
-5. everything that went wrong on the way is a *trouble*; `seele::work_alarms` on the diff and the troubles →
+5. the notes that the writers proposed at the end of their replies are written in the copy
+   (`memory::write_down`), after the reviews: they are in the diff, and `memory::leave_out` takes them back;
+6. everything that went wrong on the way is a *trouble*; `seele::work_alarms` on the diff and the troubles →
    if an alarm fires, `seele::review` with `Subject::Mission`.
 
 `magi_app::Mission::take` turns the `Event`s into the state and the activity of the mission, for the view
@@ -154,6 +157,8 @@ The same `engine` functions serve `magi --ask` and `magi --vote`, and `magi_miss
 - **How long an archangel reasons**: `Difficulty::effort` in `magi-angels/src/effort.rs`.
 - **How many agents a size deserves**: `casting::settle`.
 - **What whoever takes over the work is told**: `magi-mission/src/note.rs`; the words come from `SUMMARY` in `prompts.rs`.
+- **What is worth a note**: `REMEMBER` in `magi-mission/src/prompts.rs`; how many, how long and which go along with a
+  request: `memory.rs`.
 - **A new use besides make, test and audit**: an entry in `magi_router::Course` with its words, its crew in
   `casting::settle`, its steps in `flow::run`, its row in `ui/mission.rs` (`path`).
 - **Something else that wakes SEELE as trouble**: a line with `Flow::trouble` where it goes wrong.
@@ -193,7 +198,7 @@ cargo run --release                     # the shell
 | processes | `magi-backends`, `magi-shell` | keys removed, group killed (on time-out and on request), bounded output, private folder, cage, clean lines |
 | git | `magi-git` | working copies on real repositories: hooks never run, the copy's `.git` file ignored, all-or-nothing apply, non-UTF-8 bytes, binaries and links |
 | archangels | `magi-angels` | how a request is read; the advantage by skill, kind, plan and rules; crews by course and size; models per node; readers up to the cap, a writer always alone |
-| missions | `magi-mission` | whole demo missions (to make with a fix, to test, to audit), tests run in the cage and told apart from old failures, the strictest reviewer counts, the note for whoever takes over, findings checked by another auditor, cancellation without leftovers, troubles that wake SEELE |
+| missions | `magi-mission` | whole demo missions (to make with a fix, to test, to audit), tests run in the cage and told apart from old failures, the strictest reviewer counts, the note for whoever takes over, the notes that last (read, chosen, proposed, left out), findings checked by another auditor, cancellation without leftovers, troubles that wake SEELE |
 | flows | `magi-app/tests/flows.rs` | the whole app with simulated keys and a demo council: `cd`, vote, `s`, Esc, Tab, missions (`a`, pages, double `x`, Esc, F3, double Ctrl+D), a test and an audit that end in their report, `:dispatch`, the text to copy, pasted text, mode of the line |
 | views | `magi-tui` (`TestBackend`) | every view at nine terminal sizes, the outcome of a vote always visible, colour contrast ≥ 4.5:1 |
 | binary | `magi/tests/cli.rs`, `magi/src/main.rs` | configuration in the current folder ignored, `--vote` that does not run, escapes cleaned, `--mission` that applies only when told, a scripted `claude` that shows who gets the note, `--test` and `--audit` that print a report, `--dispatch` that starts nothing, safety refusals explained, the manual with every option and every command; in a terminal of its own (`script`): magi leaves when it is closed, the copy view shows the text alone |
@@ -223,7 +228,7 @@ for the purpose.
 | crates | 1 | 9 → 11 with the missions → 12 with the archangels |
 | source files | 10 | 43 → 98 (plus 3 integration test files) |
 | largest file | 918 lines (`app.rs`) | about 850 lines (`magi-config/src/lib.rs`), 700 without its tests |
-| tests | 20 | 89 → 295 |
+| tests | 20 | 89 → 374 |
 | clippy warnings | 0 | 0 (tests included) |
 
 **With the missions.** git left `magi-shell` (which now only runs the user's commands) and became

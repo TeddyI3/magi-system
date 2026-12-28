@@ -15,8 +15,10 @@
 //! 4. to **test** something: Remiel tries it, magi runs the tests, Raguel checks the report;
 //! 5. to **audit** something: the Raguels examine it side by side, then each checks what
 //!    another found;
-//! 6. SEELE is silent unless something is dangerous or went wrong, whatever it is;
-//! 7. the user decides: apply (files only, no commit), keep the copy, discard.
+//! 6. what the writers say is worth knowing next time becomes notes, in the copy too;
+//! 7. SEELE is silent unless something is dangerous or went wrong, whatever it is;
+//! 8. the user decides: apply (files only, no commit), with the notes or without, keep the
+//!    copy, discard.
 //!
 //! - [`archive`]: every mission stays readable once it is over (`dev_261218`)
 //! - [`record`]: what a mission was, told in Markdown part by part
@@ -26,6 +28,7 @@
 //! - [`errand`]: what no mission can do, commit and push, and the commands that do it
 //! - `wire`: the few words they use among themselves
 //! - `note`: what whoever takes over the work is told about it
+//! - [`memory`]: the notes that last, from one mission to the next
 //! - `bench`: where magi runs the tests
 //! - [`diff`]: added lines, excerpts and statistics
 //! - `prompts`: the texts for the archangels
@@ -39,6 +42,7 @@ pub mod diff;
 pub mod errand;
 mod flow;
 pub mod guide;
+pub mod memory;
 mod mock;
 mod note;
 pub mod plan;
@@ -127,15 +131,18 @@ pub fn prepare(cwd: &Path, parent: &Path) -> Result<Prepared, String> {
 /// Folders magi does not turn into a repository: `/` and the home folder hold
 /// everything, and a mission there would copy all of it.
 fn refuse_as_project(cwd: &Path) -> Result<(), String> {
+    if !holds_everything(cwd) {
+        return Ok(());
+    }
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    Err(format!("magi does not make a repository of {}: cd into the folder the mission is about", cwd.display()))
+}
+
+/// `/` and the home folder, which are no project.
+fn holds_everything(cwd: &Path) -> bool {
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).and_then(|h| h.canonicalize().ok());
-    if cwd.parent().is_none() || home.as_deref() == Some(cwd.as_path()) {
-        return Err(format!(
-            "magi does not make a repository of {}: cd into the folder the mission is about",
-            cwd.display()
-        ));
-    }
-    Ok(())
+    cwd.parent().is_none() || home.as_deref() == Some(cwd.as_path())
 }
 
 /// `128 files: 43 .rs, 9 .toml, 5 .md`: enough to tell what kind of project it is.
@@ -251,6 +258,11 @@ pub enum Event {
         findings: usize,
         refuted: usize,
     },
+    /// The notes that the mission proposes, and why some could not be written, if any.
+    Noted {
+        notes: Vec<memory::Proposed>,
+        lost: Option<String>,
+    },
     /// SEELE wakes on these alarms.
     Alarms(Vec<Alarm>),
     Ruled {
@@ -296,6 +308,8 @@ pub struct Report {
     pub trial: Option<Trial>,
     /// What the auditors found.
     pub audit: Option<Audit>,
+    /// The changes to the project's notes, which are in `snapshot` too.
+    pub notes: Vec<memory::Proposed>,
     /// What did not go all the way (a part not written, a failed fix, no reviewer).
     pub problems: Vec<String>,
     /// Everything that went wrong on the way, `problems` included: what wakes SEELE.
@@ -318,6 +332,7 @@ impl Report {
             reviews: Vec::new(),
             trial: None,
             audit: None,
+            notes: Vec::new(),
             problems: Vec::new(),
             troubles: Vec::new(),
             alarms: Vec::new(),
@@ -528,6 +543,56 @@ pub(crate) mod tests {
         let copy = worktree.path().to_path_buf();
         worktree.remove().unwrap();
         assert!(!copy.exists());
+    }
+
+    /// What a writer says is worth knowing goes in with the work, or stays out by itself.
+    #[test]
+    fn a_mission_leaves_a_note_and_the_next_one_reads_it() {
+        let asked = format!("write a note ({})", mock::REMEMBERS);
+        let own = TempDir::new();
+        let cfg = magi_config::MemoryConfig { dir: Some(own.0.clone()), ..Default::default() };
+        let (mut report, worktree, events, _, project, _state) = demo(&Brief::plain(&asked));
+        let paths = |r: &Report| r.snapshot.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+        assert_eq!(paths(&report), [mock::FILE, "magi-notes/demo-file.md"]);
+        assert!(report.clean_approval() && report.rounds == 2, "a note is not one more thing to review");
+        let noted = events.iter().position(|e| matches!(e, Event::Noted { notes, lost: None } if notes.len() == 1));
+        let judged = events.iter().rposition(|e| matches!(e, Event::Reviewed { .. }));
+        assert!(noted > judged && judged.is_some(), "written after the reviews");
+        assert!(!project.0.join("magi-notes").exists(), "nothing enters the project by itself");
+
+        worktree.apply(&report.snapshot).unwrap();
+        let next = Brief::plain("write another").remembering(&project.0, &cfg);
+        assert_eq!(next.known.names, ["demo-file"]);
+        assert!(next.known.as_text().contains("[[demo-file]] The demo has no model"), "{}", next.known.as_text());
+
+        memory::leave_out(&mut report, &worktree).unwrap();
+        assert_eq!((paths(&report), report.notes.len()), (vec![mock::FILE.to_string()], 0), "the work stays");
+        worktree.remove().unwrap();
+    }
+
+    #[test]
+    fn a_mission_without_a_place_for_notes_says_so() {
+        let asked = Brief::plain(&format!("write a note ({})", mock::REMEMBERS));
+        let (project, state) = (repo(), TempDir::new());
+        std::fs::write(project.0.join(".gitignore"), "magi-notes/\n").unwrap();
+        let mission = |team: &Team| {
+            let events = Mutex::new(Vec::new());
+            let emit = |e| events.lock().unwrap().push(e);
+            let wt = prepare(&project.0, &state.0).unwrap().worktree;
+            let (report, wt) = run(&asked, wt, team, &AtomicBool::new(false), &emit).unwrap();
+            let left = wt.path().join("magi-notes").exists();
+            wt.remove().unwrap();
+            let lost = events.into_inner().unwrap().into_iter().find_map(|e| match e {
+                Event::Noted { lost, .. } => Some(lost.unwrap_or_default()),
+                _ => None,
+            });
+            assert!(report.notes.is_empty() && report.clean_approval() && !left);
+            lost
+        };
+        assert!(mission(&demo_team()).is_some_and(|why| why.contains("git ignores magi-notes/")));
+        let mut team = demo_team();
+        team.cfg.memory.enabled = false;
+        assert_eq!(mission(&team), None, "nobody asked for notes");
     }
 
     /// The rounds are over and the tests fail: one more fix, kept only if it works.

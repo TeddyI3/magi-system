@@ -48,6 +48,7 @@ pub enum Part {
     Work,
     Tests,
     Reviews,
+    Notes,
     Troubles,
     Seele,
     Files,
@@ -55,7 +56,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 12] = [
+    pub const ALL: [Part; 13] = [
         Part::Audit,
         Part::Casting,
         Part::Agents,
@@ -64,6 +65,7 @@ impl Part {
         Part::Work,
         Part::Tests,
         Part::Reviews,
+        Part::Notes,
         Part::Troubles,
         Part::Seele,
         Part::Files,
@@ -126,6 +128,10 @@ impl Record<'_> {
             Part::Work => work(&mut s, self.report),
             Part::Tests => self.trial.into_iter().for_each(|t| tests(&mut s, t)),
             Part::Reviews => reviews(&mut s, self.reviews),
+            Part::Notes => {
+                let notes = self.report.iter().flat_map(|r| &r.notes);
+                list(&mut s, "Notes", notes.map(|p| format!("{} `{}`: {}", p.label(), p.name, p.text())));
+            }
             Part::Troubles => {
                 let troubles = self.report.iter().flat_map(|r| &r.troubles).cloned();
                 list(&mut s, "What went wrong on the way", troubles);

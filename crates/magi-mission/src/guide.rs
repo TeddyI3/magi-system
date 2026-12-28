@@ -12,6 +12,7 @@
 //! it imports are not part of the approval; they must stay inside the repository.
 
 use crate::archive::{self, Archive};
+use crate::memory::Known;
 use magi_angels::Course;
 use magi_text as text;
 use magi_text::fence::Fence;
@@ -73,6 +74,8 @@ pub struct Brief {
     pub course: Option<Course>,
     /// The earlier missions whose results come along, because the request names them.
     pub recalled: Vec<String>,
+    /// What the project's notes say, apart from the request: they are data, not the user's words.
+    pub known: Known,
 }
 
 /// How much of an earlier mission's results comes along.
@@ -82,7 +85,7 @@ impl Brief {
     /// A request without a guide.
     pub fn plain(request: &str) -> Brief {
         let text = || request.to_string();
-        Brief { said: text(), task: text(), short: text(), course: None, recalled: Vec::new() }
+        Brief { said: text(), task: text(), short: text(), course: None, recalled: Vec::new(), known: Known::default() }
     }
 
     /// With what earlier missions found, when the request names them (`fix what aud_261222

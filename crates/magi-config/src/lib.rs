@@ -40,6 +40,8 @@ pub struct Config {
     pub seele: SeeleConfig,
     /// Missions: planned, written in a copy of the project, reviewed.
     pub mission: MissionConfig,
+    /// What is remembered between one mission and the next.
+    pub memory: MemoryConfig,
     /// The archangels: the agents that carry out a mission.
     pub angels: AngelsConfig,
     pub security: SecurityConfig,
@@ -343,6 +345,49 @@ impl Default for MissionConfig {
     }
 }
 
+/// What magi remembers from one mission to the next: notes in each project, and the user's own.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MemoryConfig {
+    /// `false`: no note goes along with a request, and no mission proposes one.
+    pub enabled: bool,
+    /// The user's own notes, for every project (absolute path; a folder of an Obsidian vault will
+    /// do). Default: `notes`, next to the configuration: `~/.config/magi/notes`.
+    pub dir: Option<PathBuf>,
+    /// Characters of notes that go along with a request, for the project's and for the user's own:
+    /// beyond that only those that concern it do.
+    pub chars: usize,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        MemoryConfig { enabled: true, dir: None, chars: 6_000 }
+    }
+}
+
+impl MemoryConfig {
+    /// The folder of the user's own notes.
+    pub fn dir(&self) -> Option<PathBuf> {
+        match self.dir.as_ref().filter(|d| d.is_absolute()) {
+            Some(d) => Some(d.clone()),
+            None => Some(config_dir()?.join("notes")),
+        }
+    }
+
+    pub fn chars(&self) -> usize {
+        self.chars.clamp(500, 20_000)
+    }
+}
+
+/// `$XDG_CONFIG_HOME/magi`, or `~/.config/magi`.
+pub fn config_dir() -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(config.join("magi"))
+}
+
 /// `$XDG_STATE_HOME/magi`, or `~/.local/state/magi`.
 pub fn state_dir() -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME")
@@ -601,6 +646,7 @@ impl Default for Config {
             skills: BTreeMap::new(),
             seele: SeeleConfig::default(),
             mission: MissionConfig::default(),
+            memory: MemoryConfig::default(),
             angels: AngelsConfig::default(),
             security: SecurityConfig::default(),
             commands: BTreeMap::new(),
@@ -741,8 +787,13 @@ impl Config {
         if m.rounds != m.rounds() {
             out.push(format!("[mission] rounds = {}: using {}", m.rounds, m.rounds()));
         }
-        if m.dir.as_ref().is_some_and(|d| !d.is_absolute()) {
-            out.push("[mission] dir must be an absolute path: using the default".into());
+        for (section, dir) in [("mission", &m.dir), ("memory", &self.memory.dir)] {
+            if dir.as_ref().is_some_and(|d| !d.is_absolute()) {
+                out.push(format!("[{section}] dir must be an absolute path: using the default"));
+            }
+        }
+        if self.memory.chars != self.memory.chars() {
+            out.push(format!("[memory] chars = {}: using {}", self.memory.chars, self.memory.chars()));
         }
         out
     }
@@ -761,13 +812,7 @@ pub fn candidates() -> Vec<PathBuf> {
     if let Some(p) = std::env::var_os("MAGI_CONFIG") {
         out.push(p.into());
     }
-    let xdg = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    if let Some(dir) = xdg {
-        out.push(dir.join("magi").join("magi.toml"));
-    }
+    out.extend(config_dir().map(|dir| dir.join("magi.toml")));
     out
 }
 
@@ -890,6 +935,23 @@ mod tests {
         assert!(parse("[seele]\nlocal_model = \"olama:x\"").unwrap().warnings().iter().any(|w| w.contains("SEELE")));
         let old = parse("[dispatcher]\nenabled = false").unwrap();
         assert!(!old.metatron.enabled, "[dispatcher] is still understood");
+    }
+
+    /// The notes go along unless they are turned off, never without a limit, and never from a
+    /// folder that depends on where magi is started.
+    #[test]
+    fn what_is_remembered_has_a_place_and_a_limit() {
+        let cfg = parse("").unwrap();
+        assert!(cfg.memory.enabled && cfg.memory.chars() == 6_000);
+        assert!(cfg.memory.dir().is_none_or(|d| d.is_absolute() && d.ends_with("magi/notes")));
+        let cfg = parse("[memory]\nenabled = false\ndir = \"/vault/magi\"\nchars = 900000").unwrap();
+        assert!(!cfg.memory.enabled && cfg.memory.chars() == 20_000);
+        assert_eq!(cfg.memory.dir().unwrap(), std::path::Path::new("/vault/magi"));
+        let warned = |cfg: &Config, what: &str| cfg.warnings().iter().any(|w| w.contains(what));
+        assert!(warned(&cfg, "[memory] chars = 900000"), "{:?}", cfg.warnings());
+        let cfg = parse("[memory]\ndir = \"notes\"").unwrap();
+        assert!(warned(&cfg, "[memory] dir"), "{:?}", cfg.warnings());
+        assert_ne!(cfg.memory.dir(), Some("notes".into()));
     }
 
     #[test]

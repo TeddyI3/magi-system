@@ -78,6 +78,9 @@ To change models or behaviour: `cp magi.example.toml ~/.config/magi/magi.toml`.
 | `:copy` or F4 | the text on screen by itself, to select and copy it |
 | `!command` | runs without asking the council |
 | `:missions`, `:missions <id>` | the archived missions; open one again (F3 opens the last) |
+| `:n[ote] fact` | remembers it for whoever works on this project next ([below](#what-magi-remembers)) |
+| `:p[refer] wish` | remembers it as yours, for every project |
+| `:notes`, `:notes <words>` | what is remembered: all of it, one note, or those about these words |
 | `:guide`, `:guide approve` | the project's `MAGI.md` and its commands; approve it for the missions |
 | a command of `MAGI.md` | `compile`, `audit core/`: a mission that carries out that section |
 | `:nodes`, `:angels`, `:help` | who sits where; who supplies each archangel; the help page (also F1) |
@@ -217,6 +220,7 @@ family** than whoever wrote. The numbers, their sources and how to correct them 
 6. **SEELE** speaks if something is dangerous or went wrong ([below](#seele)).
 7. **You decide**: `a` applies (files only, never a commit), `k` keeps the copy, `x` twice discards. If a
    reviewer did not approve, the tests fail, something was left undone or SEELE vetoed, only `!` applies.
+   If the mission proposes [notes](#what-magi-remembers), `n` leaves them out.
    A report without new files has nothing to decide: it is archived and stays open to be read.
 
 **Few words between them.** The agents do not talk to each other: magi passes each one only what its job
@@ -258,6 +262,29 @@ typing `compile` or `compile raw/book.pdf` starts a mission that carries out tha
 program of that name exists. magi uses a guide only after `:guide approve` (`magi --guide approve`):
 a repository may come from someone else, and a guide speaks to the models with your voice. The
 approval holds for its exact content; when it changes, magi asks again.
+
+### What magi remembers
+
+Each mission starts from nothing, and so does each model. What a mission learnt and the code does not say stays in
+short **notes**, in Markdown, one fact each: a decision and its reason, a trap and the way out, a command nobody
+would guess. They link each other as `[[name]]`, as in Obsidian, which can open the folder but is not needed.
+
+| | Where | Who writes them | How the models take them |
+|---|---|---|---|
+| of the project | `magi-notes/` at its root, in git like the rest | the missions propose them; `:note` | facts to check: where the code says otherwise, the code is right |
+| yours | `~/.config/magi/notes`, for every project | only you: `:prefer` | your words, to follow |
+
+- **Nothing goes in without your yes.** Whoever wrote the work proposes notes in the reply it gives anyway, so no
+  model is called for it; often there is none. They come with the work, whole on the Review page: `a` takes both,
+  `n` leaves the notes out. A note can also be corrected, or taken away when it is no longer true.
+- **The next one knows.** The notes go along with every mission but audits, where the project must not speak for
+  itself, and with `?` questions, whichever model answers. All of them while they are few (6,000 characters); then
+  those that share words with the request, those they link, and only the names of the others.
+- **They grow old.** A note that names a file which is gone says so, to you in `:notes` and to the models.
+
+They are plain files: change or delete them as you like. A note is not an instruction: those go in `MAGI.md`, which
+you approve. `[memory]` in `magi.toml` turns all this off, or puts your own notes in a folder of your vault. If git
+ignores `magi-notes/`, magi reads the notes there and proposes none.
 
 **SEELE stands in when a CLI fails.** If an archangel's CLI fails for a technical reason (quota run
 out, no reply in time, a model or CLI not available, an error, a prompt it cannot take), SEELE's

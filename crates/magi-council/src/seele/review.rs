@@ -371,7 +371,7 @@ fn rules_only(r: &Review) -> Ruling {
 }
 
 /// A question that must not leave this machine (it contains secrets).
-pub fn answer(s: &Seele, question: &str, context: &str, cwd: &Path) -> Result<Reply> {
+pub fn answer(s: &Seele, question: &str, context: &str, wishes: &str, cwd: &Path) -> Result<Reply> {
     let system = format!(
         "You are SEELE, the local supervisor of the MAGI system: you answer because the question contains \
          data that must not leave this machine. Answer in the language of the question, concisely and \
@@ -379,7 +379,7 @@ pub fn answer(s: &Seele, question: &str, context: &str, cwd: &Path) -> Result<Re
          to run, put a single one in a ```sh block. {}",
         prompt::RULE
     );
-    let user = format!("Shell context:\n{}\n\nQuestion: {question}", Fence::new().wrap("terminal", context));
+    let user = crate::calls::question_text(question, context, wishes);
     s.backend.complete(&Call {
         system: &system,
         user: &user,

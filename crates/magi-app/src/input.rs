@@ -154,6 +154,14 @@ impl App {
                 self.echo(&line);
                 self.dispatch(request);
             }
+            Intent::Note { text, own } => {
+                self.echo(&line);
+                self.write_note(&text, own);
+            }
+            Intent::Notes(words) => {
+                self.echo(&line);
+                self.show_notes(&words);
+            }
             Intent::Bypass(cmd) => {
                 self.echo(&line);
                 self.screen

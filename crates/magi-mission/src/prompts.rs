@@ -62,6 +62,23 @@ const SUMMARY: &str = "When you are done reply with at most 5 short lines, alway
      unknown: what you are not sure of\n\
      No list of files and no code: magi shows the diff.";
 
+/// Added to the order of whoever changes the files: what of the work is worth a note for the
+/// missions to come ([`crate::memory`]). Most have none, and a memory full of the obvious is
+/// worse than none: it is paid for at every request.
+const REMEMBER: &str = "Then, only if there is one, what whoever works here next should know, on a line of its own:\n\
+     note: short-name — the fact and its reason, in one or two sentences\n\
+     It must be something that would cost them a mistake or an hour, and that neither the code nor its docs and tests \
+     say: why something is not done the obvious way, a trap and the way out, a command nobody would guess. Not what you \
+     did, nor what a look at the files tells: usually there is none, and never more than 2. In the language of the \
+     project's docs; `[[name]]` links another note. The name of a note that you were given, or that somebody proposed \
+     before you, replaces it: say again what still holds. `forget: name` for one that is no longer true. magi writes \
+     the files, if the user agrees: you do not.";
+
+/// The order of whoever changes the files, with the notes if there are any to keep.
+pub(crate) fn remembering(system: String, notes: bool) -> String {
+    if notes { format!("{system}\n{REMEMBER}") } else { system }
+}
+
 pub(crate) fn explore_system(a: &Agent, focus: &str) -> String {
     format!(
         "{persona}\n\
@@ -582,6 +599,15 @@ mod tests {
         assert!(test_system(&tester, Course::Create, "").contains("Try them yourself first"));
         let lent = test_system(&tester, Course::Create, "node_modules");
         assert!(lent.contains("(node_modules)") && !lent.contains("Try them yourself"), "it would only waste turns");
+    }
+
+    #[test]
+    fn whoever_writes_is_asked_for_notes_only_if_they_are_kept() {
+        for system in [write_system(&claude(Angel::Michael), false, true), fix_system(&claude(Angel::Raphael))] {
+            let asked = remembering(system.clone(), true);
+            assert!(asked.starts_with(&system) && asked.contains("\nnote: short-name — "), "{asked}");
+            assert_eq!(remembering(system.clone(), false), system);
+        }
     }
 
     #[test]

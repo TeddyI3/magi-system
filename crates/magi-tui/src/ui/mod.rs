@@ -217,6 +217,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.mission.dir = Some(state.path().to_path_buf());
         cfg.mission.plan = Some(true); // so that no page is empty
+        cfg.memory.dir = Some(state.file("notes")); // never those of whoever runs the tests
         let timeout = Duration::from_secs(5);
         let nodes =
             NodeId::ALL.map(|id| Node { id, backend: Backend::Mock, effort: "low".into(), timeout, isolate: true });
@@ -288,6 +289,26 @@ mod tests {
         a.editor.clear();
         a.help = true;
         assert!(everywhere(&a).contains("WHAT YOU TYPE"));
+    }
+
+    /// What a mission would remember is whole on the page where the user decides, with its key.
+    #[test]
+    fn the_notes_of_a_mission_are_read_before_the_yes() {
+        let (state, project) = (PrivateDir::new().unwrap(), git_repo());
+        let mut a = app(&state);
+        type_line(&mut a, &format!("cd {}", project.path().display()));
+        type_line(&mut a, ":m write a note (demo: the writer leaves a note)");
+        settle(&mut a, |a| a.mission.as_ref().is_some_and(|m| m.stage == Stage::Ready));
+        let text = everywhere(&a);
+        for part in ["NOTES FOR THE NEXT WORK", "new       demo-file  The demo has no model", "leave the notes out"] {
+            assert!(text.contains(part), "{part:?} is missing:\n{text}");
+        }
+        assert!(!text.contains("note: demo-file"), "said once:\n{text}");
+        a.on_key(Key::Char('n'));
+        let text = everywhere(&a);
+        assert!(!text.contains("NOTES FOR") && !text.contains("leave the notes out"), "{text}");
+        a.on_key(Key::Char('x'));
+        a.on_key(Key::Char('x'));
     }
 
     #[test]
@@ -379,9 +400,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_page_of_a_mission_draws_at_every_size() {
-        let (state, repo) = (PrivateDir::new().unwrap(), PrivateDir::new().unwrap());
+    /// A repository with a first commit.
+    fn git_repo() -> PrivateDir {
+        let repo = PrivateDir::new().unwrap();
         std::fs::write(repo.file("README.md"), "project\n").unwrap();
         for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-qm", "start"]] {
             let ok = Command::new("git")
@@ -393,6 +414,12 @@ mod tests {
                 .unwrap();
             assert!(ok.success());
         }
+        repo
+    }
+
+    #[test]
+    fn every_page_of_a_mission_draws_at_every_size() {
+        let (state, repo) = (PrivateDir::new().unwrap(), git_repo());
         let mut a = app(&state);
         type_line(&mut a, &format!("cd {}", repo.path().display()));
         type_line(&mut a, ":mission write a note about everything that matters in this project, at length");

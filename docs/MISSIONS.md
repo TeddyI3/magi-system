@@ -16,6 +16,9 @@ mission found (audit, tests, reviews) comes along, so nobody has to look for it 
 `:b[ase] <request>` (`magi --base`) is a mission on magi's own source, from any folder; without words it starts
 from what went wrong in the archived missions.
 
+What a mission learnt and the code does not say can stay in the project as a note, with your yes: see
+[What magi remembers](../README.md#what-magi-remembers).
+
 A request that is only for git (commit, push, create the remote) starts no mission: magi shows the commands
 that do it, and you run them.
 
@@ -77,7 +80,7 @@ set). One folder a mission, 0700:
 | file | what |
 |---|---|
 | `mission.json` | id, kind, request, project, start, duration, outcome, size of the work |
-| `report.md` | everything that happened, the results first: the findings of an audit, METATRON's table, what each agent did and what it cost in tokens, exploration, plan, what the writers said, tests, every review with its issues, what went wrong on the way, SEELE's alarms and ruling with its reason, files, activity |
+| `report.md` | everything that happened, the results first: the findings of an audit, METATRON's table, what each agent did and what it cost in tokens, exploration, plan, what the writers said, tests, every review with its issues, the notes it proposed, what went wrong on the way, SEELE's alarms and ruling with its reason, files, activity |
 | `diff.patch` | the work, if there was any |
 
 The folder is taken when Metatron names the kind, so two magi running at once never share an id. A

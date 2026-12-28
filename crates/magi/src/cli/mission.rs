@@ -2,13 +2,15 @@
 //! Metatron's analysis alone. Progress goes to stderr, the result to stdout in Markdown
 //! (`magi --audit > report.md`). If there is something to apply, a line from stdin
 //! decides: `a` applies (if nothing stands in the way: see [`Report::objection`]), `!`
-//! applies anyway, `x` discards, otherwise the copy stays.
+//! applies anyway, `n` leaves out the notes that the mission proposes, `x` discards, otherwise the
+//! copy stays.
 
 use anyhow::{Result, anyhow, bail};
 use magi_angels::{AgentEvent, Casting};
 use magi_app::Mission;
 use magi_mission::archive::Archive;
 use magi_mission::guide::{self, Brief, Guide};
+use magi_mission::memory;
 use magi_mission::{Course, Event, Report, Team, Worktree, base, errand};
 use magi_router as router;
 use magi_text as text;
@@ -21,14 +23,15 @@ use std::time::Duration;
 /// The analysis fits the narrowest terminals.
 const WIDTH: usize = 80;
 
-/// What the mission is asked: with the project's guide, and with what the missions it
-/// names have found.
-fn brief_for(request: &str, cwd: &Path, archive: Option<&Archive>) -> Result<Brief> {
+/// What the mission is asked: with the project's guide, with what the missions it names have
+/// found and with what is remembered.
+fn brief_for(request: &str, cwd: &Path, archive: Option<&Archive>, team: &Team) -> Result<Brief> {
     let brief = guided(request, cwd)?;
-    Ok(match archive {
+    let brief = match archive {
         Some(a) => brief.recalling(a),
         None => brief,
-    })
+    };
+    Ok(brief.remembering(cwd, &team.cfg.memory))
 }
 
 /// Commit, push, create a remote: no mission can. Prints the commands that do it.
@@ -77,7 +80,7 @@ pub fn dispatch(request: &str, team: &Team, cancel: &AtomicBool) -> Result<()> {
         return Ok(());
     }
     let archive = team.cfg.mission.archive_dir().map(Archive::new);
-    let brief = brief_for(request, &cwd, archive.as_ref())?;
+    let brief = brief_for(request, &cwd, archive.as_ref(), team)?;
     let c = magi_mission::dispatch(&brief, &cwd, team, cancel).map_err(|e| anyhow!(e))?;
     let why = if c.reading.reason.is_empty() { String::new() } else { format!(" · {}", c.reading.reason) };
     println!("METATRON {}{why} ({})", c.reading.label(), c.reading.by);
@@ -137,7 +140,7 @@ pub fn mission(request: &str, asked: Option<Course>, team: &Team, cancel: &Atomi
         return Ok(());
     }
     let archive = team.cfg.mission.archive_dir().map(Archive::new);
-    let task = brief_for(&request, &cwd, archive.as_ref())?.on(asked);
+    let task = brief_for(&request, &cwd, archive.as_ref(), team)?.on(asked);
     carry_out(request, task, asked, cwd, team, cancel)
 }
 
@@ -150,7 +153,7 @@ pub fn base(request: &str, team: &Team, cancel: &AtomicBool) -> Result<()> {
         return Ok(());
     }
     let archive = team.cfg.mission.archive_dir().map(Archive::new);
-    let task = brief_for(request, &cwd, archive.as_ref())?;
+    let task = brief_for(request, &cwd, archive.as_ref(), team)?;
     let task = task.learning(archive.as_ref()).ok_or_else(|| anyhow!(base::NO_LESSONS))?;
     if request == base::IMPROVE {
         eprintln!("what went wrong so far, as the models will read it:");
@@ -173,6 +176,7 @@ fn carry_out(
     let project = magi_git::toplevel(&cwd).unwrap_or(cwd);
     let mut m = Mission::new(0, request, project, asked);
     m.recalled(&task.recalled);
+    m.remembered(&task.known);
     m.prepared(prepared.worktree.path().to_path_buf(), &prepared.carried, prepared.created);
     tell(&m, 0);
     eprintln!("working copy: {}", prepared.worktree.path().display());
@@ -199,7 +203,7 @@ fn carry_out(
     println!("{}\nresult: {stat}", m.results());
     // From here Ctrl+C leaves at once, touching nothing: the copy stays where it is.
     cancel.store(true, Ordering::Relaxed);
-    let outcome = match m.report.as_ref().filter(|_| work) {
+    let outcome = match m.report.as_mut().filter(|_| work) {
         Some(r) => decide(r, worktree),
         // Nothing to apply: the report is all there is.
         None => {
@@ -212,15 +216,23 @@ fn carry_out(
 }
 
 /// Asks what to do with the work; returns how it ended, for the archive.
-fn decide(report: &Report, worktree: Worktree) -> Result<String> {
+fn decide(report: &mut Report, worktree: Worktree) -> Result<String> {
     let copy = worktree.path().display().to_string();
     let apply_key = match report.objection() {
         None => "a apply".to_string(),
         Some(why) => format!("! apply anyway ({why})"),
     };
-    eprint!("\n{apply_key} · x discard · Enter: keep the copy > ");
-    let mut answer = String::new();
-    std::io::stdin().lock().read_line(&mut answer)?;
+    let answer = loop {
+        let notes = if report.notes.is_empty() { "" } else { " · n leave the notes out" };
+        eprint!("\n{apply_key}{notes} · x discard · Enter: keep the copy > ");
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer)?;
+        if answer.trim() != "n" || report.notes.is_empty() {
+            break answer;
+        }
+        memory::leave_out(report, &worktree).map_err(|e| anyhow!(e))?;
+        println!("the notes are left out: {}", report.stat());
+    };
     match answer.trim() {
         "a" if report.clean_approval() => apply(report, worktree, false),
         "!" => apply(report, worktree, true),

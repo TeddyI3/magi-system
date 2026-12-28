@@ -33,7 +33,12 @@ pub(crate) fn plan() -> Plan {
 
 pub(crate) fn write(dir: &Path, brief: &str) -> Result<Reply, String> {
     std::fs::write(dir.join(FILE), format!("# Mission (demo)\n\n{brief}\n")).map_err(|e| format!("{FILE}: {e}"))?;
-    Ok(Reply { text: format!("Wrote {FILE} (demo writer, no model)."), ..Default::default() })
+    let note = if brief.contains(REMEMBERS) {
+        "\nnote: demo-file — The demo has no model: it only writes a file."
+    } else {
+        ""
+    };
+    Ok(Reply { text: format!("Wrote {FILE} (demo writer, no model).{note}"), ..Default::default() })
 }
 
 pub(crate) fn fix(dir: &Path) -> Result<Reply, String> {
@@ -44,6 +49,9 @@ pub(crate) fn fix(dir: &Path) -> Result<Reply, String> {
         .map_err(|e| format!("{FILE}: {e}"))?;
     Ok(Reply { text: format!("Fixed {FILE} (demo, no model)."), ..Default::default() })
 }
+
+/// In a request: the demo's writer has something to say to the next mission.
+pub(crate) const REMEMBERS: &str = "demo: the writer leaves a note";
 
 /// In a request: how many fixes the demo's tests want before they pass.
 pub(crate) const STUBBORN: &str = "demo: the tests want fixes ";

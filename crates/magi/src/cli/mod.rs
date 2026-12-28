@@ -16,11 +16,12 @@ use anyhow::{Result, anyhow, bail};
 use magi_angels::Choir;
 use magi_backends::Probe;
 use magi_config::Config;
-use magi_council::engine::{self, Responder};
+use magi_council::engine::{self, Question, Responder};
 use magi_council::seele::{self, Review, Seele, Subject};
 use magi_council::{self as council, Case, Node, NodeId, Vote};
 use magi_mission::archive::Archive;
 use magi_mission::guide::{self, Guide};
+use magi_mission::memory;
 use magi_router as router;
 use magi_text as text;
 use std::time::Instant;
@@ -51,8 +52,10 @@ pub fn nodes(nodes: &[Node; 3], seele: &Seele, choir: &Choir, cfg: &Config, prob
 
 pub fn ask(question: &str, nodes: &[Node; 3], seele: &Seele, cfg: &Config) -> Result<()> {
     let cwd = std::env::current_dir()?;
+    let (known, wishes) = memory::for_question(question, &cwd, &cfg.memory);
     let context = format!("directory: {}", cwd.display());
-    let plan = engine::plan_question(question, &context, nodes, seele, cfg.complexity_threshold);
+    let asked = Question { text: question, context: &context, facts: &known.facts, wishes: &wishes };
+    let plan = engine::plan_question(&asked, nodes, seele, cfg.complexity_threshold);
     match plan.responder {
         Responder::Node(id) => {
             let n = &nodes[id.index()];
@@ -186,6 +189,14 @@ pub fn missions(cfg: &Config, id: Option<&str>) -> Result<()> {
         println!("{:<14} {}", "", text::one_line(&e.brief, 100));
     }
     eprintln!("archive: {}", archive.dir().display());
+    Ok(())
+}
+
+/// `magi --notes [words]`: what is remembered of this project, and the user's own notes.
+pub fn notes(cfg: &Config, asked: &str) -> Result<()> {
+    for line in memory::show(&memory::project(&std::env::current_dir()?), &cfg.memory, asked) {
+        println!("{}", line.into_iter().map(|(_, text)| text).collect::<String>().trim_end());
+    }
     Ok(())
 }
 

@@ -35,6 +35,8 @@ Then a line decides:
 applies the work,
 .B !\&
 applies it although it was not approved,
+.B n
+leaves out the notes it proposes (if any) and asks again,
 .B x
 discards it, Enter keeps the copy.
 Nothing is ever committed.
@@ -83,6 +85,10 @@ its commands, and whether it is approved.
 \fB\-\-guide approve\fR
 Approves the guide as it is: every model of a mission follows it.
 A guide that changes has to be approved again.
+.TP
+\fB\-\-notes\fR [\fIWORDS\fR]
+What is remembered of this project, and your own notes.
+With the name of one, that note, what it links and what links it; with other words, the notes about them.
 .TP
 \fB\-\-help\fR, \fB\-h\fR
 The options, in short.
@@ -137,6 +143,18 @@ Nothing starts; one Enter does.
 .TP
 \fB:missions\fR [\fIid\fR]
 The archived missions; with an id, opens that one.
+.TP
+\fB:n\fR[\fBote\fR] \fIfact\fR
+Writes a note for whoever works on this project next.
+.B :note name: fact
+gives it a name.
+.TP
+\fB:notes\fR [\fIwords\fR]
+What is remembered, as with
+.BR \-\-notes .
+.TP
+\fB:p\fR[\fBrefer\fR] \fIwish\fR
+Writes a note of your own, for every project.
 .TP
 \fB:guide\fR [\fBapprove\fR]
 The project's guide and its commands; approves it.
@@ -218,6 +236,8 @@ When the work is ready
 applies it,
 .B !\&
 applies it although it was not approved,
+.B n
+leaves out the notes it proposes,
 .B k
 keeps the copy;
 .B x
@@ -272,6 +292,17 @@ One in the current folder is never read.
 .I MAGI.md
 The project's guide: what every model of a mission has to know, and commands of its own.
 It counts only once it is approved.
+.TP
+.I magi\-notes
+What is remembered of the project: a Markdown file for each fact, linked to the others as [[name]].
+Obsidian can open it.
+.TP
+.I ~/.config/magi/notes
+Your own notes, for every project
+.RI ( dir
+in
+.B [memory]
+moves them).
 .TP
 .I ~/.local/state/magi/archive
 Every mission, once it is over:

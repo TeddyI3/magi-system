@@ -108,6 +108,8 @@ fn frame(v: &View) -> (ratatui::style::Color, Option<String>) {
         ),
         Mode::Base => (AMBER, Some("Base Development · magi works on itself, in a copy; then you decide".into())),
         Mode::Dispatch => (TEXT, Some("METATRON · who would do it best, and why; nothing starts".into())),
+        Mode::Note { own: false } => (TEAL, Some("a note for whoever works on this project next".into())),
+        Mode::Note { own: true } => (TEAL, Some("a note of yours, for every project".into())),
         Mode::Bypass => (RED, Some("runs without asking the council".into())),
         Mode::Risky(r) => {
             (RED, Some(format!("the council will vote · {}: {}", r.class.label().to_lowercase(), r.reasons.join("; "))))

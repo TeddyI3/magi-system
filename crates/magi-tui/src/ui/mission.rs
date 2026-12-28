@@ -250,6 +250,9 @@ fn decision(v: &View, m: &Mission, width: usize) -> Vec<Line<'static>> {
                 } else {
                     key("!", "apply anyway", RED)
                 });
+                if m.has_notes() {
+                    keys.extend(key("n", "leave the notes out", DIM));
+                }
                 keys.extend(key("k", "keep the copy", DIM));
                 keys.extend(key("x", "discard", DIM));
             }

@@ -14,6 +14,7 @@
 //! - [`dispatch`]: Metatron's analysis of who should do what (`:dispatch`)
 //! - [`mission`]: the missions (`:mission`, `:test`, `:audit`, F3, `:missions`) and their archive
 //! - `guide`: the project's `MAGI.md`
+//! - `notes`: what is remembered (`:note`, `:notes`, `:prefer`)
 //! - [`copy`]: the text on screen without the rest (`:copy`, F4)
 
 mod builtins;
@@ -25,6 +26,7 @@ pub mod editor;
 mod guide;
 mod input;
 pub mod mission;
+mod notes;
 mod questions;
 mod supervision;
 pub mod view;
@@ -222,6 +224,10 @@ pub enum Mode {
     Base,
     /// Metatron's analysis alone.
     Dispatch,
+    /// Something to remember: of this project, or the user's own for all of them.
+    Note {
+        own: bool,
+    },
     Bypass,
     /// The council will vote before it runs.
     Risky(Risk),
@@ -337,9 +343,10 @@ impl App {
             Intent::Mission { course, .. } => Mode::Mission(course),
             Intent::Base(_) => Mode::Base,
             Intent::Dispatch(_) => Mode::Dispatch,
+            Intent::Note { own, .. } => Mode::Note { own },
             Intent::Bypass(_) => Mode::Bypass,
             Intent::Shell { risk: Some(risk), .. } => Mode::Risky(risk),
-            Intent::Shell { .. } | Intent::Empty => Mode::Command,
+            Intent::Shell { .. } | Intent::Notes(_) | Intent::Empty => Mode::Command,
         }
     }
 

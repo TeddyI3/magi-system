@@ -97,7 +97,8 @@ The most important architectural decision is taken here:
 - [x] Parallel reading (the Uriels, the Raguels)
 - [ ] Several missions at once
 - [ ] Several Michaels at once, each in a copy of its own, for parts that do not touch the same files
-- [ ] Project context: an index of the repository and a local vector memory (embeddings through Ollama)
+- [x] **Memory between missions**: linked notes in Markdown, one fact each, in the project and for the user; missions propose them, the user takes them or leaves them out, whichever model comes next reads them. Words choose them, not vectors: no model and no index to keep. 28 December 2026
+- [ ] Project context: an index of the repository
 - [ ] MCP client to connect external tools (GitHub, databases, browser)
 - [x] Missions that *write*: only in a worktree outside the project, with `claude -p --restricted` (verified: no reads or writes outside) or `codex --sandbox workspace-write` without `/tmp`; agy excluded because it writes outside too
 - [x] A writer that tries its own code with claude too: a shell with the user's permissions, as `claude` has when the user starts it, in its automatic mode; none with `[security] cage`. 28 December 2026

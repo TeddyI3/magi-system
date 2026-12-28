@@ -1,10 +1,10 @@
 //! The keys of the mission view, and the user's decision at the end: apply, keep the
 //! copy, discard.
 
-use super::{Mission, Stage, Tab};
+use super::{DIFF_BYTES, Mission, Stage, Tab};
 use crate::view::{Ink, Row, Seg};
 use crate::{App, Key};
-use magi_mission::Report;
+use magi_mission::{Report, diff, memory};
 use std::sync::atomic::Ordering;
 
 impl App {
@@ -37,6 +37,7 @@ impl App {
             }
             Key::Char('!') if m.stage == Stage::Ready => self.apply_mission(true),
             Key::Char('k') if m.stage == Stage::Ready => self.keep_mission(),
+            Key::Char('n') if m.has_notes() => m.leave_notes_out(),
             key => browse(m, key),
         }
     }
@@ -104,6 +105,27 @@ impl App {
             std::thread::spawn(move || worktree.remove());
         }
         self.shelve(m, outcome);
+    }
+}
+
+impl Mission {
+    /// Are there notes that the user can still take or leave?
+    pub fn has_notes(&self) -> bool {
+        self.stage == Stage::Ready && self.closed.is_none() && self.report.as_ref().is_some_and(|r| !r.notes.is_empty())
+    }
+
+    /// The work goes in without the notes.
+    fn leave_notes_out(&mut self) {
+        let (Some(report), Some(worktree)) = (self.report.as_mut(), self.worktree.as_ref()) else { return };
+        let left = memory::leave_out(report, worktree);
+        if left.is_ok() {
+            self.diff = diff::lines(&report.snapshot.text(), DIFF_BYTES);
+        }
+        let (text, ink) = match left {
+            Ok(()) => ("the notes are left out: the rest is as it was".to_string(), Ink::Soft),
+            Err(e) => (format!("the notes could not be left out: {e}"), Ink::Alert),
+        };
+        self.note(vec![Seg::new(text, ink)]);
     }
 }
 

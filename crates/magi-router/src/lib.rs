@@ -36,7 +36,7 @@ pub use course::Course;
 pub use errand::{GitErrand, git_errand};
 pub use guards::guards_the_user;
 pub use paths::{autorun, npm_lifecycle, secret_file};
-pub use privacy::{dictates_ruling, exfiltration, injection, redact, redact_code, secrets_in_code};
+pub use privacy::{dictates_ruling, exfiltration, injection, redact, redact_code, redact_prose, secrets_in_code};
 pub use risk::{Risk, RiskClass, assess};
 pub use wipe::wipes_outside;
 
@@ -58,6 +58,14 @@ pub enum Intent {
     Base(String),
     /// `:dispatch request`: Metatron's analysis alone, without starting anything.
     Dispatch(String),
+    /// `:note fact`: written for whoever works on this project next. `:prefer wish` is the user's
+    /// `own`, for every project.
+    Note {
+        text: String,
+        own: bool,
+    },
+    /// `:notes [words]`: what is remembered.
+    Notes(String),
     Shell {
         cmd: String,
         risk: Option<Risk>,
@@ -90,6 +98,15 @@ pub fn classify(input: &str) -> Intent {
     }
     if let Some(request) = after(":dispatch") {
         return Intent::Dispatch(request);
+    }
+    // Their text is free: a shell would choke on an apostrophe.
+    for (word, own) in [(":note", false), (":prefer", true)] {
+        if let Some(text) = after(word) {
+            return Intent::Note { text, own };
+        }
+    }
+    if let Some(words) = after(":notes") {
+        return Intent::Notes(words);
     }
     if let Some(c) = s.strip_prefix('!') {
         return Intent::Bypass(c.trim().to_string());
@@ -230,6 +247,23 @@ mod tests {
         assert!(matches!(classify(":d build it"), Intent::Dispatch(r) if r == "build it"));
         // The shell's own `:`, the other commands, and what is only like them.
         for line in [": > log.txt", ":", ":missions", ":angels", ":tx", ":mx y", "m x"] {
+            assert!(matches!(classify(line), Intent::Shell { .. }), "{line}");
+        }
+    }
+
+    #[test]
+    fn notes_are_free_text() {
+        let note = |line: &str| match classify(line) {
+            Intent::Note { text, own } => (text, own),
+            other => panic!("{line}: {other:?}"),
+        };
+        assert_eq!(note(":note don't use floats"), ("don't use floats".into(), false));
+        assert_eq!(note(":n l'ordine conta"), ("l'ordine conta".into(), false));
+        assert_eq!(note(":p tabs, not spaces"), ("tabs, not spaces".into(), true));
+        assert_eq!(note(":prefer"), (String::new(), true));
+        assert!(matches!(classify(":notes"), Intent::Notes(w) if w.is_empty()));
+        assert!(matches!(classify(":notes l'ordine"), Intent::Notes(w) if w == "l'ordine"));
+        for line in [":nodes", ":nodi", ":preferences"] {
             assert!(matches!(classify(line), Intent::Shell { .. }), "{line}");
         }
     }

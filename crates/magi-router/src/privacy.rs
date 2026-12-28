@@ -104,8 +104,11 @@ fn redact_spoken(line: &str, count: &mut usize) -> String {
         if !NAMES.contains(&bare(w).to_lowercase().as_str()) {
             continue;
         }
-        // "the password of the database is …": the link may come a few words later.
-        let link = (i + 1..=i + 5).find(|j| words.get(*j).is_some_and(|l| LINKS.contains(&l.to_lowercase().as_str())));
+        // "the password of the database is …": the link may come a few words later. "password: …"
+        // needs none.
+        let near = if w.ends_with([':', '=']) { 0 } else { 5 };
+        let is_link = |j: &usize| words.get(*j).is_some_and(|l| LINKS.contains(&l.to_lowercase().as_str()));
+        let link = (i + 1..=i + near).find(is_link);
         let Some(said) = words.get(link.unwrap_or(i) + 1).map(|w| bare(w)) else { continue };
         let linked = link.is_some();
         let digits = said.chars().any(|c| c.is_ascii_digit());
@@ -214,6 +217,15 @@ pub fn redact_code(text: &str) -> (String, usize) {
         joined.push('\n');
     }
     (joined, count)
+}
+
+/// Redacts the secrets in what people write for each other, such as a project's notes: those that
+/// [`redact_code`] finds and those said in words. Not all that follows "token:" or "password:", as
+/// [`redact`] does with a terminal: a note may be about them.
+pub fn redact_prose(text: &str) -> String {
+    let mut count = 0;
+    let lines: Vec<String> = redact_code(text).0.lines().map(|l| redact_spoken(l, &mut count)).collect();
+    lines.join("\n")
 }
 
 /// How many obvious secrets a piece of source code contains (see [`redact_code`]).
@@ -452,6 +464,15 @@ mod tests {
         let (out, n) = redact(text);
         assert!(!out.contains(secret), "{secret} is still visible in {out:?}");
         n
+    }
+
+    #[test]
+    fn a_note_may_be_about_tokens() {
+        let about = "The token lasts an hour: refresh it first.\nCookie: Secure in production only.";
+        assert_eq!(redact_prose(about), about);
+        assert_ne!(redact(about).0, about, "in a terminal they are cut");
+        let real = "Locally the password: hunter2hunter2, and ghp_0123456789abcdefABCDEF is the key";
+        assert_eq!(redact_prose(real), format!("Locally the password: {MASK}, and {MASK} is the key"));
     }
 
     #[test]

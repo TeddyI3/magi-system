@@ -3,7 +3,7 @@
 //! itself, but whoever is guarded decides on the guards.
 
 /// Folders (with the final `/`) and files, from the root of magi's source.
-const GUARDS: [&str; 40] = [
+const GUARDS: [&str; 41] = [
     "crates/magi-council/src/seele/",
     "crates/magi-council/src/lib.rs",
     "crates/magi-backends/src/lib.rs",
@@ -42,6 +42,7 @@ const GUARDS: [&str; 40] = [
     "crates/magi-mission/src/bench.rs",
     "crates/magi-mission/src/guide.rs",
     "crates/magi-mission/src/lib.rs",
+    "crates/magi-mission/src/memory.rs",
     "crates/magi-app/src/mission/decide.rs",
     "crates/magi/src/cli/mission.rs",
 ];

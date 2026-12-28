@@ -16,7 +16,9 @@ fn demo_app() -> App {
     demo_app_with(Config::default())
 }
 
-fn demo_app_with(cfg: Config) -> App {
+fn demo_app_with(mut cfg: Config) -> App {
+    // Never the notes of whoever runs the tests.
+    cfg.memory.dir.get_or_insert_with(|| "/nonexistent/magi-notes".into());
     let timeout = Duration::from_secs(5);
     let nodes = NodeId::ALL.map(|id| Node { id, backend: Backend::Mock, effort: "low".into(), timeout, isolate: true });
     let seele = Seele::new(&cfg.seele, Backend::Mock, timeout, true);
@@ -179,6 +181,70 @@ fn a_mission_waits_for_the_user_and_then_applies() {
     assert!(note.contains("write a test note") && note.contains("Revised"));
     assert!(screen_text(&app).contains("applied"));
     settle(&mut app, |_| copies(state.path()) == 0);
+}
+
+/// What a mission would remember goes in with the work, or stays out by itself; the next
+/// mission and the questions read it.
+#[test]
+fn a_note_goes_in_only_with_the_users_yes() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    let note = project.file("magi-notes/demo-file.md");
+    let files = |a: &App| {
+        let r = a.mission.as_ref().unwrap().report.as_ref().unwrap();
+        r.snapshot.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
+    };
+    type_line(&mut app, ":mission write a test note (demo: the writer leaves a note)");
+    settle(&mut app, ready);
+    let m = app.mission.as_ref().unwrap();
+    assert!(m.has_notes() && m.report.as_ref().unwrap().clean_approval());
+    assert!(m.timeline.iter().any(|e| e.row.text().starts_with("new note demo-file: The demo has no model")));
+    assert_eq!(files(&app), ["MISSION-DEMO.md", "magi-notes/demo-file.md"]);
+    app.on_key(Key::Char('n'));
+    assert_eq!(files(&app), ["MISSION-DEMO.md"], "the work without the note");
+    assert!(!app.mission.as_ref().unwrap().diff.iter().any(|l| l.text.contains("magi-notes")));
+    app.on_key(Key::Char('n'));
+    app.on_key(Key::Char('a'));
+    assert!(app.mission.is_none() && project.file("MISSION-DEMO.md").exists() && !note.exists());
+
+    type_line(&mut app, ":mission write it again (demo: the writer leaves a note)");
+    settle(&mut app, ready);
+    app.on_key(Key::Char('a'));
+    assert!(note.exists(), "with the user's yes it is in the project");
+    type_line(&mut app, ":mission write one more");
+    let told = |a: &App| a.mission.as_ref().unwrap().timeline.iter().map(|e| e.row.text()).collect::<Vec<_>>();
+    assert!(told(&app).iter().any(|l| l == "1 note from earlier work: demo-file"), "{:?}", told(&app));
+    settle(&mut app, ready);
+}
+
+#[test]
+fn notes_are_written_and_read_from_the_command_line() {
+    let (project, own) = (git_repo(), PrivateDir::new().unwrap());
+    let mut cfg = Config::default();
+    cfg.memory.dir = Some(own.file("notes"));
+    let mut app = demo_app_with(cfg);
+    type_line(&mut app, &format!("cd {}", project.path().display()));
+    type_line(&mut app, ":note don't use floats: they lose a cent");
+    assert!(project.file("magi-notes/don-t-use-floats.md").exists(), "{}", screen_text(&app));
+    type_line(&mut app, ":p indent: tabs, not spaces");
+    assert_eq!(std::fs::read_to_string(own.file("notes/indent.md")).unwrap(), "tabs, not spaces\n");
+    app.screen.rows.clear();
+    type_line(&mut app, ":notes");
+    let text = screen_text(&app);
+    for part in
+        ["this project  1 note", "don-t-use-floats  don't use floats", "in every project  1 note", "indent  tabs"]
+    {
+        assert!(text.contains(part), "{part:?} is missing:\n{text}");
+    }
+    app.screen.rows.clear();
+    type_line(&mut app, ":notes indent");
+    assert!(screen_text(&app).contains("  tabs, not spaces") && !screen_text(&app).contains("floats"));
+    type_line(&mut app, "?? why do we lose a cent?");
+    settle(&mut app, |a| a.node_state.iter().all(|s| *s == NodeState::Idle));
+    assert!(app.screen.log.iter().any(|e| e.row.text() == "notes don-t-use-floats"), "the question gets it");
+    type_line(&mut app, "cd /");
+    type_line(&mut app, ":note x y");
+    assert!(screen_text(&app).contains("not noted: / is not a project"), "{}", screen_text(&app));
 }
 
 #[test]
@@ -480,6 +546,8 @@ fn the_command_line_knows_what_enter_will_do() {
     assert!(matches!(mode(":mission x"), Mode::Mission(None)) && matches!(mode(":m x"), Mode::Mission(None)));
     assert!(matches!(mode(":a"), Mode::Mission(Some(Course::Audit))));
     assert!(matches!(mode(":dispatch x"), Mode::Dispatch));
+    assert!(matches!(mode(":n x"), Mode::Note { own: false }) && matches!(mode(":p x"), Mode::Note { own: true }));
+    assert!(matches!(mode(":notes x"), Mode::Command));
     assert!(matches!(mode("!rm -rf x"), Mode::Bypass));
     assert!(matches!(mode("rm -rf x"), Mode::Risky(_)));
 }

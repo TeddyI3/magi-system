@@ -11,14 +11,15 @@ fn first_word(line: &str) -> &str {
 }
 
 impl App {
-    /// What the mission is asked: with the project's guide, and with what the missions it
-    /// names have found. `None` (and a message) when it cannot start.
+    /// What the mission is asked: with the project's guide, with what the missions it names have
+    /// found and with what is remembered. `None` (and a message) when it cannot start.
     pub(super) fn brief_for(&mut self, request: &str, cwd: &Path) -> Option<Brief> {
         let brief = self.guided(request, cwd)?;
-        Some(match self.archive() {
+        let brief = match self.archive() {
             Some(a) => brief.recalling(&a),
             None => brief,
-        })
+        };
+        Some(brief.remembering(cwd, &self.cfg.memory))
     }
 
     /// With the project's guide once the user has approved it. `None` (and a message) when

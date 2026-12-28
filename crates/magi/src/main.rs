@@ -31,6 +31,7 @@ const HELP: &str = "magi — a shell with a council of models (through local CLI
   magi --doctor         what magi needs on this machine, what is missing and how to get it
   magi --guide          the project's guide (MAGI.md): its commands, whether it is approved
   magi --guide approve  approve it as it is: every model of a mission follows it
+  magi --notes [WORDS]  what is remembered of this project, and your own notes: all, one, or about these words
 
 configuration: $MAGI_CONFIG or ~/.config/magi/magi.toml (never the current folder)
 in the shell: a colon opens the list of the commands, F1 the help
@@ -51,7 +52,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         "" | "--mission" | "--missione" | "--test" | "--audit" | "--base" | "--dispatch" | "--missions" | "--ask"
-        | "--vote" | "--nodes" | "--doctor" | "--guide" => {}
+        | "--vote" | "--nodes" | "--doctor" | "--guide" | "--notes" => {}
         other => bail!("unknown option {other}: magi --help lists them"),
     }
 
@@ -62,6 +63,7 @@ fn main() -> Result<()> {
     match flag.as_str() {
         "--missions" => return cli::missions(&loaded.config, Some(words.as_str()).filter(|w| !w.is_empty())),
         "--guide" => return cli::guide(words == "approve"),
+        "--notes" => return cli::notes(&loaded.config, &words),
         "--ask" if words.is_empty() => bail!("usage: magi --ask \"question\""),
         "--vote" if words.is_empty() => bail!("usage: magi --vote \"command\""),
         _ => {}

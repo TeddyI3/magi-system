@@ -94,7 +94,9 @@ impl Tab {
             Tab::Angels => &[Part::Casting, Part::Agents],
             Tab::Plan => &[Part::Plan, Part::Exploration],
             Tab::Files => &[Part::Files],
-            Tab::Review => &[Part::Audit, Part::Troubles, Part::Seele, Part::Tests, Part::Reviews, Part::Work],
+            Tab::Review => {
+                &[Part::Audit, Part::Troubles, Part::Seele, Part::Notes, Part::Tests, Part::Reviews, Part::Work]
+            }
             Tab::Diff => &[],
         }
     }
@@ -360,8 +362,16 @@ impl Mission {
 
     /// How it went, in Markdown, without what led there: for whoever has no pages to turn.
     pub fn results(&self) -> String {
-        const RESULTS: [Part; 7] =
-            [Part::Audit, Part::Work, Part::Tests, Part::Reviews, Part::Troubles, Part::Seele, Part::Files];
+        const RESULTS: [Part; 8] = [
+            Part::Audit,
+            Part::Work,
+            Part::Tests,
+            Part::Reviews,
+            Part::Troubles,
+            Part::Seele,
+            Part::Notes,
+            Part::Files,
+        ];
         self.told("", |r| r.parts(&RESULTS))
     }
 

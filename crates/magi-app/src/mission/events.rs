@@ -113,7 +113,7 @@ impl App {
         self.screen.log(vec![Seg::new("任務 ", Ink::Accent), Seg::new("mission started", Ink::Soft)]);
 
         let cancel = Arc::new(AtomicBool::new(false));
-        let recalled = task.recalled.clone();
+        let (recalled, known) = (task.recalled.clone(), task.known.clone());
         let team = self.team();
         let project = magi_git::toplevel(&cwd).unwrap_or_else(|| cwd.clone());
         let (tx, flag) = (self.tx.clone(), cancel.clone());
@@ -143,6 +143,7 @@ impl App {
         let mut m = Mission { rounds, open, cancel, ..Mission::new(id, brief, project, asked) };
         m.note(vec![Seg::new("copying the project at its last commit", Ink::Soft)]);
         m.recalled(&recalled);
+        m.remembered(&known);
         self.mission = Some(m);
     }
 

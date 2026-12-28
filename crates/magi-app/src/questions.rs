@@ -5,8 +5,9 @@
 use super::view::{self, Ink, Row, Seg};
 use super::{App, Lamp, Msg, NodeState, Suggestion};
 use magi_backends::{Place, Reply};
-use magi_council::engine::{self, QuestionPlan, Responder};
+use magi_council::engine::{self, Question, QuestionPlan, Responder};
 use magi_council::seele;
+use magi_mission::memory;
 
 /// Terminal lines sent as context together with the question.
 const CONTEXT_LINES: usize = 40;
@@ -21,13 +22,13 @@ impl App {
             self.screen.push(Row::one(tip, Ink::Muted).note());
         }
         let context = self.context();
-        let plan = engine::plan_question(
-            &question,
-            &context,
-            &self.nodes,
-            &self.supervisor.seele,
-            self.cfg.complexity_threshold,
-        );
+        let (known, wishes) = memory::for_question(&question, &self.session.cwd, &self.cfg.memory);
+        if !known.names.is_empty() {
+            let names = magi_text::one_line(&known.names.join(", "), 120);
+            self.screen.log(vec![Seg::new("notes ", Ink::Soft), Seg::new(names, Ink::Muted)]);
+        }
+        let asked = Question { text: &question, context: &context, facts: &known.facts, wishes: &wishes };
+        let plan = engine::plan_question(&asked, &self.nodes, &self.supervisor.seele, self.cfg.complexity_threshold);
         self.announce(&plan);
         let place = match plan.responder {
             Responder::Node(id) => {

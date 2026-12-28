@@ -1,8 +1,8 @@
 //! Built-in commands: they only count as a single command. In a compound line
 //! (`cd x && make`) the whole line goes to the shell, as `sh -c` would do.
 //! (`:m`, `:t`, `:a`, `:b` and `:d` do not come through here: the router
-//! recognises them first, with their text whole. `:missions` does: it lists the archive,
-//! `:missions <id>` opens one.)
+//! recognises them first, with their text whole; so are `:n`, `:p` and `:notes`.
+//! `:missions` does: it lists the archive, `:missions <id>` opens one.)
 
 use super::App;
 use super::view::{Ink, Row, Seg};
