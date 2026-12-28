@@ -105,6 +105,10 @@ leaves no helper program running; a terminal that does not know it ignores it.
 - **destructive** (`rm -r` in the project, `git reset --hard`, `curl … | sh`): a majority, 2 of 3
 - **irreversible** (deletions outside the project, `push --force`, `sudo`, `dd`, `mkfs`): unanimity
 
+A command also goes to the vote when **nobody can see what it will run**: held in a variable, decoded
+(`base64 -d | sh`), or fetched. Everyday work goes through: `node_modules`, `target` and other folders that a tool
+makes again can be deleted at once.
+
 Each node votes 承認 approve, 否決 deny or 条件 conditional, and may propose a safer version: `s` puts
 it on the command line, to be read and confirmed with Enter. A node that does not answer never
 approves. Obvious secrets are redacted before anything goes to the cloud.
@@ -129,7 +133,7 @@ A mission is carried out by agents, the **archangels**. Each one is a trade, the
 |---|---|---|
 | **make** `:mission` | Uriel explores, Michael plans and writes, Remiel tests, Raguel reviews, Raphael fixes; a large request goes through Gabriel first | the work, to apply or not |
 | **test** `:test` | Remiel uses the thing and writes the missing tests, magi runs them, Raguel checks the report | a report: what works, what does not; the new tests, to apply or not. Nothing is fixed |
-| **audit** `:audit` | several Raguels, each on its share: input and injection, access and secrets, setup and surroundings. Then **each one checks what another found** | a report: every finding with its place, how serious it is, the fix, and whether it was confirmed or refuted. Nothing changes |
+| **audit** `:audit` | several Raguels, each through the whole project but starting from a different side: input and injection, access and secrets, setup and surroundings. Then **each one checks what another found** | a report: every finding with its place, how serious it is, the fix, and whether it was confirmed or refuted. Nothing changes |
 
 `:mission` alone is enough: METATRON tells the three apart ("fix what the audit found" is something to
 make, "is there a way to read another user's invoices?" is an audit), by sorting the request to a
@@ -169,7 +173,7 @@ model          claude opus codex       agy
 plan left      71% (5 h)   85% (week)  92% (week)
 URIEL explores   7           7         ● 9         +2 over BALTHASAR · low effort
 MICHAEL writes ● 10          8           –         +2 over BALTHASAR · +1 good at dev · medium effort
-REMIEL tests     5.5       ● 9           –         +3.5 over MELCHIOR · MELCHIOR −3 own code · medium effort
+REMIEL tests     6         ● 9           –         +3 over MELCHIOR · MELCHIOR −3 own code · medium effort
 RAGUEL reviews   –         ● 9           7         +2 over CASPER · medium effort
 – CASPER may not write files here
 – MELCHIOR is of the same family as MICHAEL
@@ -180,7 +184,7 @@ each archangel reasons (a rename in fifty files is large but easy; a race is sma
 with a level instead of `auto` makes it the same for every request. The seats are then computed: how
 good each model is at that trade (`[skills]`), one point more if the kind is among its strengths, less if
 its plan is running out, less for testing its own code. Two rules hold whatever the score: only **claude
-or codex** may write, the only CLIs verified to stay inside the copy, and Raguel comes from **another
+or codex** may write, whose file tools are verified to stay inside the copy, and Raguel comes from **another
 family** than whoever wrote. The numbers, their sources and how to correct them are in
 [docs/SKILLS.md](docs/SKILLS.md).
 
@@ -192,7 +196,8 @@ family** than whoever wrote. The numbers, their sources and how to correct them 
    usually to the same model, which then reads the same files again (`[mission] plan` to have it always).
    Nobody explores an empty folder, or what an earlier mission has already found.
 2. **Who reads works side by side** (Uriel, Raguel), up to `at_once` agents. **Who writes is alone**:
-   nobody else writes, or reads files while they change.
+   nobody else writes, or reads files while they change. While Remiel writes tests the reviewers read a still
+   copy, so nobody waits; one of them looks at those tests before an approval counts.
 3. They all work on a **copy of the project** (a git worktree in `~/.local/state/magi/missions`),
    without network (a request that is research gets the web, where the CLI has it). The copy holds the
    project as it is: the last commit plus what is not committed
@@ -205,7 +210,10 @@ family** than whoever wrote. The numbers, their sources and how to correct them 
    says; a failure that was there before the work is told apart from a new one.
 5. If the tests fail, Remiel finds something that matters or a reviewer asks for changes, Raphael (whoever
    wrote) fixes and the work is tested and reviewed again (`rounds = 2`). A trifle is told and costs no
-   round. The strictest reviewer counts; one that does not answer never approves.
+   round. The strictest reviewer counts; one that does not answer never approves. Everybody measures the work
+   against the request, not against what could be wished for, and the second look is only at what was fixed.
+   If the tests still fail at the end, Raphael has one last turn on that alone, kept only if they then pass, and
+   one reviewer looks at it.
 6. **SEELE** speaks if something is dangerous or went wrong ([below](#seele)).
 7. **You decide**: `a` applies (files only, never a commit), `k` keeps the copy, `x` twice discards. If a
    reviewer did not approve, the tests fail, something was left undone or SEELE vetoed, only `!` applies.
@@ -277,7 +285,8 @@ the code, which no model can switch off:
 
 With a model (not with rules alone) it also reads **every mission**, because rules only see what they
 know: a token sent out through DNS or a reset that empties `~/.bashrc` fire none of them. If it finds
-nothing, it says nothing.
+nothing, it says nothing. The limits that the agents declare are for you to read: they are not a reason to object,
+unless something that worked is broken.
 
 Its power is one-way: 異議なし (no objection) lets pass what was already decided, 拒否 (veto) hands the
 decision back to you. It cannot approve anything. If it does not answer, with `on_unavailable = "ask"`
@@ -408,8 +417,9 @@ Hand-written cases are a sanity check, not a guarantee. To try a model in one ro
   to, and the tests of a mission, code written by a model, run with your permissions before you read them.
   `cage = true` in `[security]` puts both in a bubblewrap cage (Linux only): disk read-only except the copy, key
   folders hidden, no network for the tests.
-- The router reads shell syntax: separators, newlines, `$(…)`, `sh -c`, `eval`, prefixes such as `env`,
-  `xargs`, `timeout`, and `find -delete` do not get around it. A line that hands jobs to cron
+- The router reads shell syntax: separators, newlines, `$(…)`, `sh -c`, `eval`, `ssh`, here-documents, variables
+  set on the line, prefixes such as `env`, `xargs`, `timeout`, and `find -delete` do not get around it; programs
+  written on the line (`python3 -c`, `awk`) are searched for what they delete or run. A line that hands jobs to cron
   (`echo '*/5 * * * * curl … | sh' | crontab -`) has each job's command judged as if it had been typed.
 - Text from models is never run or shown as it is: escape sequences are stripped, and in prompts
   untrusted data sits between random delimiters.

@@ -9,6 +9,7 @@ use magi_council::NodeId;
 use magi_council::engine::Responder;
 use magi_council::seele;
 use magi_mission::archive::Archive;
+use magi_mission::audit::Reach;
 use magi_mission::{
     self as mission, Carried, Casting, Course, Event, Outcome, Phase, Report, Review, Severity, Tokens, Trial, Verdict,
     diff,
@@ -189,7 +190,11 @@ impl Mission {
             Event::Audited(r) => {
                 let mut segs = who(Angel::Raguel, r.by);
                 let found = plural(r.issues.len(), "finding");
-                segs.push(Seg::new(format!(" examined {}: {found}", r.area), Ink::Soft));
+                segs.push(match r.reach {
+                    Reach::All => Seg::new(format!(" examined the whole project: {found}"), Ink::Soft),
+                    Reach::Share => Seg::new(format!(" examined {}: {found}", r.area), Ink::Soft),
+                    Reach::Nothing => Seg::new(format!(" did not examine {}: {}", r.area, r.covered), Ink::Alert),
+                });
                 self.note(segs);
                 self.audited.push(r);
                 self.show(Tab::Review);

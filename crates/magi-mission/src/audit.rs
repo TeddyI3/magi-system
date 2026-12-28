@@ -10,9 +10,10 @@ use magi_text as text;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-const MAX_ISSUES: usize = 20;
+const MAX_ISSUES: usize = 30;
 
-/// The whole surface of a project, in three shares.
+/// The whole surface of a project, in three shares. Each auditor starts from its own and then
+/// goes through the rest: one alone always misses something, or declines.
 const AREAS: [(&str, &str); 3] = [
     (
         "input and injection",
@@ -31,7 +32,7 @@ const AREAS: [(&str, &str); 3] = [
     ),
 ];
 
-/// What each of `n` auditors examines, as a name and in words. With fewer than three the
+/// Where each of `n` auditors starts from, as a name and in words. With fewer than three the
 /// last one takes what is left.
 pub(crate) fn shares(n: usize) -> Vec<(String, String)> {
     let n = n.clamp(1, AREAS.len());
@@ -104,14 +105,27 @@ impl Found {
     }
 }
 
+/// How far an auditor got, in its words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// It did not look for problems (a model may decline a security audit): its empty list
+    /// means nothing.
+    Nothing,
+    /// The share it started from, and not all the rest.
+    Share,
+    /// The whole project.
+    All,
+}
+
 /// What one auditor brings back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     pub by: NodeId,
-    /// The name of its share.
+    /// The name of the share it started from.
     pub area: String,
     /// What it examined and what it left out, in its words.
     pub covered: String,
+    pub reach: Reach,
     pub issues: Vec<Issue>,
 }
 
@@ -135,12 +149,16 @@ pub struct Audit {
     pub reports: Vec<Report>,
     /// Every finding once: most serious first, the refuted ones at the end.
     pub found: Vec<Found>,
+    /// The shares nobody looked at: whoever had them failed or declined, and no other
+    /// auditor went through the whole project.
+    pub unseen: Vec<String>,
 }
 
 impl Audit {
     /// Puts the reports together. The same thing found by two auditors is one finding,
     /// already confirmed; what one auditor lists as two problems stays two.
-    pub fn gather(reports: Vec<Report>) -> Audit {
+    /// `failed`: the shares of the auditors that brought nothing back.
+    pub fn gather(reports: Vec<Report>, failed: Vec<String>) -> Audit {
         let mut found: Vec<Found> = Vec::new();
         for r in &reports {
             for issue in &r.issues {
@@ -152,7 +170,12 @@ impl Audit {
                 }
             }
         }
-        let mut a = Audit { reports, found };
+        let declined = reports.iter().filter(|r| r.reach == Reach::Nothing).map(|r| r.area.clone());
+        let mut unseen: Vec<String> = declined.chain(failed).collect();
+        if reports.iter().any(|r| r.reach == Reach::All) {
+            unseen.clear();
+        }
+        let mut a = Audit { reports, found, unseen };
         a.sort();
         a
     }
@@ -238,7 +261,7 @@ impl Audit {
         self.standing().filter(|f| f.issue.severity == severity).count()
     }
 
-    /// `3 problems: 1 high, 2 low · 2 confirmed · 1 refuted`
+    /// `3 problems: 1 high, 2 low · 2 confirmed · 1 refuted · not examined: input and injection`
     pub fn headline(&self) -> String {
         let found: Vec<&Issue> = self.standing().map(|f| &f.issue).collect();
         let mut s = if found.is_empty() { "nothing found".to_string() } else { review::tally(found) };
@@ -247,6 +270,9 @@ impl Audit {
             if n > 0 {
                 s.push_str(&format!(" · {n} {}", verdict.label()));
             }
+        }
+        if !self.unseen.is_empty() {
+            s.push_str(&format!(" · not examined: {}", self.unseen.join(", ")));
         }
         s
     }
@@ -268,10 +294,11 @@ pub(crate) fn schema() -> Value {
     json!({
         "type": "object",
         "properties": {
+            "examined": {"type": "string", "enum": ["all", "share", "nothing"]},
             "covered": {"type": "string"},
             "issues": {"type": "array", "items": {"type": "string"}}
         },
-        "required": ["covered", "issues"],
+        "required": ["examined", "covered", "issues"],
         "additionalProperties": false
     })
 }
@@ -284,7 +311,14 @@ pub(crate) fn parse(raw: &str, by: NodeId, area: &str) -> Result<Report, String>
         return Err("the auditor did not say what it found".into());
     }
     let covered = text::one_line(v["covered"].as_str().unwrap_or(""), 500);
-    Ok(Report { by, area: area.to_string(), covered, issues: review::issues(&v["issues"], MAX_ISSUES) })
+    let issues = review::issues(&v["issues"], MAX_ISSUES);
+    let reach = match v["examined"].as_str() {
+        Some("all") => Reach::All,
+        // Whoever found something has looked.
+        Some("nothing") if issues.is_empty() => Reach::Nothing,
+        _ => Reach::Share,
+    };
+    Ok(Report { by, area: area.to_string(), covered, reach, issues })
 }
 
 pub(crate) fn check_schema() -> Value {
@@ -356,7 +390,7 @@ mod tests {
 
     fn report(by: NodeId, issues: &[&str]) -> Report {
         let issues = issues.iter().map(|i| wire::issue(i).unwrap()).collect();
-        Report { by, area: "x".into(), covered: String::new(), issues }
+        Report { by, area: "x".into(), covered: String::new(), reach: Reach::Share, issues }
     }
 
     fn auditor(id: NodeId, backend: Backend) -> Agent {
@@ -375,14 +409,38 @@ mod tests {
         }
     }
 
+    /// In December 2026 codex declined its share of an audit and magi told it as
+    /// "examined, 0 findings".
+    #[test]
+    fn a_share_nobody_looked_at_is_not_a_clean_one() {
+        let read = |s: &str, by, area| parse(s, by, area).unwrap();
+        let declined = r#"{"examined": "nothing", "covered": "I cannot look for vulnerabilities here", "issues": []}"#;
+        let declined = read(declined, Balthasar, "input and injection");
+        assert_eq!(declined.reach, Reach::Nothing);
+        let mut other = report(Casper, &["H src/db.rs:40 token in the log -> remove it"]);
+        let a = Audit::gather(vec![declined.clone(), other.clone()], vec!["setup".into()]);
+        assert_eq!(a.headline(), "1 high problem · not examined: input and injection, setup");
+        other.reach = Reach::All;
+        let a = Audit::gather(vec![declined, other], vec!["setup".into()]);
+        assert_eq!(a.headline(), "1 high problem", "the other one went through everything");
+        let clean = read(r#"{"examined": "all", "covered": "all of it", "issues": []}"#, Casper, "x");
+        assert_eq!(Audit::gather(vec![clean], Vec::new()).headline(), "nothing found");
+        let found = r#"{"examined": "nothing", "covered": "half of it", "issues": ["H a.rs:1 hole -> close it"]}"#;
+        assert_eq!(read(found, Casper, "x").reach, Reach::Share, "whoever found something has looked");
+        assert_eq!(read(r#"{"covered": "x", "issues": []}"#, Casper, "x").reach, Reach::Share, "a CLI without schema");
+    }
+
     #[test]
     fn a_finding_is_checked_by_another_family_and_doubles_are_one() {
         let sql = "H src/db.rs:40 query built with string concatenation, SQL injection -> use parameters";
         let same_sql = "M src/db.rs:41 SQL injection: the query uses concatenation of input";
-        let mut a = Audit::gather(vec![
-            report(Balthasar, &[sql, "L src/log.rs:3 token written in the log"]),
-            report(Casper, &[same_sql, "M src/db.rs:40 connection never closed"]),
-        ]);
+        let mut a = Audit::gather(
+            vec![
+                report(Balthasar, &[sql, "L src/log.rs:3 token written in the log"]),
+                report(Casper, &[same_sql, "M src/db.rs:40 connection never closed"]),
+            ],
+            Vec::new(),
+        );
         assert_eq!(a.found.len(), 3, "another problem on the same line stays");
         assert_eq!(a.found[0].issue.severity, Severity::High);
         assert!(a.found[0].check.as_ref().is_some_and(|c| c.by == Casper && c.verdict == Verdict::Confirmed));
@@ -412,24 +470,28 @@ mod tests {
 
     /// Two auditors who check each other: BALTHASAR and MELCHIOR.
     fn pair() -> [Agent; 2] {
-        [auditor(Balthasar, Backend::Codex { model: None }), auditor(Melchior, Backend::Claude { model: None })]
+        let claude = Backend::Claude { model: None, caged: false };
+        [auditor(Balthasar, Backend::Codex { model: None }), auditor(Melchior, claude)]
     }
 
     #[test]
     fn a_checker_says_which_ones_it_found_too() {
-        let mut a = Audit::gather(vec![
-            report(
-                Balthasar,
-                &[
-                    "H n.py:26 title is opened with no confinement -> stay under ROOT",
-                    "M n.py:27 reads it all in memory",
-                ],
-            ),
-            report(
-                Melchior,
-                &["H n.py:26 path traversal in GET /note", "L n.py:9 fixed secret", "L db.py:1 no backup"],
-            ),
-        ]);
+        let mut a = Audit::gather(
+            vec![
+                report(
+                    Balthasar,
+                    &[
+                        "H n.py:26 title is opened with no confinement -> stay under ROOT",
+                        "M n.py:27 reads it all in memory",
+                    ],
+                ),
+                report(
+                    Melchior,
+                    &["H n.py:26 path traversal in GET /note", "L n.py:9 fixed secret", "L db.py:1 no backup"],
+                ),
+            ],
+            Vec::new(),
+        );
         assert_eq!(a.found.len(), 5, "too different for magi to tell");
         let duties = a.duties(&pair());
         let lists: Vec<_> = duties.iter().map(|d| (d.check.as_slice(), d.own.as_slice())).collect();
@@ -455,7 +517,7 @@ mod tests {
         let settle = |answers: &[&str]| {
             let one = |by, issue| report(by, &[issue]);
             let theirs = [one(Balthasar, "M a.rs:5 first words"), one(Casper, "H a.rs:5 other terms")];
-            let mut a = Audit::gather(theirs.into());
+            let mut a = Audit::gather(theirs.into(), Vec::new());
             let duty = Duty { checker: pair()[1].clone(), check: vec![0, 1], own: Vec::new() };
             a.settle(&[(duty, read(answers))]);
             a
@@ -471,10 +533,10 @@ mod tests {
     fn no_words_are_lost_when_two_become_one() {
         let first = "M a.rs:5 search query blocks the server";
         let again = "H a.rs:5 search query reaches the shell -> no shell";
-        let mut a = Audit::gather(vec![
-            report(Balthasar, &[first, again]),
-            report(Melchior, &["H a.rs:6 shell run by a query"]),
-        ]);
+        let mut a = Audit::gather(
+            vec![report(Balthasar, &[first, again]), report(Melchior, &["H a.rs:6 shell run by a query"])],
+            Vec::new(),
+        );
         assert_eq!(a.found.len(), 2, "one auditor lists two: they are two; the other found the second");
         let duty = a.duties(&pair()).remove(0);
         assert_eq!((duty.check.as_slice(), duty.own.as_slice()), (&[1][..], &[0][..]), "it sees what it found too");

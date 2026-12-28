@@ -8,7 +8,7 @@ use magi_backends::{Call, Place, Reply, Tokens, Tools, Workdir};
 use magi_council::NodeId;
 use serde_json::Value;
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError, RwLock};
 
@@ -61,6 +61,8 @@ pub struct Host<'a> {
     cancel: &'a AtomicBool,
     emit: &'a (dyn Fn(AgentEvent) + Sync),
     files: RwLock<()>,
+    /// Where whoever only reads works while somebody writes, if not in `folder`.
+    apart: RwLock<Option<PathBuf>>,
     next: AtomicU32,
     stand_in: Option<StandIn>,
     /// What the copy holds when somebody who writes is stood in for, told as in a prompt.
@@ -76,6 +78,7 @@ pub struct Host<'a> {
 pub struct Desk<'d> {
     host: &'d Host<'d>,
     agent: &'d Agent,
+    folder: PathBuf,
     spent: Cell<Tokens>,
 }
 
@@ -83,7 +86,7 @@ impl Desk<'_> {
     /// One call to the agent's model, inside the copy. If the CLI fails for a technical
     /// reason, SEELE's local model stands in.
     pub fn call(&self, order: &Order) -> Result<Reply, String> {
-        let reply = self.host.call(self.agent, order)?;
+        let reply = self.host.call(self.agent, &self.folder, order)?;
         let mut spent = self.spent.get();
         spent += reply.tokens();
         self.spent.set(spent);
@@ -104,6 +107,7 @@ impl<'a> Host<'a> {
             cancel,
             emit,
             files: RwLock::new(()),
+            apart: RwLock::new(None),
             next: AtomicU32::new(1),
             stand_in: None,
             begun: &String::new,
@@ -133,6 +137,16 @@ impl<'a> Host<'a> {
         self
     }
 
+    /// While `job` lasts whoever only reads works in `folder`, a copy that stays still, and
+    /// does not wait for who writes.
+    pub fn reading_apart<T>(&self, folder: &Path, job: impl FnOnce() -> T) -> T {
+        let set = |to| *self.apart.write().unwrap_or_else(PoisonError::into_inner) = to;
+        set(Some(folder.to_path_buf()));
+        let out = job();
+        set(None);
+        out
+    }
+
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
@@ -144,11 +158,13 @@ impl<'a> Host<'a> {
         task: &str,
         job: impl FnOnce(&Desk) -> Result<T, String>,
     ) -> Result<T, String> {
-        // One of the two guards is taken, and kept until the end.
+        let apart = self.apart.read().unwrap_or_else(PoisonError::into_inner).clone();
+        let apart = apart.filter(|_| agent.tools() != Tools::Edit);
+        // One of the two guards is taken, and kept until the end; none in a folder apart.
         let (_alone, _beside);
         if agent.tools() == Tools::Edit {
             _alone = self.files.write().unwrap_or_else(PoisonError::into_inner);
-        } else {
+        } else if apart.is_none() {
             _beside = self.files.read().unwrap_or_else(PoisonError::into_inner);
         }
         if self.cancelled() {
@@ -162,7 +178,8 @@ impl<'a> Host<'a> {
             model: agent.node.backend.label(),
             task: task.to_string(),
         });
-        let desk = Desk { host: self, agent, spent: Cell::default() };
+        let folder = apart.unwrap_or_else(|| self.folder.to_path_buf());
+        let desk = Desk { host: self, agent, folder, spent: Cell::default() };
         let out = job(&desk);
         (self.emit)(AgentEvent::Ended {
             id,
@@ -175,8 +192,8 @@ impl<'a> Host<'a> {
         out
     }
 
-    fn call(&self, agent: &Agent, order: &Order) -> Result<Reply, String> {
-        let first = self.call_own(agent, order);
+    fn call(&self, agent: &Agent, folder: &Path, order: &Order) -> Result<Reply, String> {
+        let first = self.call_own(agent, folder, order);
         let (Err(error), Some(local)) = (&first, &self.stand_in) else { return first };
         if self.cancelled() || !StandIn::may_take_over(error) || agent.node.backend.label() == local.label() {
             return first;
@@ -190,11 +207,11 @@ impl<'a> Host<'a> {
         let writes = agent.tools() == Tools::Edit;
         let begun = writes.then(self.begun);
         local
-            .work(self.folder, order, begun.as_deref(), agent.node.timeout, self.cancel)
+            .work(folder, order, begun.as_deref(), agent.node.timeout, self.cancel)
             .map_err(|e| format!("{error}; SEELE could not stand in: {e}"))
     }
 
-    fn call_own(&self, agent: &Agent, order: &Order) -> Result<Reply, String> {
+    fn call_own(&self, agent: &Agent, folder: &Path, order: &Order) -> Result<Reply, String> {
         let node = &agent.node;
         // A local model has no tools: magi does their work around it, as for a stand-in.
         if node.backend.writes_through_magi() {
@@ -202,7 +219,7 @@ impl<'a> Host<'a> {
             let local = StandIn { backend, effort, budget: self.local_budget, caged: self.caged };
             let begun = (agent.tools() == Tools::Edit).then(self.begun);
             return local
-                .work(self.folder, order, begun.as_deref(), node.timeout, self.cancel)
+                .work(folder, order, begun.as_deref(), node.timeout, self.cancel)
                 .map_err(|e| format!("{}: {e}", agent.name()));
         }
         node.backend
@@ -211,7 +228,7 @@ impl<'a> Host<'a> {
                 user: order.user,
                 effort: &node.effort,
                 schema: order.schema,
-                workdir: Workdir::Project(self.folder),
+                workdir: Workdir::Project(folder),
                 timeout: node.timeout,
                 tools: agent.tools(),
                 web: self.web,
@@ -220,12 +237,23 @@ impl<'a> Host<'a> {
             .map_err(|e| format!("{}: {e:#}", agent.name()))
     }
 
+    /// Does the user want one agent at a time?
+    pub fn one_at_a_time(&self) -> bool {
+        self.at_once < 2
+    }
+
     /// Does `job` on every item, at most `at_once` together. The results keep the order.
     pub fn together<I: Sync, T: Send>(&self, items: &[I], job: impl Fn(usize, &I) -> T + Sync) -> Vec<T> {
+        self.beside(0, items, job)
+    }
+
+    /// The same while `busy` other agents are at work: they count too.
+    pub fn beside<I: Sync, T: Send>(&self, busy: usize, items: &[I], job: impl Fn(usize, &I) -> T + Sync) -> Vec<T> {
+        let room = self.at_once.saturating_sub(busy).max(1);
         let next = AtomicUsize::new(0);
         let done: Mutex<Vec<(usize, T)>> = Mutex::new(Vec::new());
         std::thread::scope(|s| {
-            for _ in 0..self.at_once.min(items.len()) {
+            for _ in 0..room.min(items.len()) {
                 s.spawn(|| {
                     while let Some((i, item)) = {
                         let i = next.fetch_add(1, Ordering::Relaxed);
@@ -291,6 +319,23 @@ mod tests {
         assert_eq!(readers, 2);
     }
 
+    /// Remiel at work takes one of the places.
+    #[test]
+    fn whoever_is_already_at_work_counts_too() {
+        let most = |at_once: u8, busy: usize| {
+            let cancel = AtomicBool::new(false);
+            let host = Host::new(Path::new("/"), at_once, &cancel, &|_| {});
+            let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            host.beside(busy, &[(); 6], |_, ()| {
+                most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(20));
+                now.fetch_sub(1, Ordering::SeqCst);
+            });
+            (most.into_inner(), host.one_at_a_time())
+        };
+        assert_eq!((most(3, 0), most(3, 1), most(1, 1)), ((3, false), (2, false), (1, true)));
+    }
+
     #[test]
     fn whoever_writes_is_alone() {
         use Angel::*;
@@ -323,8 +368,12 @@ mod tests {
         let emit = |e: AgentEvent| events.lock().unwrap().push(e);
         // `cat` gives the prompt back: enough to see what the local model was asked.
         let echo = magi_backends::CommandSpec { argv: vec!["cat".into()], stdin: true, local: true };
-        let local =
-            StandIn { backend: Backend::Cmd { name: "echo".into(), spec: echo }, effort: "off".into(), budget: 10_000, caged: false };
+        let local = StandIn {
+            backend: Backend::Cmd { name: "echo".into(), spec: echo },
+            effort: "off".into(),
+            budget: 10_000,
+            caged: false,
+        };
         let begun = || "M a.rs  +1 at 7".to_string();
         let host = Host::new(Path::new("/"), 1, &cancel, &emit).with_stand_in(Some(local), &begun);
         let mut broken = agent(Angel::Raguel);

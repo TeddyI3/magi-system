@@ -214,6 +214,13 @@ impl PrivateDir {
     pub fn file(&self, name: &str) -> PathBuf {
         self.path.join(name)
     }
+
+    /// The `TMPDIR` of a CLI: what it writes there to try things goes away with the call.
+    pub fn tmp(&self) -> Result<PathBuf> {
+        let tmp = self.file("tmp");
+        std::fs::DirBuilder::new().mode(0o700).create(&tmp).context("private temporary folder")?;
+        Ok(tmp)
+    }
 }
 
 impl Drop for PrivateDir {

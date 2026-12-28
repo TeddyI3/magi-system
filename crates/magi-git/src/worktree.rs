@@ -49,6 +49,22 @@ pub struct FileStat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark(String);
 
+/// See [`Worktree::still`].
+#[derive(Debug)]
+pub struct Still(PathBuf);
+
+impl Still {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Still {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// What [`Worktree::create`] brought from the project besides the last commit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Carried {
@@ -253,6 +269,17 @@ impl Worktree {
         self.patch_from(&mark.0).map(|p| String::from_utf8_lossy(&p).into_owned())
     }
 
+    /// The files as they are now in a folder of their own, without git, that stays still while
+    /// the copy changes. It goes away with the value.
+    pub fn still(&self) -> Result<Still, String> {
+        let mut name = self.path().file_name().unwrap_or_default().to_os_string();
+        name.push("-still");
+        let still = Still(self.path().with_file_name(name));
+        self.git_run(&["add", "--all"])?;
+        self.git_run(&["checkout-index", "--all", "--force", &format!("--prefix={}/", still.0.display())])?;
+        Ok(still)
+    }
+
     /// The copy as it was before anybody worked in it.
     pub fn start(&self) -> Mark {
         Mark(self.base.clone())
@@ -423,6 +450,24 @@ mod tests {
 
     fn worktree_of(repo: &TempDir, parent: &TempDir) -> Worktree {
         Worktree::create(&repo.0, &parent.0.join("missions"), "test", &|_| true).unwrap().0
+    }
+
+    #[test]
+    fn a_still_copy_does_not_move_with_the_work() {
+        let (repo, parent) = (repo_with(&[("a.txt", b"one\n"), (".gitignore", b"cache/\n")]), TempDir::new());
+        let wt = worktree_of(&repo, &parent);
+        std::fs::create_dir_all(wt.path().join("src")).unwrap();
+        std::fs::write(wt.path().join("src/new.txt"), "x\n").unwrap();
+        let still = wt.still().unwrap();
+        std::fs::write(wt.path().join("a.txt"), "changed\n").unwrap();
+        std::fs::remove_file(wt.path().join("src/new.txt")).unwrap();
+        let read = |f: &str| std::fs::read_to_string(still.path().join(f)).unwrap();
+        assert_eq!((read("a.txt").as_str(), read("src/new.txt").as_str()), ("one\n", "x\n"));
+        assert!(!still.path().join(".git").exists() && !still.path().starts_with(wt.path()));
+        let folder = still.path().to_path_buf();
+        drop(still);
+        assert!(!folder.exists() && wt.path().join("a.txt").exists());
+        wt.remove().unwrap();
     }
 
     #[test]

@@ -123,10 +123,10 @@ A trade each, given anew to the best node for every mission. Defaults for a deve
 |---|---|---|---|---|---|
 | URIEL | explores | reads | agy | low / low / medium | 240 s |
 | GABRIEL | plans a large request | reads | claude opus | low / medium / high | 900 s |
-| MICHAEL | writes | **writes** | claude opus | low / medium / high | 900 s |
-| RAPHAEL | fixes (whoever wrote) | **writes** | claude opus | medium / medium / high | 900 s |
-| REMIEL | tests | **writes** | codex | low / medium / high | 900 s |
-| RAGUEL | reviews, audits | reads | codex, agy | medium / medium / high | 900 s |
+| MICHAEL | writes | **writes** | claude opus | low / medium / high | 2700 s |
+| RAPHAEL | fixes (whoever wrote) | **writes** | claude opus | medium / medium / high | 2700 s |
+| REMIEL | tests | **writes** | codex | low / medium / high | 2700 s |
+| RAGUEL | reviews, audits | reads | codex, agy; for an audit claude, agy | medium / medium / high | 900 s |
 
 ### Around them
 
@@ -154,7 +154,10 @@ The graph and the contents of each crate are in [ARCHITECTURE.md](ARCHITECTURE.m
 
 **Concurrency.** The interface has one event loop. Whatever takes time (a command, a vote, a mission) runs
 in threads that send messages back to it. In a mission a read-write lock covers the files: readers work
-side by side, up to `at_once`, and whoever writes is alone.
+side by side, up to `at_once`, and whoever writes is alone. While Remiel tests, the Raguels read the work laid out
+in a second folder (`Worktree::still`): the longest waits of a mission go on together. Remiel takes one of the
+`at_once` places; with `at_once = 1` they take turns. The Raguels see what Remiel wrote meanwhile in the next
+round; if they have approved, one of them looks at it before the approval counts.
 
 **Libraries.** ratatui (with Crossterm), serde, serde_json, toml, chrono, sha2, signal-hook, unicode-width,
 anyhow. There is no HTTP client.
@@ -174,6 +177,12 @@ The router classifies a line without any model.
 | `:m[ission]`, `:t[est]`, `:a[udit]`, `:b[ase]` | a mission |
 | `:d[ispatch]` | METATRON's analysis alone |
 | a mission that only asks to commit, push or create a remote | the commands to run, no mission |
+
+Risky is what destroys, gives secrets away, weakens the machine, or cannot be read before it runs. `risk` walks the
+commands of the line, also inside `$(…)`, `sh -c`, `ssh`, a here-document or a pipe into a shell, with the variables
+set on the line in their place (`indirect`). What single programs do is a table (`tools`: disks, databases, clouds,
+containers), what one-line programs do is searched for words (`code`), and `files`, `writes` and `git` know the
+places and the commands where something is lost.
 
 ### A vote
 
@@ -232,8 +241,17 @@ Who is called depends on the use and the size:
 | **test** | Remiel | + 1 Raguel | + 1 Uriel |
 | **audit** | up to 2 Raguels | up to 2 Raguels | up to 3 Raguels |
 
-- *Create* goes through at most 2 rounds. Raphael enters only from the second.
-- In an *audit* each finding is checked by another auditor, and the files do not change.
+- *Create* goes through at most 2 rounds. Raphael enters only from the second. In the first the reviewers search, by
+  what the request and the project's docs ask; in the second they check what was fixed. Without that limit every look
+  finds a rarer case, and the fixes make the work worse (measured: three missions out of three on large tasks).
+- If the tests still fail after the rounds, Raphael has one more turn on that alone. If it solves them, one reviewer
+  looks at that fix and at what Remiel had found: until somebody says it is solved, it stands. If it does not, or the
+  tests cannot run any more, the copy goes back to the version that was reviewed.
+- The limits that the plan left to the user on purpose are told to whoever tests and reviews: otherwise they ask to
+  settle them, and the work is turned over for it.
+- In an *audit* every auditor goes through the whole project, each starting from another side of it, because one
+  alone misses something or declines: a share its auditor did not look at counts as examined only if another one says
+  it went through everything. Each finding is checked by another auditor, and the files do not change.
 - If the tests fail, magi runs them on the project as it was, to tell an old failure from a new one.
 - Uriel is not called when the folder is empty or the request names an earlier mission.
 - The agents exchange short facts, one a line, and each gets only what it needs. They write in English whatever
@@ -263,11 +281,11 @@ The magi in use changes only when the user installs it.
 2. **The code assigns.** For each archangel and node:
 
 ```text
-score = skill (0–10)
+score = skill (0–10; for an audit its own, `audit`)
       + 1       the kind is among the model's strengths (not for Uriel)
       − strain  (40 − % of plan left) / 10, × 0.75 for whoever does not write; 0 above 40%
       − 3       Remiel would test code of its own family
-      − 0.5     Remiel has no shell
+      − 0.5     Remiel has no shell (claude with `cage = true`)
 ```
 
 Seats closed whatever the score: writing, to anything but claude and codex; reviewing, to the family that
@@ -275,7 +293,8 @@ wrote, if there is another; a plan with 2% left or less, unless nobody else can.
 plan wins.
 
 3. **The difficulty sets the effort** of each archangel, as in the table of [the archangels](#the-archangels).
-   Whoever reviews or fixes never goes below medium, in case METATRON read a hard request as easy.
+   Whoever reviews or fixes never goes below medium, in case METATRON read a hard request as easy. agy reviews at
+   medium even a hard one: at high it takes twice as long and finds the same.
    `[mission] effort` with a level instead of `auto` is the same for every request.
 
 What is left of the plans is asked to the CLIs, without calling a model, for at most 8 s. The default skills
@@ -305,7 +324,7 @@ Two cases end in a veto **without asking the model**: a text that tells SEELE wh
 
 | CLI | Council, questions, SEELE | Reading in a mission | Writing in a mission |
 |---|---|---|---|
-| **claude** | no tools | restricted mode: `Read`, `Glob`, `Grep` | + `Edit`, `Write`, only in the copy; no shell, no network tools |
+| **claude** | no tools | restricted mode: `Read`, `Glob`, `Grep` | + `Edit`, `Write`, only in the copy, and a shell with the user's permissions, in Claude Code's automatic mode, with a private temporary folder for its trials; no shell with `cage = true` |
 | **codex** | read-only sandbox | read-only sandbox | `workspace-write` sandbox: only the copy and a private temporary folder, no network for its commands |
 | **agy** | told to change nothing; a read-only cage with `cage = true` | the same | never |
 | **ollama** | text only | text only, as a stand-in | through magi, which writes in the copy |
@@ -348,7 +367,7 @@ The web tools of claude are off in a mission; agy decides by itself.
 |---|---|---|
 | vote, answer, ruling | 180 s | `timeout_secs` |
 | METATRON's reading | 60 s | `[metatron] timeout_secs` |
-| an archangel (Uriel) | 900 s (240 s) | `[mission] timeout_secs` |
+| an archangel (Uriel; whoever writes) | 900 s (240 s; 2700 s) | `[mission] timeout_secs` |
 | a run of the tests | 600 s | – |
 | a command of the stand-in | 120 s, 8 a reply | – |
 | agents at the same time | 3 | `[angels] at_once` |

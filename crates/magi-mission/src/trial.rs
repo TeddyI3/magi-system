@@ -7,7 +7,7 @@ use magi_text as text;
 use serde_json::{Value, json};
 use std::time::Duration;
 
-const MAX_FOUND: usize = 15;
+const MAX_FOUND: usize = 20;
 
 /// What happened when magi ran the tests.
 #[derive(Debug, Clone, Default, PartialEq)]

@@ -3,6 +3,11 @@
 //!
 //! - [`lexer`]: reads shell syntax (quotes, separators, `$(…)`)
 //! - `risk`: classifies dangerous commands
+//! - `indirect`: what a command runs in other clothes (variables, `echo … | sh`), or unseen
+//! - `code`: programs written on the line (`python3 -c '…'`)
+//! - `tools`: what each program destroys by itself (disks, databases, the cloud)
+//! - `files`: the places where writing matters; `writes`: what a command writes there
+//! - `git`: what throws away work or the history of others
 //! - `cron`: the jobs a line schedules, judged like typed commands
 //! - `privacy`: redacts secrets, recognises exfiltration and injection
 //! - `paths`: the files that run code by themselves (CI, hooks, build scripts)
@@ -11,15 +16,21 @@
 //! - `errand`: requests that are only for git: commit, push, make the remote
 //! - `course`: what a mission is for: to make, to test or to audit something
 
+mod code;
 mod course;
 mod cron;
 mod errand;
+mod files;
+mod git;
 mod guards;
+mod indirect;
 pub mod lexer;
 mod paths;
 mod privacy;
 mod risk;
+mod tools;
 mod wipe;
+mod writes;
 
 pub use course::Course;
 pub use errand::{GitErrand, git_errand};

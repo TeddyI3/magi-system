@@ -512,7 +512,9 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(verdicts, [Verdict::Changes, Verdict::Approve]);
         use Angel::*;
-        assert_eq!(sent, [Uriel, Michael, Remiel, Raguel, Raphael, Raguel], "each in its turn");
+        let mut sent = sent;
+        sent[2..4].sort_by_key(|a| *a != Remiel);
+        assert_eq!(sent, [Uriel, Michael, Remiel, Raguel, Raphael, Raguel], "each in its turn, or side by side");
         assert_eq!((report.findings.len(), report.said.len()), (1, 2));
         let runs = events.iter().filter(|e| matches!(e, Event::Running(_))).count();
         assert_eq!(runs, 2, "after the fix magi runs the same tests again, without asking anybody");
@@ -526,6 +528,67 @@ pub(crate) mod tests {
         let copy = worktree.path().to_path_buf();
         worktree.remove().unwrap();
         assert!(!copy.exists());
+    }
+
+    /// The rounds are over and the tests fail: one more fix, kept only if it works.
+    #[test]
+    fn tests_that_fail_at_the_end_get_a_last_fix() {
+        let stubborn = |fixes: u8| demo(&Brief::plain(&format!("write a note ({}{fixes} )", mock::STUBBORN)));
+        let revised =
+            |w: &Worktree| std::fs::read_to_string(w.path().join(mock::FILE)).unwrap().matches("Revised").count();
+        let (report, worktree, _, sent, _project, _state) = stubborn(2);
+        assert_eq!(sent.iter().filter(|a| **a == Angel::Raphael).count(), 2, "the round's fix and the last one");
+        assert_eq!((report.trial.as_ref().map(Trial::label), revised(&worktree)), (Some("tests pass"), 2));
+        assert_eq!(sent.last(), Some(&Angel::Raguel), "a reviewer looks at the last fix");
+        assert!(report.objection().is_none() && report.troubles.is_empty(), "{:?}", report.troubles);
+        worktree.remove().unwrap();
+
+        let (report, worktree, _, sent, _project, _state) = stubborn(9);
+        assert_eq!(sent.iter().filter(|a| **a == Angel::Raphael).count(), 2, "it does not go on forever");
+        assert_eq!((report.trial.as_ref().map(Trial::label), revised(&worktree)), (Some("tests fail"), 1));
+        assert_eq!(report.said.len(), 2, "what was left out is not told as done");
+        assert!(report.troubles.iter().any(|t| t.contains("it was left out")));
+        worktree.remove().unwrap();
+
+        // Tests that cannot run any more are not tests that pass.
+        let (report, worktree, _, _, _project, _state) = demo(&Brief::plain(&format!("write a note ({})", mock::LOST)));
+        assert_eq!((report.trial.as_ref().map(Trial::label), revised(&worktree)), (Some("tests fail"), 1));
+        assert!(report.troubles.iter().any(|t| t.contains("it was left out")));
+        worktree.remove().unwrap();
+    }
+
+    /// The reviewers read while Remiel writes: an approval counts once one of them has seen
+    /// the tests too, and nobody is asked twice if there is nothing new to see.
+    #[test]
+    fn what_the_tester_writes_meanwhile_is_seen_before_an_approval_counts() {
+        use Angel::*;
+        for (writes, looks) in [(mock::WRITES_TESTS, 2), ("", 1)] {
+            let (report, worktree, _, sent, ..) =
+                demo(&Brief::plain(&format!("write a note ({}; {writes})", mock::CONTENT)));
+            assert_eq!((report.rounds, sent.iter().filter(|a| **a == Raguel).count()), (1, looks), "{sent:?}");
+            assert_eq!(report.snapshot.files.len(), looks, "the note, and the test if there is one");
+            assert!(report.clean_approval() && report.troubles.is_empty(), "{:?}", report.troubles);
+            worktree.remove().unwrap();
+        }
+    }
+
+    /// One agent at a time means that Remiel and the reviewers wait for each other too.
+    #[test]
+    fn one_at_a_time_is_for_everybody() {
+        let mut team = demo_team();
+        team.cfg.angels.at_once = 1;
+        let (report, worktree, events, ..) = demo_with(&Brief::plain("write a note"), &team);
+        let mut busy = 0;
+        for e in &events {
+            match e {
+                Event::Agent(AgentEvent::Started { .. }) => busy += 1,
+                Event::Agent(AgentEvent::Ended { .. }) => busy -= 1,
+                _ => {}
+            }
+            assert!(busy < 2, "{events:?}");
+        }
+        assert!(report.clean_approval());
+        worktree.remove().unwrap();
     }
 
     #[test]

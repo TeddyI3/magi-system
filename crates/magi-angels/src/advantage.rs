@@ -21,6 +21,7 @@ use crate::{Agent, Angel, Difficulty, Kind};
 use magi_backends::quota::Quota;
 use magi_config::Config;
 use magi_council::{Node, NodeId};
+use magi_router::Course;
 
 /// Below this much of a plan left, the score starts to drop: a mission takes a good part
 /// of a five-hour window, and must not stop halfway.
@@ -194,6 +195,7 @@ fn wrap(why: &str, max: usize) -> Vec<String> {
 pub(crate) struct Scales<'a> {
     pub nodes: &'a [Node; 3],
     pub quotas: [Option<Quota>; 3],
+    pub course: Course,
     /// `None`: no request, only the skills (the usual roster).
     pub kind: Option<Kind>,
     pub difficulty: Difficulty,
@@ -208,7 +210,11 @@ impl Scales<'_> {
     }
 
     pub fn agent(&self, angel: Angel, id: NodeId) -> Agent {
-        self.choir.agent(angel, &self.nodes[id.index()], self.cfg, self.difficulty)
+        let node = &self.nodes[id.index()];
+        // Reviewing, agy finds at medium what it finds at high, in half the time (docs/SKILLS.md).
+        let slow = angel == Angel::Raguel && self.course != Course::Audit && node.backend.family() == "agy";
+        let difficulty = if slow { Difficulty::Medium } else { self.difficulty };
+        self.choir.agent(angel, node, self.cfg, difficulty)
     }
 
     /// Every node on the scales for `angel`. `doers` did the work it will test or review.
@@ -224,7 +230,8 @@ impl Scales<'_> {
                 return fit;
             }
             let skill = self.cfg.skill(&backend.key(), backend.family());
-            fit.score = skill.at(angel) as f32;
+            let level = if self.course == Course::Audit { skill.at_audits() } else { skill.at(angel) };
+            fit.score = level.into();
             let mut add = |points: f32, why: String| {
                 if points != 0.0 {
                     let note = format!("{} {why}", signed(points));

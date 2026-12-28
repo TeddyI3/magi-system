@@ -10,7 +10,7 @@ use super::process::{Job, PrivateDir, run};
 use super::{Call, Reply, cage, fail, strings, structured_or};
 use anyhow::{Result, bail};
 use serde_json::Value;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -85,8 +85,7 @@ pub(super) fn parse(stdout: &str) -> Result<Reply, String> {
 }
 
 pub(super) fn complete(model: Option<&str>, in_cage: bool, call: &Call, cwd: &Path, dir: &PrivateDir) -> Result<Reply> {
-    let tmp = dir.file("tmp");
-    std::fs::DirBuilder::new().mode(0o700).create(&tmp)?;
+    let tmp = dir.tmp()?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut text = prompt(call);
     if text.len() > MAX_ARG {

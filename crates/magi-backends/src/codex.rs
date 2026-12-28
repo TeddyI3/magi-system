@@ -16,7 +16,6 @@ use super::process::{Job, Output, PrivateDir, run};
 use super::{Call, Reply, Tools, fail, strings};
 use anyhow::{Result, anyhow};
 use serde_json::Value;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -128,11 +127,7 @@ pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path, dir: &Priva
         None => None,
     };
     let prompt = format!("{}\n\n{}", call.system, call.user);
-    // The writer's private temporary folder: inside the call's folder, it goes away with it.
-    let tmp = dir.file("tmp");
-    if call.tools == Tools::Edit {
-        std::fs::DirBuilder::new().mode(0o700).create(&tmp)?;
-    }
+    let tmp = if call.tools == Tools::Edit { dir.tmp()? } else { dir.file("tmp") };
     let ask = |light: bool| {
         let argv = argv(model, call, &out_file, schema_file.as_deref(), &tmp, light);
         let job = Job::new(&argv, cwd, call.timeout).stdin(&prompt).cancel(call.cancel);

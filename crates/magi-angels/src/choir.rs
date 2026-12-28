@@ -13,6 +13,10 @@ use std::time::Duration;
 /// The longest wait for a scout: a mission can do without one, it must not hang on it.
 const SCOUT_SECS: u64 = 240;
 
+/// How many times longer the others wait for whoever writes. Cut halfway, all of its work is
+/// lost; and a large one, at high effort, does not fit in the time of a review.
+const WRITER_WAIT: u64 = 3;
+
 /// The model that reads the requests. `mock` means: no model, their words alone.
 #[derive(Debug, Clone)]
 pub struct Metatron {
@@ -90,7 +94,11 @@ impl Choir {
             fixed => fixed,
         };
         let secs = cfg.mission.timeout_secs;
-        let secs = if angel == Angel::Uriel { secs.min(SCOUT_SECS) } else { secs };
+        let secs = match angel {
+            Angel::Uriel => secs.min(SCOUT_SECS),
+            a if a.writes() => secs.saturating_mul(WRITER_WAIT),
+            _ => secs,
+        };
         let node = Node {
             backend: tuning.backend.unwrap_or_else(|| node.backend.clone()),
             effort: tuning.effort.unwrap_or_else(|| usual.to_string()),
@@ -147,12 +155,9 @@ mod tests {
     #[test]
     fn a_node_can_play_an_archangel_with_another_model_of_its_cli() {
         let cfg = Config::default();
-        let probe = Probe {
-            programs: ["claude", "codex"].map(String::from).to_vec(),
-            cage: true,
-            ..Default::default()
-        };
-        let usual = nodes(Backend::Claude { model: Some("opus".into()) });
+        let probe =
+            Probe { programs: ["claude", "codex"].map(String::from).to_vec(), cage: true, ..Default::default() };
+        let usual = nodes(Backend::Claude { model: Some("opus".into()), caged: false });
         let choir = Choir::assemble(&cfg, &probe, &usual);
         let uriel = choir.agent(Angel::Uriel, &usual[0], &cfg, Difficulty::Easy);
         assert_eq!((uriel.node.backend.label().as_str(), uriel.node.effort.as_str()), ("claude haiku", "low"));
@@ -163,7 +168,7 @@ mod tests {
         fixed.mission.effort = "medium".into();
         let effort = |angel| choir.agent(angel, &usual[0], &fixed, Difficulty::Hard).node.effort;
         assert_eq!((effort(Angel::Michael).as_str(), effort(Angel::Uriel).as_str()), ("medium", "low"), "the user's");
-        assert_eq!(michael.node.timeout, Duration::from_secs(900), "mission time, not council time");
+        assert_eq!(michael.node.timeout, Duration::from_secs(2_700), "mission time, not council time");
 
         // MELCHIOR fell back on codex: the claude model set for Uriel no longer applies.
         let fallen = nodes(Backend::Codex { model: None });

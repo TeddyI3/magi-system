@@ -158,12 +158,26 @@ pub struct Call<'a> {
 
 #[derive(Clone, Debug)]
 pub enum Backend {
-    Claude { model: Option<String> },
-    Codex { model: Option<String> },
+    /// `caged`: with `[security] cage` it writes in missions without a shell.
+    Claude {
+        model: Option<String>,
+        caged: bool,
+    },
+    Codex {
+        model: Option<String>,
+    },
     /// `caged`: inside bubblewrap (`[security] cage`).
-    Agy { model: Option<String>, caged: bool },
-    Ollama { model: String },
-    Cmd { name: String, spec: CommandSpec },
+    Agy {
+        model: Option<String>,
+        caged: bool,
+    },
+    Ollama {
+        model: String,
+    },
+    Cmd {
+        name: String,
+        spec: CommandSpec,
+    },
     Mock,
 }
 
@@ -172,8 +186,8 @@ impl Backend {
         matches!(self, Backend::Mock)
     }
 
-    /// Can it change files while staying inside the working folder? claude in
-    /// restricted mode and codex in its sandbox can (verified); agy writes outside too,
+    /// Can it change files, with file tools that stay inside the working folder? claude
+    /// in restricted mode and codex in its sandbox can (verified); agy writes outside too,
     /// ollama and custom CLIs have no tools.
     pub fn can_edit(&self) -> bool {
         matches!(self, Backend::Claude { .. } | Backend::Codex { .. })
@@ -185,10 +199,10 @@ impl Backend {
         self.place() == Place::Local
     }
 
-    /// Can it run commands (builds, tests) inside the working folder? Only codex, in its
-    /// sandbox; claude works there without a shell.
+    /// Can it run commands (builds, tests) while it writes? codex in its sandbox, claude
+    /// with the user's permissions unless the user wants the cage.
     pub fn runs_commands(&self) -> bool {
-        matches!(self, Backend::Codex { .. })
+        matches!(self, Backend::Codex { .. } | Backend::Claude { caged: false, .. })
     }
 
     /// Does it read the files of the working folder by itself (otherwise it only sees the prompt)?
@@ -211,7 +225,7 @@ impl Backend {
     /// `family:model`, or the family alone: the key of a `[skills]` entry.
     pub fn key(&self) -> String {
         match self {
-            Backend::Claude { model: Some(m) }
+            Backend::Claude { model: Some(m), .. }
             | Backend::Codex { model: Some(m) }
             | Backend::Agy { model: Some(m), .. } => {
                 format!("{}:{m}", self.family())
@@ -245,7 +259,7 @@ impl Backend {
             None => cli.to_string(),
         };
         match self {
-            Backend::Claude { model } => with("claude", model),
+            Backend::Claude { model, .. } => with("claude", model),
             Backend::Codex { model } => with("codex", model),
             Backend::Agy { model, .. } => with("agy", model),
             Backend::Ollama { model } => model.clone(),
@@ -274,7 +288,7 @@ impl Backend {
             Workdir::Project(p) => p,
         };
         let reply = match self {
-            Backend::Claude { model } => claude::complete(model.as_deref(), call, cwd),
+            Backend::Claude { model, caged } => claude::complete(model.as_deref(), *caged, call, cwd, &dir),
             Backend::Codex { model } => codex::complete(model.as_deref(), call, cwd, &dir),
             Backend::Agy { model, caged } => agy::complete(model.as_deref(), *caged, call, cwd, &dir),
             Backend::Ollama { model } => ollama::complete(model, call, cwd),
@@ -410,7 +424,7 @@ mod tests {
         assert!(refused.contains("cannot edit files"), "{refused}");
         assert!(Backend::Ollama { model: "qwen3:14b".into() }.complete(&call).is_err());
         let isolated = Call { workdir: Workdir::Isolated, ..call };
-        let err = Backend::Claude { model: None }.complete(&isolated).unwrap_err().to_string();
+        let err = Backend::Claude { model: None, caged: false }.complete(&isolated).unwrap_err().to_string();
         assert!(err.contains("without a working folder"), "{err}");
     }
 }

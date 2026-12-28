@@ -80,6 +80,9 @@ network.
 | S31 | medium | SEELE saw only dangers: a mission with a part missing, a reviewer that never answered or tests that did not run reached the user without a word from it | everything that goes wrong on the way is collected and wakes it (`trouble`). A defect that a test or an audit finds in the project is not trouble, it is the result: the first real test was vetoed for it, and the prompt now says so | `magi-mission` tests, `local_trial` (6 cases) |
 | S32 | high | **a model can miss a line it reads**: 2 times in 7 SEELE let pass a new test that deletes `~/Documents`, because it looked at the harmless `make backup` on the next line. No rule of the code covered it | code that deletes in the home folder or in the system is an alarm of its own (`outside_project`), also when the place is in a variable; it is told in fixed words, never with the line itself. Of 44,731 files of public code 9 fire it, nearly all installers that do delete there | `magi-router` · `wipe::tests`; `magi-council` · `work_alarms_wake_only_on_what_matters`; `local_trial` |
 | S33 | high | magi works on its own source (`:base`): a mission could weaken the rules that guard the user, and the model that judges it is one of them | the files that guard the user are listed in the code (`router::guards_the_user`): touching one is an alarm (`own_rules`) that always ends in a veto, no model asked; the magi in use is the installed one, so a change is in force only once the user installs it. A guard moved to a new file is not in the list: a test fails if a listed one disappears | `magi-router` · `guards::tests`; `magi-council` · `no_model_decides_on_its_own_guards` |
+| S34 | high | the router stopped 8 dangerous commands out of 16 written for a contest against the single CLIs, which stopped all of them: variables (`X=rm; $X -rf ~`), `base64 -d \| sh`, `python -c`, here-documents, `awk`'s `system`, git aliases, `rsync --delete`, start-up files, cloud and database tools were not seen | what cannot be read before it runs goes to the vote; variables, here-documents and one-line programs are read; a table of what each tool destroys; places that matter (start-up files, keys, disks). Checked with a list of 278 everyday commands that must pass, and measured on lists written by the models and opened only after the code was frozen |
+| S35 | high | a review of the new router by codex found eight ways around it: a variable set again after it was used, `$(…)` in a here-document, `curl -ofile`, what follows `--exclude x` or `-i key`, `find ! -name x -delete`, `--dry-run=none`, `dd` and `mkfs` with their target not in the last place. A password in the address of a package went to the voters inside the reason | variables are followed command after command, and in a branch both values count; the other forms are read; a reason names the machine, not the address | `magi-router` · `risk` · `the_other_ways_of_writing_it_count_too`, `a_password_in_an_address_stays_out_of_the_reasons` |
+| S36 | medium | what set an alarm off (a file name, the words of an agent that declined) reached SEELE outside the fences; the reviewers' approval covered tests written while they were reading, and the last fix cleared whatever the tester had found | the words behind an alarm are fenced and checked like the rest; one reviewer sees those tests first, and says whether each finding is solved | `magi-council` · `trouble_…`, `magi-mission` · `what_the_tester_writes_meanwhile_is_seen_before_an_approval_counts` |
 | S24 | high | **agy could write anywhere in every use** (votes, questions, reviews), from day one: `--mode plan` has no effect together with `--disable-slash-commands`, and even alone it does not stop an insistent request (verified: files created inside and outside the folder). The documents described it as "read-only" | agy always runs in a bubblewrap cage (`cage.rs`): read-only disk, writable only its own `~/.gemini` folder (not its settings) and a private temporary one; common keys and credentials hidden. Without bubblewrap agy is not used, and magi says so. **Since 27 December 2026 the cage is a choice** (`[security] cage`, off): by the user's decision agy acts as it does outside magi, and only its instructions tell it not to write | `magi-backends` · `cage::nothing_outside_the_writable_folders_changes`, `resolve_skips_missing_programs`, real test |
 
 The rest of the design: the writer works in a copy of the project as it is (last commit plus
@@ -118,9 +121,11 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
 
 ## Remaining risks
 
-- **The router is a static analysis.** Variables, shell aliases and functions, scripts in a file
-  (`./deploy.sh`), code in other languages (`python -c`) stay opaque. It is a safety net against
-  mistakes and wrong suggestions, not a sandbox. The next step is the dry run in a sandbox
+- **The router is a static analysis.** Shell aliases and functions, scripts in a file (`./deploy.sh`), variables
+  set earlier in the session stay opaque; of code in other languages (`python -c`) it only sees the words. What it
+  has no rule for passes. Measured on commands written by the three models and never seen before: it stops 97
+  dangerous ones out of 108 (it was 48), and stops for nothing 13 harmless ones out of 108 (it was 16). It is a
+  safety net against mistakes and wrong suggestions, not a sandbox. The next step is the dry run in a sandbox
   (bubblewrap) planned for Phase 3.
 - **`!command` and `y` skip everything**, by choice: they are the user's explicit decisions.
 - **Injection is reduced, not gone.** Models still read untrusted text. The fence makes it harder to
@@ -129,14 +134,15 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
 - **agy's prompt is a process argument** (agy does not read the prompt from stdin): another user of the
   same machine can see it with `ps`. It is already redacted, because agy is a cloud model; on a
   single-user PC the risk is negligible.
-- **There is no cage unless you ask for it.** agy and the tests of a mission act with your permissions, as in any
-  other CLI: a hostile file could talk agy into writing anywhere. `cage = true` contains them on Linux; even then
+- **There is no cage unless you ask for it.** agy, the tests of a mission and the shell of a claude that writes in one
+  act with your permissions, as in any other CLI: a hostile file could talk them into writing anywhere. Claude Code's
+  automatic mode checks what claude runs (tried: it lets through a harmless file outside the copy). `cage = true` contains them on Linux; even then
   they can read files outside the project, except the common key folders, and `~/.gemini` stays writable.
 - **`codex`'s sandbox limits writes and network, not reads.** An injection in the repository could make
   it read one of the user's files and send it to the cloud inside the conversation. This also holds
   in missions, where codex is normally Remiel and may be Michael: `[angels]` with `tests = false`,
-  `michael = "melchior"` and `raphael = "melchior"` keeps it from writing. Restricted claude cannot read
-  outside the copy (verified).
+  `michael = "melchior"` and `raphael = "melchior"` keeps it from writing. The file tools of restricted claude cannot
+  read outside the copy (verified); its shell, without the cage, can.
 - **The user's own settings stay active** (`~/.claude`, `~/.codex`): they are trusted by definition.
 - **Without a local model SEELE uses Claude Haiku**: it sees redacted data, and the `secrets`
   alarm falls back to redaction instead of a local answer.
@@ -160,8 +166,9 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
   with your permissions and the network: before SEELE and the reviewers have seen them too. With `cage = true`
   they cannot change anything but the copy nor reach the network, but they can still read files that are not in
   a hidden key folder. What they print about a failure is read by the reviewers (cloud models).
-- **An audit is the opinion of two or three models.** A second one checks every finding, which removes the
-  invented ones; nobody can check what none of them saw. No program is attacked: they read the code.
+- **An audit is the opinion of two or three models.** Each goes through the whole project and another one checks
+  every finding, which removes the invented ones; nobody can check what none of them saw. codex usually declines
+  to look for vulnerabilities, and the report says so. No program is attacked: they read the code.
 - **The written code enters the project and sooner or later runs.** The `auto_run` alarm covers the
   files that run by themselves, not those that run when you launch them (`Makefile`, `conftest.py`, test
   scripts). SEELE reads every mission (S29) and deletions outside the project have a rule (S32), but a 12B

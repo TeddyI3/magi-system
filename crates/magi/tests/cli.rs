@@ -264,6 +264,45 @@ printf '%s' "{$say}""#,
     assert!(told("raguel").contains("+30\n") && !told("raguel").contains("for the reader"), "{}", told("raguel"));
 }
 
+/// What Remiel writes while the reviewers read reaches them in the round after, and what it
+/// had found is settled only by whoever looks at the last fix.
+#[test]
+fn the_reviewers_are_told_what_happened_while_they_were_reading() {
+    // `last`: what the reviewer does the third time, on the last fix.
+    let mission = |last: &str| {
+        let script = r#"case "$*" in
+*MICHAEL*) who=michael; echo one > list.txt; say='"result":"did: list.txt"' ;;
+*RAPHAEL*) who=raphael; echo more >> list.txt; say='"result":"did: more"' ;;
+*REMIEL*) who=remiel; echo "a test by remiel" > test_list.txt
+   say='"structured_output":{"command":"test $(wc -l < list.txt) -ge 3","covered":"the lines","failures":["H list.txt:1 the total is missing -> add it"]}' ;;
+*RAGUEL*) n=$(cat "$0.turns" 2>/dev/null | wc -l | tr -d ' '); echo >> "$0.turns"; who=raguel$n
+   say='"structured_output":{"verdict":"changes","summary":"no","issues":["M list.txt:1 too short -> add"]}'
+   [ "$n" = 2 ] && LAST ;;
+*) who=other; say='"result":""' ;;
+esac
+cat > "$0.$who"
+printf '%s' "{$say}""#;
+        let bin = claude_that(&script.replace("LAST", last));
+        let (home, repo) = (PrivateDir::new().unwrap(), git_repo());
+        let real = ALL_MOCK.replacen("\"mock\"", "\"claude:opus\"", 1).replacen("\"mock\"", "\"claude:haiku\"", 1);
+        let config = format!("{real}quota = false\n[angels]\nscouts = 0\nreviewers = 1\n");
+        std::fs::write(home.file("magi.toml"), config).unwrap();
+        let out = mission_with(&bin, &home, &repo, "write a list");
+        (bin, format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr)))
+    };
+    let (bin, said) = mission(r#"say='"structured_output":{"verdict":"approve","summary":"good","issues":[]}'"#);
+    let told = |who: &str| std::fs::read_to_string(bin.file(&format!("claude.{who}"))).unwrap();
+    assert!(!told("raguel0").contains("a test by remiel"), "it was not there yet");
+    let (second, last) = (told("raguel1"), told("raguel2"));
+    assert!(second.contains("only what changed since") && second.contains("+a test by remiel"), "{second}");
+    assert!(last.contains("had found this before") && last.contains("the total is missing"), "{last}");
+    assert!(!last.contains("a test by remiel") && last.contains("+more"), "the test was seen before: {last}");
+    assert!(said.contains("a apply"), "approved, tested, and nothing left: {said}");
+
+    let (_, said) = mission("exit 1");
+    assert!(said.contains("no reviewer saw it") && said.contains("! apply"), "nobody said it is solved: {said}");
+}
+
 #[test]
 fn a_safety_refusal_is_explained_and_leaves_nothing_behind() {
     let reply = r#"{"is_error":true,"stop_reason":"refusal","result":"API Error: Opus 5.5 safeguards flagged this session. More."}"#;
@@ -315,7 +354,8 @@ impl Terminal {
             .unwrap();
         let t = Terminal { script, home };
         t.wait("magi starts", |t| t.name() == "magi");
-        std::thread::sleep(std::time::Duration::from_millis(700));
+        // Until it has the screen the terminal echoes the keys, and they would pass for its answer.
+        t.wait("magi takes the screen", |t| t.written().contains("\x1b[?1049h"));
         assert_eq!(t.name(), "magi", "it is running, not gone by itself");
         Some(t)
     }
@@ -368,7 +408,8 @@ fn the_text_is_shown_alone_to_be_copied() {
     const ENTER: &str = "\x1b[?1049h";
     let Some(mut t) = Terminal::open() else { return };
     let long = "x".repeat(150);
-    t.keys(&format!("printf 'one {long}\\ntwo\\n'\r"));
+    // The word is whole only in what the command prints, not in the line that is typed.
+    t.keys(&format!("printf 'one {long}\\nt%so\\n' w\r"));
     t.wait("the command ran", |t| t.written().contains("two"));
     std::thread::sleep(std::time::Duration::from_millis(400));
     t.keys(":copy\r");

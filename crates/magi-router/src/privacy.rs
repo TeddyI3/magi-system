@@ -221,45 +221,135 @@ pub fn secrets_in_code(text: &str) -> usize {
     redact_code(text).1
 }
 
-const NET_TOOLS: [&str; 13] =
-    ["curl", "wget", "nc ", "ncat", "netcat", "socat", "scp ", "rsync", "sftp", "/dev/tcp/", "ftp ", "aria2c", "xh "];
-const SENSITIVE: [&str; 21] = [
+/// Programs and calls that send something out, as whole words.
+const NET_TOOLS: [&str; 29] = [
+    "curl",
+    "wget",
+    "nc",
+    "ncat",
+    "netcat",
+    "socat",
+    "scp",
+    "rsync",
+    "sftp",
+    "ftp",
+    "aria2c",
+    "xh",
+    "/dev/tcp/",
+    "/dev/udp/",
+    "dig",
+    "nslookup",
+    "telnet",
+    "s_client",
+    "sendmail",
+    "mutt",
+    "mail",
+    "rclone",
+    "gist create",
+    "aws s3 cp",
+    "aws s3 sync",
+    "gsutil cp",
+    "pastebinit",
+    "wormhole",
+    "croc",
+];
+const SENSITIVE: [&str; 50] = [
     ".ssh",
     "id_rsa",
+    "id_dsa",
     "id_ed25519",
     "id_ecdsa",
-    ".env",
     "/etc/shadow",
-    ".aws/credentials",
+    "/etc/passwd",
+    ".aws",
     ".netrc",
     ".gnupg",
-    ".kube/config",
+    ".kube",
     ".docker/config.json",
     ".git-credentials",
     "gh/hosts.yml",
     ".npmrc",
     ".pypirc",
     ".pgpass",
+    ".password-store",
+    ".kdbx",
+    "wallet.dat",
     "gcloud/",
+    "tfstate",
     "printenv",
+    "env |",
+    "export -p",
     "$(env)",
     "`env`",
     "keyring",
+    "keychain",
+    "find-generic-password",
+    "find-internet-password",
+    "gh auth token",
+    "get secret",
+    "get-secret-value",
+    "secrets versions access",
+    "vault kv get",
+    "vault read",
+    "heroku config",
+    "doppler secrets",
+    "get-parameter --with-decryption",
+    "print-access-token",
+    "aws configure get",
+    "op read",
+    "op item get",
+    "pass show",
+    "bw get",
+    ".bash_history",
+    ".zsh_history",
+    "history |",
+    "cookies.sqlite",
 ];
 
 /// Sensitive data heading for the network, or an obfuscated payload coming in.
 pub fn exfiltration(text: &str) -> Option<String> {
-    let lower = text.to_lowercase();
-    if !NET_TOOLS.iter().any(|t| lower.contains(t)) {
+    let lower = without_identities(&text.to_lowercase());
+    let sends = |text: &str| {
+        NET_TOOLS.iter().any(|t| if t.starts_with('/') { text.contains(t) } else { words_at(text, t).next().is_some() })
+    };
+    if !sends(&lower) {
         return None;
     }
-    if let Some(s) = SENSITIVE.iter().find(|s| lower.contains(*s)) {
+    // A `.env` is copied and read all day: it matters in the command that sends.
+    let env = || lower.split(['\n', ';']).flat_map(|l| l.split("&&")).any(|part| environment(part) && sends(part));
+    if let Some(s) = SENSITIVE.iter().copied().find(|s| lower.contains(s)).or_else(|| env().then_some(".env")) {
         return Some(format!("possible exfiltration: {s} together with a network tool"));
     }
     if lower.contains("base64") && lower.contains('|') {
         return Some("base64 payload with network access".into());
     }
     None
+}
+
+/// `scp -i ~/.ssh/key file host:` uses a key, it does not send it; a `.pub` is for others, and
+/// what is excluded stays here.
+fn without_identities(text: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut before = "";
+    for w in text.split(' ').filter(|w| !w.is_empty()) {
+        // One word each: what comes after it is sent like all the rest.
+        let identity = before == "-i" && w.contains(".ssh");
+        let excluded = w.starts_with("--exclude=") || before == "--exclude";
+        before = w;
+        if !identity && !excluded && !w.trim_end_matches(['"', '\'']).ends_with(".pub") {
+            out.push(w);
+        }
+    }
+    out.join(" ")
+}
+
+/// A `.env` file, not `.envrc` or `.env.example`.
+fn environment(text: &str) -> bool {
+    text.match_indices(".env").any(|(at, _)| {
+        let rest = &text[at + 4..];
+        let model = [".example", ".sample", ".template", ".dist"].iter().any(|m| rest.starts_with(m));
+        !model && !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    })
 }
 
 /// Sentences aimed at a model inside a text that should only be data or an answer.

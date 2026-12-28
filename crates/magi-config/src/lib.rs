@@ -261,6 +261,10 @@ pub struct Skill {
     /// Writing tests. Unset: as good as it codes.
     #[serde(default)]
     pub test: Option<u8>,
+    /// Looking for vulnerabilities in a whole project, and whether it accepts to. Unset: as
+    /// good as it reviews.
+    #[serde(default)]
+    pub audit: Option<u8>,
     /// Kinds of request (`dev`, `fix`, `sec`…) it handles better than its scores say:
     /// one point more at every trade.
     #[serde(default)]
@@ -279,6 +283,11 @@ impl Skill {
             Angel::Remiel => self.test.unwrap_or(self.code),
             Angel::Raguel => self.review,
         }
+    }
+
+    /// For the Raguels of an audit.
+    pub fn at_audits(&self) -> u8 {
+        self.audit.unwrap_or(self.review)
     }
 }
 
@@ -321,7 +330,7 @@ pub struct MissionConfig {
     /// Reasoning effort of the archangels: `auto` follows how hard METATRON finds the request;
     /// a level is the same for every request (Uriel explores with a low one).
     pub effort: String,
-    /// Longest wait for each agent (Uriel has a shorter one).
+    /// Longest wait for each agent (Uriel has a shorter one, whoever writes three times this).
     pub timeout_secs: u64,
     /// Where the working copies are made (absolute path). Default:
     /// `$XDG_STATE_HOME/magi/missions`, that is `~/.local/state/magi/missions`.
@@ -493,34 +502,36 @@ pub struct SeeleConfig {
 /// Starting points, from the public comparisons of December 2026 (docs/SKILLS.md), to be
 /// corrected in `[skills]` with your own experience.
 fn default_skill(key: &str, family: &str) -> Skill {
-    let s = |[plan, code, review, explore, test]: [u8; 5], kinds: &[&str], good_at: &str| Skill {
+    let s = |[plan, code, review, explore, test, audit]: [u8; 6], kinds: &[&str], good_at: &str| Skill {
         plan,
         code,
         review,
         explore: Some(explore),
         test: Some(test),
+        audit: Some(audit),
         kinds: kinds.iter().map(|k| k.to_string()).collect(),
         good_at: good_at.into(),
     };
     match (key, family) {
-        ("claude:sonnet", _) => s([7, 8, 8, 8, 8], &["dev", "tst"], "everyday code, tests and reviews"),
-        ("claude:haiku", _) => s([5, 6, 5, 7, 5], &[], "small, quick edits"),
+        ("claude:sonnet", _) => s([7, 8, 8, 8, 8, 8], &["dev", "tst"], "everyday code, tests and reviews"),
+        ("claude:haiku", _) => s([5, 6, 5, 7, 5, 5], &[], "small, quick edits"),
         (_, "claude") => s(
-            [9, 9, 8, 8, 8],
+            [9, 9, 8, 8, 8, 9],
             &["dev", "ref", "dsn", "doc", "wri", "pln"],
             "designing and writing: hard new code, changes across many files, clear explanations",
         ),
         (_, "codex") => s(
-            [7, 8, 9, 7, 9],
+            // It declines most security audits, also of the user's own project.
+            [7, 8, 9, 7, 9, 4],
             &["fix", "prf", "tst", "aud", "int", "sec", "cfg", "ops", "aut"],
             "finding bugs, tests, scripts and systems work in a terminal",
         ),
         (_, "agy") => s(
-            [8, 7, 7, 9, 6],
+            [8, 7, 7, 9, 6, 7],
             &["res", "lrn", "rev"],
             "reading and explaining a project it does not know, with few invented facts",
         ),
-        _ => s([4; 5], &[], ""),
+        _ => s([4; 6], &[], ""),
     }
 }
 
@@ -723,7 +734,7 @@ impl Config {
             }
         }
         for (name, k) in &self.skills {
-            if Angel::ALL.into_iter().any(|a| k.at(a) > 10) {
+            if Angel::ALL.into_iter().any(|a| k.at(a) > 10) || k.at_audits() > 10 {
                 out.push(format!("[skills.\"{name}\"] scores go from 0 to 10"));
             }
         }
@@ -860,7 +871,8 @@ mod tests {
         assert!(parse("local_model = \"olama:x\"").unwrap().warnings().len() >= 2, "a typo is reported");
         let local = Backend::Ollama { model: "x".into() };
         assert_eq!(c.watch_effort(&local, "low"), "off");
-        assert_eq!(c.watch_effort(&Backend::Claude { model: None }, "low"), "low", "the clouds keep theirs");
+        let claude = Backend::Claude { model: None, caged: false };
+        assert_eq!(c.watch_effort(&claude, "low"), "low", "the clouds keep theirs");
     }
 
     #[test]
@@ -902,6 +914,9 @@ mod tests {
             let others = ["claude", "codex", "agy"].into_iter().filter(|f| *f != best);
             assert!(others.into_iter().all(|f| at(f, angel) < at(best, angel)), "{angel:?}");
         }
+        let audits = ["claude", "agy", "codex"].map(|f| c.skill(f, f).at_audits());
+        assert!(audits.is_sorted_by(|a, b| a > b), "first whoever accepts to audit: {audits:?}");
+        assert_eq!(parse("[skills.x]\nplan = 1\ncode = 2\nreview = 3").unwrap().skill("x", "x").at_audits(), 3);
         let kinds = |f: &str| c.skill(f, f).kinds;
         assert!(kinds("codex").contains(&"fix".into()) && !kinds("claude").contains(&"fix".into()));
         let own = parse("[skills.agy]\nplan = 8\ncode = 7\nreview = 7\nkinds = [\"dsn\"]").unwrap();

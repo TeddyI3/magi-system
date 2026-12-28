@@ -169,7 +169,7 @@ mod tests {
     }
 
     fn cloud_council() -> [Node; 3] {
-        NodeId::ALL.map(|id| node(id, Backend::Claude { model: None }))
+        NodeId::ALL.map(|id| node(id, Backend::Claude { model: None, caged: false }))
     }
 
     fn seele_with(backend: Backend) -> Seele {
@@ -204,7 +204,8 @@ mod tests {
     fn secrets_are_redacted_when_only_the_cloud_is_there() {
         let q = "why does it fail? GITHUB_TOKEN=ghp_0123456789abcdefABCDEF";
         let ctx = "export AWS_SECRET_ACCESS_KEY=abc";
-        let plan = plan_question(q, ctx, &cloud_council(), &seele_with(Backend::Claude { model: None }), 0.6);
+        let claude = Backend::Claude { model: None, caged: false };
+        let plan = plan_question(q, ctx, &cloud_council(), &seele_with(claude), 0.6);
         assert!(matches!(plan.responder, Responder::Node(_)));
         assert_eq!(plan.redacted, 2);
         assert!(!plan.question.contains("ghp_0123") && !plan.context.contains("abc"));

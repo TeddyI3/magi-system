@@ -86,11 +86,12 @@ pub fn resolve(specs: &[String], commands: &BTreeMap<String, CommandSpec>, probe
 
 fn available(spec: Spec, commands: &BTreeMap<String, CommandSpec>, probe: &Probe) -> Option<Backend> {
     match spec {
-        Spec::Claude(model) => probe.has("claude").then_some(Backend::Claude { model }),
+        Spec::Claude(model) => probe.has("claude").then_some(Backend::Claude { model, caged: probe.wants_cage }),
         Spec::Codex(model) => probe.has("codex").then_some(Backend::Codex { model }),
         // Whoever wants the cage does not get agy without it.
-        Spec::Agy(model) => (probe.has("agy") && (probe.cage || !probe.wants_cage))
-            .then_some(Backend::Agy { model, caged: probe.cage }),
+        Spec::Agy(model) => {
+            (probe.has("agy") && (probe.cage || !probe.wants_cage)).then_some(Backend::Agy { model, caged: probe.cage })
+        }
         Spec::Ollama(model) => probe.has_ollama_model(&model).then_some(Backend::Ollama { model }),
         Spec::Cmd(name) => {
             let cmd = commands.get(&name)?;

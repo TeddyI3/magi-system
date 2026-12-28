@@ -6,7 +6,11 @@ use crate::wire;
 use magi_text as text;
 use serde_json::{Value, json};
 
-const MAX_ITEMS: usize = 12;
+const MAX_ITEMS: usize = 16;
+
+/// The longest step. A planner packs a lot into one: at 400 characters six out of ten reached
+/// the writer cut short.
+const MAX_STEP: usize = 1_600;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Part {
@@ -96,7 +100,7 @@ pub fn parse(raw: &str, max_parts: u8) -> Result<Plan, String> {
     let mut parts: Vec<Part> = Vec::new();
     for p in v["parts"].as_array().map(Vec::as_slice).unwrap_or_default() {
         let title = text::one_line(p["title"].as_str().unwrap_or(""), 120);
-        let part = Part { title, steps: wire::records(&p["steps"], MAX_ITEMS, 400) };
+        let part = Part { title, steps: wire::records(&p["steps"], MAX_ITEMS, MAX_STEP) };
         if part.steps.is_empty() {
             continue;
         }
@@ -131,6 +135,13 @@ mod tests {
         assert_eq!(p.files(), ["a.py", "b.py"]);
         assert_eq!(p.part_text(1), "Approach: small steps\n1. b.py:3 show f\nRisk: f may be slow", "its own part only");
         assert!(parse("{\"approach\":\"\",\"parts\":[],\"risks\":[]}", 3).is_err());
+    }
+
+    #[test]
+    fn a_long_step_reaches_the_writer_whole() {
+        let step = format!("a.py {} and last of all unlink the lock", "check this, then that, ".repeat(50));
+        let raw = json!({"approach": "one", "parts": [{"title": "core", "steps": [step]}], "risks": []}).to_string();
+        assert!(parse(&raw, 1).unwrap().part_text(0).ends_with("last of all unlink the lock"));
     }
 
     #[test]

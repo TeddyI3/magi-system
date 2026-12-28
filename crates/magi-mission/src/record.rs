@@ -2,6 +2,7 @@
 //! copies one page of it takes only its parts.
 
 use crate::archive::PATCH;
+use crate::audit::Reach;
 use crate::{Audit, Casting, Finding, Issue, Kind, Outcome, Plan, Report, Review, Tokens, Trial};
 use magi_council::NodeId;
 use magi_council::seele::{Alarm, Ruling, routine};
@@ -203,7 +204,8 @@ fn audit(s: &mut String, a: &Audit) {
     }
     let _ = writeln!(s, "\n### Examined\n");
     for r in &a.reports {
-        let _ = writeln!(s, "- {} ({}): {}", r.area, r.by.name(), r.covered);
+        let not = if r.reach == Reach::Nothing { "**not examined**, " } else { "" };
+        let _ = writeln!(s, "- {} ({}): {not}{}", r.area, r.by.name(), r.covered);
     }
 }
 

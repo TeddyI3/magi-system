@@ -7,7 +7,7 @@ use magi_council::NodeId;
 use magi_text as text;
 use serde_json::{Value, json};
 
-const MAX_FACTS: usize = 14;
+const MAX_FACTS: usize = 30;
 
 /// What each Uriel looks at, most useful first: the second and the third come only with
 /// more scouts.
@@ -54,7 +54,7 @@ pub fn schema() -> Value {
 pub fn parse(raw: &str, by: NodeId, focus: &str) -> Result<Finding, String> {
     let json = text::json_object(raw).ok_or("the scout did not reply in JSON")?;
     let v: Value = serde_json::from_str(json).map_err(|e| format!("invalid scout JSON: {e}"))?;
-    let facts = wire::records(&v["facts"], MAX_FACTS, 400);
+    let facts = wire::records(&v["facts"], MAX_FACTS, 500);
     if facts.is_empty() {
         Err("the scout found nothing".into())
     } else {

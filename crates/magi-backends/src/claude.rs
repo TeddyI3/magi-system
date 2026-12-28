@@ -5,20 +5,31 @@
 //! - Without tools (council, SEELE, questions): `--tools ""`, only the user's own
 //!   settings (a project's hooks do not start) and our system prompt in place of
 //!   Claude Code's.
-//! - With files (missions): restricted mode. No Bash and no network, file tools
-//!   confined to the working folder, git and configuration files protected, no
-//!   settings files read; whatever would ask for permission is denied. Our prompt
-//!   is added to Claude Code's, which knows how to use the tools. Verified with the
-//!   subscription: reading and writing outside the folder and changing the `.git`
-//!   file are denied.
+//! - With files (missions): restricted mode. File tools confined to the working
+//!   folder, git and configuration files protected, no settings files read;
+//!   whatever would ask for permission is denied. Our prompt is added to Claude
+//!   Code's, which knows how to use the tools. Verified with the subscription:
+//!   with the file tools, reading and writing outside the folder and changing the
+//!   `.git` file are denied.
+//! - Whoever writes has a shell too, in Claude Code's automatic mode, where its own
+//!   check stops what looks dangerous: the user's permissions, as when the user
+//!   starts `claude`. A private `TMPDIR` is open to it besides the working folder: what
+//!   it writes only to try things does not end up in the project. With `[security] cage`
+//!   there is no shell.
 
-use super::process::{Job, run};
+use super::process::{Job, PrivateDir, run};
 use super::{Call, Reply, Tools, browser, fail, strings, structured_or};
 use anyhow::{Result, bail};
 use serde_json::Value;
 use std::path::Path;
 
-pub(super) fn argv(model: Option<&str>, call: &Call, browser: Option<&Path>) -> Vec<String> {
+pub(super) fn argv(
+    model: Option<&str>,
+    caged: bool,
+    call: &Call,
+    browser: Option<&Path>,
+    tmp: Option<&Path>,
+) -> Vec<String> {
     let browser = browser.filter(|_| call.web);
     let system = match browser {
         Some(_) => format!("{}\n{}", call.system, browser::RULES),
@@ -37,10 +48,17 @@ pub(super) fn argv(model: Option<&str>, call: &Call, browser: Option<&Path>) -> 
         // Only the user's own settings: a project's hooks do not start.
         Tools::None => a.extend(strings(["--tools", "", "--setting-sources", "user", "--system-prompt", &system])),
         Tools::Read | Tools::Edit => {
-            let tools = if call.tools == Tools::Edit { "Read,Glob,Grep,Edit,Write" } else { "Read,Glob,Grep" };
+            let (tools, mode) = match (call.tools, caged) {
+                (Tools::Edit, false) => ("Read,Glob,Grep,Edit,Write,Bash", Some("auto")),
+                (Tools::Edit, true) => ("Read,Glob,Grep,Edit,Write", Some("acceptEdits")),
+                _ => ("Read,Glob,Grep", None),
+            };
             a.extend(strings(["--restricted", "--permission-prompts", "none", "--tools", tools]));
-            if call.tools == Tools::Edit {
-                a.extend(strings(["--permission-mode", "acceptEdits"]));
+            if let Some(mode) = mode {
+                a.extend(strings(["--permission-mode", mode]));
+            }
+            if let Some(tmp) = tmp {
+                a.extend(strings(["--add-dir", &tmp.display().to_string()]));
             }
             a.extend(strings(["--append-system-prompt", &system]));
         }
@@ -91,9 +109,14 @@ pub(super) fn parse(stdout: &str, ok: bool) -> Result<Reply, String> {
     })
 }
 
-pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path) -> Result<Reply> {
-    let argv = argv(model, call, browser::enabled());
-    let o = run(&Job::new(&argv, cwd, call.timeout).stdin(call.user).cancel(call.cancel))?;
+pub(super) fn complete(model: Option<&str>, caged: bool, call: &Call, cwd: &Path, dir: &PrivateDir) -> Result<Reply> {
+    let tmp = if call.tools == Tools::Edit && !caged { Some(dir.tmp()?) } else { None };
+    let argv = argv(model, caged, call, browser::enabled(), tmp.as_deref());
+    let mut job = Job::new(&argv, cwd, call.timeout).stdin(call.user).cancel(call.cancel);
+    if let Some(tmp) = &tmp {
+        job = job.env("TMPDIR", tmp.display().to_string());
+    }
+    let o = run(&job)?;
     match parse(&o.stdout, o.ok) {
         Ok(reply) => Ok(reply),
         Err(e) if e == "non-JSON reply" => Err(fail("claude", &o)),
@@ -120,7 +143,7 @@ mod tests {
             web: false,
             cancel: None,
         };
-        let a = argv(Some("haiku"), &call, None);
+        let a = argv(Some("haiku"), false, &call, None, None);
         let pair = |k: &str, v: &str| a.windows(2).any(|w| w[0] == k && w[1] == v);
         assert!(pair("--tools", ""));
         assert!(pair("--setting-sources", "user"));
@@ -145,18 +168,24 @@ mod tests {
             web: false,
             cancel: None,
         };
-        let writer = argv(None, &call(Tools::Edit), None);
+        let writer = argv(None, true, &call(Tools::Edit), None, None);
         let pair = |a: &[String], k: &str, v: &str| a.windows(2).any(|w| w[0] == k && w[1] == v);
         assert!(writer.contains(&"--restricted".to_string()));
         assert!(pair(&writer, "--permission-prompts", "none"), "nobody can grant extra permissions");
-        assert!(pair(&writer, "--tools", "Read,Glob,Grep,Edit,Write"), "no Bash, no network");
+        assert!(pair(&writer, "--tools", "Read,Glob,Grep,Edit,Write"), "with the cage: no Bash, no network");
         assert!(pair(&writer, "--permission-mode", "acceptEdits"));
         assert!(pair(&writer, "--append-system-prompt", "S"), "Claude Code's prompt stays");
         assert!(!writer.iter().any(|x| x == "--setting-sources" || x == "--system-prompt"));
-        let reviewer = argv(None, &call(Tools::Read), None);
+        assert!(!writer.iter().any(|x| x == "--add-dir"));
+        let free = argv(None, false, &call(Tools::Edit), None, Some(Path::new("/private/tmp")));
+        assert!(pair(&free, "--add-dir", "/private/tmp"), "a place for what it only tries");
+        assert!(pair(&free, "--tools", "Read,Glob,Grep,Edit,Write,Bash"), "without it: a shell to try the work");
+        assert!(pair(&free, "--permission-mode", "auto") && free.contains(&"--restricted".to_string()));
+        let reviewer = argv(None, false, &call(Tools::Read), None, None);
         assert!(pair(&reviewer, "--tools", "Read,Glob,Grep") && reviewer.contains(&"--restricted".to_string()));
         assert!(!reviewer.iter().any(|x| x == "acceptEdits"), "the reviewer does not write");
-        assert!(!writer.iter().chain(&reviewer).any(|x| x == "--bare" || x == "--dangerously-skip-permissions"));
+        let mut all = writer.iter().chain(&free).chain(&reviewer);
+        assert!(!all.any(|x| x == "--bare" || x == "--dangerously-skip-permissions"));
     }
 
     #[test]
@@ -200,9 +229,11 @@ mod tests {
         };
         let program = Some(Path::new("/x/blood-browser"));
         for tools in [Tools::None, Tools::Read, Tools::Edit] {
-            assert!(!argv(None, &call(false, tools), program).iter().any(|a| a.contains("mcp__")), "a vote has no web");
-            assert!(!argv(None, &call(true, tools), None).iter().any(|a| a.contains("browser")), "not installed");
-            let a = argv(None, &call(true, tools), program);
+            let vote = argv(None, false, &call(false, tools), program, None);
+            assert!(!vote.iter().any(|a| a.contains("mcp__")), "a vote has no web");
+            let without = argv(None, false, &call(true, tools), None, None);
+            assert!(!without.iter().any(|a| a.contains("browser")), "not installed");
+            let a = argv(None, false, &call(true, tools), program, None);
             let after = |flag: &str| &a[a.iter().position(|x| x == flag).unwrap() + 1];
             assert_eq!(after("--allowedTools"), "mcp__web__search,mcp__web__goto,mcp__web__markdown");
             assert!(after("--mcp-config").contains("/x/blood-browser") && a.contains(&"--strict-mcp-config".into()));

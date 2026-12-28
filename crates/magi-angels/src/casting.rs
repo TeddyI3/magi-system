@@ -45,8 +45,9 @@ pub fn cast(
         let reading = reading::read(request, &choir.metatron, cancel);
         (reading, quotas.join().unwrap_or([None; 3]))
     });
-    let scales = Scales { nodes, quotas, kind: Some(reading.trade), difficulty: reading.difficulty, cfg, choir };
-    let (mut crew, mut choices) = settle(&scales, reading.course, reading.size)?;
+    let Reading { course, trade, difficulty, size, .. } = reading;
+    let scales = Scales { nodes, quotas, course, kind: Some(trade), difficulty, cfg, choir };
+    let (mut crew, mut choices) = settle(&scales, size)?;
     if request.explored {
         crew.uriel.clear();
         choices.retain(|c| c.angel != Angel::Uriel);
@@ -77,14 +78,15 @@ fn plan_of(n: &Node) -> String {
 
 /// The full crew when only the skills and the fixed seats decide.
 pub(crate) fn by_skill(nodes: &[Node; 3], cfg: &Config, choir: &Choir) -> Result<Crew, String> {
-    let scales = Scales { nodes, quotas: [None; 3], kind: None, difficulty: Difficulty::Medium, cfg, choir };
-    settle(&scales, Course::Create, Size::Large).map(|(crew, _)| crew)
+    let (course, difficulty) = (Course::Create, Difficulty::Medium);
+    let scales = Scales { nodes, quotas: [None; 3], course, kind: None, difficulty, cfg, choir };
+    settle(&scales, Size::Large).map(|(crew, _)| crew)
 }
 
 /// Gives out the archangels a course needs, in the order in which one choice depends on
 /// another: whoever tests and reviews is chosen knowing who wrote.
-fn settle(s: &Scales, course: Course, size: Size) -> Result<(Crew, Vec<Choice>), String> {
-    let a = s.cfg.angels.bounded();
+fn settle(s: &Scales, size: Size) -> Result<(Crew, Vec<Choice>), String> {
+    let (a, course) = (s.cfg.angels.bounded(), s.course);
     check_fixed_seats(s, course)?;
     let mut choices: Vec<Choice> = Vec::new();
     let mut give = |angel: Angel, wanted: usize, doers: &[&Agent]| -> Vec<Agent> {
@@ -145,7 +147,8 @@ fn settle(s: &Scales, course: Course, size: Size) -> Result<(Crew, Vec<Choice>),
     Ok((crew, choices))
 }
 
-const NO_WRITER: &str = "no node can write: at least one needs claude, codex or a local model, which stay in the working copy";
+const NO_WRITER: &str =
+    "no node can write: at least one needs claude, codex or a local model, which stay in the working copy";
 
 /// A seat fixed on a node that cannot do the job is an error to correct, not to work around.
 fn check_fixed_seats(s: &Scales, course: Course) -> Result<(), String> {
@@ -189,7 +192,7 @@ pub(crate) mod tests {
 
     fn usual() -> [Node; 3] {
         nodes([
-            Backend::Claude { model: Some("opus".into()) },
+            Backend::Claude { model: Some("opus".into()), caged: false },
             Backend::Codex { model: None },
             Backend::Agy { model: None, caged: true },
         ])
@@ -204,12 +207,14 @@ pub(crate) mod tests {
         nodes: [Node; 3],
         quotas: [Option<Quota>; 3],
         kind: Kind,
+        difficulty: Difficulty,
         cfg: Config,
     }
 
     impl Case {
         fn new(kind: Kind) -> Case {
-            Case { nodes: usual(), quotas: [None; 3], kind, cfg: Config::default() }
+            let (nodes, difficulty) = (usual(), Difficulty::Medium);
+            Case { nodes, quotas: [None; 3], kind, difficulty, cfg: Config::default() }
         }
 
         fn settle(&self, course: Course, size: Size) -> Result<(Crew, Vec<Choice>), String> {
@@ -217,12 +222,13 @@ pub(crate) mod tests {
             let scales = Scales {
                 nodes: &self.nodes,
                 quotas: self.quotas,
+                course,
                 kind: Some(self.kind),
-                difficulty: Difficulty::Medium,
+                difficulty: self.difficulty,
                 cfg: &self.cfg,
                 choir: &choir,
             };
-            settle(&scales, course, size)
+            settle(&scales, size)
         }
 
         fn crew(&self, course: Course, size: Size) -> Crew {
@@ -247,6 +253,20 @@ pub(crate) mod tests {
         assert!(!c.same_family());
         let large = Case::new(Kind::Dev).crew(Course::Create, Size::Large);
         assert_eq!(who(&large.gabriel), Some(Melchior), "work in several parts is planned first");
+    }
+
+    #[test]
+    fn agy_reviews_at_medium_and_audits_as_long_as_the_request_deserves() {
+        let mut case = Case::new(Kind::Dev);
+        case.difficulty = Difficulty::Hard;
+        let efforts = |case: &Case, course| -> Vec<(NodeId, String)> {
+            case.crew(course, Size::Large).raguel.iter().map(|a| (a.id(), a.node.effort.clone())).collect()
+        };
+        let at = |id, effort: &str| (id, effort.to_string());
+        assert_eq!(efforts(&case, Course::Create), [at(Balthasar, "high"), at(Casper, "medium")]);
+        assert_eq!(efforts(&case, Course::Audit)[1], at(Casper, "high"));
+        case.cfg.mission.effort = "high".into();
+        assert_eq!(efforts(&case, Course::Create)[1], at(Casper, "high"), "unless the user says so");
     }
 
     #[test]
@@ -333,9 +353,10 @@ pub(crate) mod tests {
 
         let audit = Case::new(Kind::Sec);
         let c = audit.crew(Course::Audit, Size::Large);
-        assert_eq!(ids(&c.raguel), [Balthasar, Melchior, Casper], "three families, the best at finding bugs first");
+        assert_eq!(ids(&c.raguel), [Melchior, Casper, Balthasar], "three families, whoever accepts to audit first");
         assert_eq!(c.all().count(), 3, "nobody writes in an audit");
-        assert_eq!(audit.crew(Course::Audit, Size::Small).raguel.len(), 2, "somebody must check the findings");
+        let two = audit.crew(Course::Audit, Size::Small).raguel;
+        assert_eq!(ids(&two), [Melchior, Casper], "somebody must check the findings");
         assert_eq!(audit.settle(Course::Audit, Size::Small).unwrap().1[0].job, "audits");
         let mut readers = Case::new(Kind::Sec);
         readers.nodes[0].backend = Backend::Ollama { model: "x".into() };
@@ -366,8 +387,8 @@ pub(crate) mod tests {
 
         let mut only_claude = Case::new(Kind::Dev);
         only_claude.nodes = nodes([
-            Backend::Claude { model: Some("opus".into()) },
-            Backend::Claude { model: Some("haiku".into()) },
+            Backend::Claude { model: Some("opus".into()), caged: false },
+            Backend::Claude { model: Some("haiku".into()), caged: false },
             Backend::Mock,
         ]);
         let crew = only_claude.crew(Course::Create, Size::Large);
@@ -395,12 +416,13 @@ pub(crate) mod tests {
         let scales = Scales {
             nodes: &case.nodes,
             quotas: case.quotas,
+            course: Course::Create,
             kind: Some(case.kind),
             difficulty: Difficulty::Medium,
             cfg: &case.cfg,
             choir: &choir,
         };
-        let (_, choices) = settle(&scales, Course::Create, Size::Normal).unwrap();
+        let (_, choices) = settle(&scales, Size::Normal).unwrap();
         let analysis = Analysis { standing: scales.standing(), choices };
         let lines = analysis.lines(80);
         assert!(lines.iter().all(|l| l.chars().count() <= 80), "{lines:#?}");
@@ -422,21 +444,19 @@ pub(crate) mod tests {
         let mut case = Case::new(Kind::Dev);
         let week = |used| Some(Quota { hours: Some(0), week: Some(used) });
         case.quotas = [left([71; 3])[0], week(15), week(8)];
-        let probe = Probe {
-            programs: ["claude", "codex", "agy"].map(String::from).to_vec(),
-            cage: true,
-            ..Default::default()
-        };
+        let probe =
+            Probe { programs: ["claude", "codex", "agy"].map(String::from).to_vec(), cage: true, ..Default::default() };
         let choir = Choir::assemble(&case.cfg, &probe, &case.nodes);
         let scales = Scales {
             nodes: &case.nodes,
             quotas: case.quotas,
+            course: Course::Create,
             kind: Some(case.kind),
             difficulty: Difficulty::Medium,
             cfg: &case.cfg,
             choir: &choir,
         };
-        let (_, choices) = settle(&scales, Course::Create, Size::Normal).unwrap();
+        let (_, choices) = settle(&scales, Size::Normal).unwrap();
         let table = Analysis { standing: scales.standing(), choices }.lines(110).join("\n");
         for doc in ["README.md", "docs/SKILLS.md"] {
             let text = std::fs::read_to_string(format!("{}/../../{doc}", env!("CARGO_MANIFEST_DIR"))).unwrap();

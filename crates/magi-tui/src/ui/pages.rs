@@ -10,7 +10,7 @@ use magi_angels::Angel;
 use magi_app::view::markdown;
 use magi_app::{AgentRun, Mission, Stage, Tab, dispatch};
 use magi_council::{NodeId, seele};
-use magi_mission::audit::{self, Audit, Found};
+use magi_mission::audit::{self, Audit, Found, Reach};
 use magi_mission::diff::{DiffKind, DiffLine};
 use magi_mission::{FileStat, Issue, Outcome, Severity, Trial};
 use ratatui::Frame;
@@ -331,6 +331,7 @@ fn examined(reports: &[audit::Report], width: usize, out: &mut Lines) {
         let line = vec![
             Span::styled(r.by.name(), bold(node_color(r.by))),
             Span::styled(format!(" {}: ", r.area), fg(TEXT)),
+            Span::styled(if r.reach == Reach::Nothing { "not examined, " } else { "" }, bold(RED)),
             Span::styled(r.covered.clone(), fg(SOFT)),
         ];
         out.extend(wrap(line, width, 2));

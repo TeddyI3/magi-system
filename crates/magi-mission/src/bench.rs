@@ -46,7 +46,8 @@ impl Bench {
             return Outcome::Impossible("cage = true, and bubblewrap does not work here".into());
         }
         let script = format!("{}{command}", self.prelude());
-        match cage::run_in(&self.copy, &[self.copy.join(".git")], &self.loans, self.caged, &script, LIMIT, Some(cancel)) {
+        match cage::run_in(&self.copy, &[self.copy.join(".git")], &self.loans, self.caged, &script, LIMIT, Some(cancel))
+        {
             Ok(o) if o.ok => Outcome::Passed,
             Ok(o) => match cannot_run(&o, &self.copy) {
                 Some(why) => Outcome::Impossible(why),
@@ -224,14 +225,15 @@ fn digest(o: &Output) -> Vec<String> {
     out
 }
 
-/// Do the tests fail now only as they already did? Times and line numbers aside.
+/// Do the tests fail now only as they already did? Times and line numbers aside. A failure
+/// that says nothing is the same only as another one that said nothing.
 pub(crate) fn same_failure(now: &Outcome, before: &Outcome) -> bool {
     let (Outcome::Failed { lines: now, .. }, Outcome::Failed { lines: before, .. }) = (now, before) else {
         return false;
     };
     let plain = |l: &String| l.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
     let before: BTreeSet<String> = before.iter().map(plain).collect();
-    now.iter().map(plain).all(|l| before.contains(&l))
+    now.is_empty() == before.is_empty() && now.iter().map(plain).all(|l| before.contains(&l))
 }
 
 #[cfg(test)]
@@ -261,7 +263,10 @@ mod tests {
         let stop = AtomicBool::new(false);
         let test = "grep -q dep node_modules/dep.js && echo x > node_modules/made && echo x > left.log";
         assert_eq!(bench.run(test, &stop), Outcome::Passed);
-        assert!(copy.0.join("left.log").exists() && !copy.0.join("node_modules").exists(), "the loan ends with the run");
+        assert!(
+            copy.0.join("left.log").exists() && !copy.0.join("node_modules").exists(),
+            "the loan ends with the run"
+        );
         assert!(project.0.join("node_modules/made").exists(), "without a cage it is the project's own folder");
         assert_eq!(Bench::new(&project.0, &copy.0, false).loans.len(), 3, "the empty folders it left are lent again");
         let failed = bench.run("echo 'expected 2'; echo 'fine'; exit 1", &stop);
@@ -295,6 +300,8 @@ mod tests {
         assert!(same_failure(&was("test a FAILED in 3 s"), &was("test a FAILED in 12 s")));
         assert!(!same_failure(&was("test b FAILED"), &was("test a FAILED")));
         assert!(!same_failure(&was("x"), &Outcome::Passed));
+        let silent = Outcome::Failed { lines: Vec::new(), before: false };
+        assert!(!same_failure(&silent, &was("no such file")) && same_failure(&silent, &silent));
     }
 
     #[test]

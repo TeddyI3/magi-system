@@ -2,7 +2,7 @@
 //! without using up quotas. Michael puts the request in a file; Raguel asks for a change
 //! in the first round and approves in the second. What they say is marked as a demo.
 
-use super::audit::{Answer, Report, Verdict as Checked};
+use super::audit::{Answer, Reach, Report, Verdict as Checked};
 use super::plan::{Part, Plan};
 use super::review::{Issue, Review, Severity, Verdict};
 use super::scout::Finding;
@@ -45,18 +45,37 @@ pub(crate) fn fix(dir: &Path) -> Result<Reply, String> {
     Ok(Reply { text: format!("Fixed {FILE} (demo, no model)."), ..Default::default() })
 }
 
+/// In a request: how many fixes the demo's tests want before they pass.
+pub(crate) const STUBBORN: &str = "demo: the tests want fixes ";
+
+/// In a request: with the second fix the demo's tests cannot run any more.
+pub(crate) const LOST: &str = "demo: the tests get lost";
+/// In a request: the demo's tester leaves a file of its own.
+pub(crate) const WRITES_TESTS: &str = "demo: the tester writes a file";
+/// In a request: the demo's reviewer has nothing to ask.
+pub(crate) const CONTENT: &str = "demo: the reviewer approves at once";
+
 /// The command is real, and magi really runs it.
-pub(crate) fn trial(course: Course) -> Trial {
-    let command = if course == Course::Test { "test -d .".to_string() } else { format!("test -s {FILE}") };
-    Trial { command, covered: "that the file is there (demo tester, no model)".into(), ..Default::default() }
+pub(crate) fn trial(dir: &Path, course: Course, brief: &str) -> Result<Trial, String> {
+    if brief.contains(WRITES_TESTS) {
+        std::fs::write(dir.join("test_demo.txt"), "a test\n").map_err(|e| format!("test_demo.txt: {e}"))?;
+    }
+    let fixes = brief.split_once(STUBBORN).and_then(|(_, n)| n.split_whitespace().next()?.parse::<u8>().ok());
+    let command = match (course, fixes) {
+        (Course::Test, _) => "test -d .".to_string(),
+        (_, Some(n)) => format!("test $(grep -c Revised {FILE}) -ge {n}"),
+        _ if brief.contains(LOST) => format!("if test $(grep -c Revised {FILE}) -ge 2; then exit 127; else exit 1; fi"),
+        _ => format!("test -s {FILE}"),
+    };
+    Ok(Trial { command, covered: "that the file is there (demo tester, no model)".into(), ..Default::default() })
 }
 
 fn note(line: Option<u32>, problem: &str) -> Issue {
     Issue { severity: Severity::Low, file: FILE.into(), line, problem: problem.into(), fix: String::new() }
 }
 
-pub(crate) fn review(round: u8) -> Review {
-    if round == 1 {
+pub(crate) fn review(round: u8, brief: &str) -> Review {
+    if round == 1 && !brief.contains(CONTENT) {
         Review {
             verdict: Verdict::Changes,
             summary: "The review note is missing (demo reviewer, no model).".into(),
@@ -73,7 +92,7 @@ pub(crate) fn review(round: u8) -> Review {
 
 pub(crate) fn audit(by: NodeId, area: &str) -> Report {
     let issues = vec![note(Some(area.len() as u32), &format!("demo finding on {area}: no model read the project"))];
-    Report { by, area: area.into(), covered: "nothing (demo auditor, no model)".into(), issues }
+    Report { by, area: area.into(), covered: "nothing (demo auditor, no model)".into(), reach: Reach::Share, issues }
 }
 
 /// The first finding stands, the others are refuted.

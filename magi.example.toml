@@ -77,15 +77,16 @@ backend = "claude:haiku"
 rounds = 2              # rounds of writing, tests and review at most (1 = no fixes)
 effort = "auto"         # reasoning effort of the archangels: METATRON reads how hard the request is;
                         # low, medium, high…: the same for every request (uriel uses a low one)
-timeout_secs = 900      # longest wait for each agent (uriel: 240 at most)
+timeout_secs = 900      # longest wait for each agent (uriel: 240 at most; whoever writes: three times this)
 # dir = "/absolute/path"   # where the copies are made (default: ~/.local/state/magi/missions)
 
 # The archangels: one trade each, the same for every model. "auto" gives an archangel to the
 # most competent node for the request; a name (melchior | balthasar | casper) fixes it.
-# Only claude and codex may write (michael, raphael, remiel): claude runs in restricted mode
-# (no shell, no network, files only inside the copy), codex in its sandbox (writes only inside
-# the copy, no network, but its commands can read files outside). agy writes outside the
-# folder too, so it can only explore, plan and review.
+# Only claude and codex may write (michael, raphael, remiel). claude has a shell, so that it can
+# run what it writes: with your permissions, checked by its automatic mode ([security] cage =
+# true takes the shell away: files only inside the copy, no network). codex works in its sandbox:
+# writes only inside the copy, no network, but its commands can read files outside. agy writes
+# outside the folder too, so it can only explore, plan and review.
 [angels]
 uriel = "auto"     # explores the project; several on a large request, side by side
 gabriel = "auto"   # plans a large request and splits it into parts ([mission] plan: every request)
@@ -124,8 +125,8 @@ quota = true             # ask claude, codex and agy how much of your plans is l
 # What each model is good at, from 0 to 10, and the kinds of request it is best at (the
 # codes of docs/MISSIONS.md; one point more). The built-in values come from the public
 # comparisons of December 2026 (docs/SKILLS.md): correct them with what you see. A key is a
-# family (claude, codex, agy) or a model (claude:opus). explore and test may be left out: they
-# follow plan and code.
+# family (claude, codex, agy) or a model (claude:opus). explore, test and audit may be left out:
+# they follow plan, code and review.
 #
 # [skills.claude]
 # plan = 9
@@ -133,6 +134,7 @@ quota = true             # ask claude, codex and agy how much of your plans is l
 # review = 8
 # explore = 8
 # test = 8
+# audit = 9
 # kinds = ["dev", "ref", "dsn", "doc", "wri", "pln"]
 # good_at = "designing and writing: hard new code, changes across many files, clear explanations"
 #
@@ -142,6 +144,7 @@ quota = true             # ask claude, codex and agy how much of your plans is l
 # review = 9
 # explore = 7
 # test = 9
+# audit = 4                  # it declines most security audits
 # kinds = ["fix", "prf", "tst", "aud", "int", "sec", "cfg", "ops", "aut"]
 # good_at = "finding bugs, tests, scripts and systems work in a terminal"
 #
@@ -151,6 +154,7 @@ quota = true             # ask claude, codex and agy how much of your plans is l
 # review = 7
 # explore = 9
 # test = 6
+# audit = 7
 # kinds = ["res", "lrn", "rev"]
 # good_at = "reading and explaining a project it does not know, with few invented facts"
 
@@ -191,9 +195,10 @@ triggers = [
 # The models' CLIs run in an empty private folder instead of the project: no hooks, CLAUDE.md,
 # AGENTS.md or rules from the repository. magi passes the context itself.
 isolate_cli = true
-# magi acts on the system as any other CLI does: agy and the tests of a mission run with your own
-# permissions. true puts them in a bubblewrap cage (Linux only): disk read-only except the copy, the
-# common key folders hidden, no network for the tests. Without bubblewrap they are then not run.
+# magi acts on the system as any other CLI does: agy, the tests of a mission and the shell of a
+# claude that writes run with your own permissions. true puts agy and the tests in a bubblewrap cage
+# (Linux only): disk read-only except the copy, the common key folders hidden, no network for the
+# tests; claude then writes without a shell. Without bubblewrap agy and the tests are not run.
 cage = false
 
 # Any other CLI. Placeholders in argv: {prompt} {system}. Each one becomes a single argument:
