@@ -3,6 +3,7 @@
 
 use crate::archive::PATCH;
 use crate::audit::Reach;
+use crate::memory;
 use crate::{Audit, Casting, Finding, Issue, Kind, Outcome, Plan, Report, Review, Tokens, Trial};
 use magi_council::NodeId;
 use magi_council::seele::{Alarm, Ruling, routine};
@@ -259,8 +260,12 @@ fn work(s: &mut String, report: Option<&Report>) {
     if !said.is_empty() {
         let _ = writeln!(s, "## Work");
     }
+    // What became a note is told once, among the notes.
+    let noted = report.is_some_and(|r| !r.notes.is_empty());
     for said in said {
-        let _ = writeln!(s, "\n### {} · round {}\n\n{}", said.who(), said.round, said.text.trim());
+        let lines = said.text.trim().lines().filter(|l| !noted || !memory::proposes(l));
+        let text = lines.collect::<Vec<_>>().join("\n");
+        let _ = writeln!(s, "\n### {} · round {}\n\n{}", said.who(), said.round, text.trim());
     }
 }
 

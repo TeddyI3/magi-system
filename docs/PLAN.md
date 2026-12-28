@@ -97,7 +97,7 @@ The most important architectural decision is taken here:
 - [x] Parallel reading (the Uriels, the Raguels)
 - [ ] Several missions at once
 - [ ] Several Michaels at once, each in a copy of its own, for parts that do not touch the same files
-- [x] **Memory between missions**: linked notes in Markdown, one fact each, in the project and for the user; missions propose them, the user takes them or leaves them out, whichever model comes next reads them. Words choose them, not vectors: no model and no index to keep. 28 December 2026
+- [x] **Memory between missions**: linked notes in Markdown, one fact each, in the project and for the user; missions propose them, the user takes them or leaves them out, whichever model comes next reads them. Words choose them, not vectors: no model and no index to keep. Tried with the real CLIs, on a small made-up project: a rule told once, with the first request, was followed in 8 later missions out of 8, and in 6 out of 8 without the notes (VAT rounded the usual way, once by claude and once by codex), at the same cost; a note that was no longer true was taken away; a trap found on the way became a note; none of the 12 later missions proposed a useless one. 28 December 2026
 - [ ] Project context: an index of the repository
 - [ ] MCP client to connect external tools (GitHub, databases, browser)
 - [x] Missions that *write*: only in a worktree outside the project, with `claude -p --restricted` (verified: no reads or writes outside) or `codex --sandbox workspace-write` without `/tmp`; agy excluded because it writes outside too

@@ -315,6 +315,7 @@ printf '%s' "{$say}""#,
 
     let said = mission("a\n");
     assert!(said.contains("## Notes") && said.contains("- new `one-a-line`: One number a line"), "{said}");
+    assert!(!said.contains("note: one-a-line"), "told once: {said}");
     assert_eq!(
         std::fs::read_to_string(&note).unwrap(),
         "One number a line, since the scale reads it so. See [[scale]].\n"
