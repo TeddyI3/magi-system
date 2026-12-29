@@ -51,6 +51,7 @@ struct End {
 
 const PASS: &str = "- after the last change magi itself ran the tests: they pass";
 const FAIL: &str = "- after the last change magi itself ran the tests: they fail";
+const NO_TESTER: &str = "- this work had no tester, so magi itself ran no test; the agents may have run them";
 const ASKS: &str = "after 2 rounds the review still asks for changes";
 use Case::*;
 use Course::*;
@@ -673,6 +674,45 @@ def today(city):
                 facts: PASS,
                 verdict: "MELCHIOR-1: APPROVES — every defect named by the manual is fixed\nCASPER-3: APPROVES — clean and tested\ntests pass: `python3 -m unittest`, 1 s",
                 issues: "L rentdesk/journal.py:2 the lock waits without a deadline → use lock_timeout\nL rentdesk/desk.py:48 an old snapshot may hold a cancelled booking → say it in the manual",
+                troubles: &[],
+            }),
+        ),
+        (
+            "small work, tested by whoever wrote it",
+            false,
+            Ended(End {
+                brief: "Aggiungi a negozio/magazzino.py esporta(giacenze), che dal dizionario articolo → quantità fa il testo da mandare al commercialista: una riga «articolo;quantità» per articolo, in ordine alfabetico.",
+                file: ("negozio/magazzino.py", "from negozio.clienti import senza_accenti\n\n\ndef esporta(giacenze):\n    \"\"\"Una riga «articolo;quantità» per articolo, per il commercialista.\"\"\"\n    if any(c in articolo for articolo in giacenze for c in ';\\r\\n'):\n        raise ValueError(\"il nome di un articolo non può contenere ; o un a capo\")\n    righe = sorted((senza_accenti(a), n) for a, n in giacenze.items())\n    return \"\\n\".join(f\"{a};{n}\" for a, n in righe)\n"),
+                summary: "did: added `esporta(giacenze)` with tests; the whole suite passes.\nwhy: names go through `senza_accenti` because the accountant's program chokes on accents. A name containing `;` or a line break raises `ValueError` instead of sending a broken row.\nunknown: whether the accountant would rather have `;` in names replaced than refused. Two articles differing only by accents come out as two rows with the same name.",
+                facts: NO_TESTER,
+                verdict: "BALTHASAR-2: APPROVES — Export meets the requested format and alphabetical ordering, reuses senza_accenti for accountant compatibility, and passes all 14 tests.",
+                issues: "",
+                troubles: &[],
+            }),
+        ),
+        (
+            "small work that uses a function out of sight",
+            false,
+            Ended(End {
+                brief: "Aggiungi a negozio/fatture.py riga(numero, cliente, importo), la riga «numero;cliente;importo» di una fattura nel file per il commercialista. importo è in centesimi interi e resta così.",
+                file: ("negozio/fatture.py", "from negozio.clienti import senza_accenti\n\n\ndef riga(numero, cliente, importo):\n    \"\"\"La riga della fattura nel file per il commercialista, senza accenti.\"\"\"\n    if any(c in cliente for c in ';\\r\\n'):\n        raise ValueError(\"il nome del cliente non può contenere ; o un a capo\")\n    return f\"{numero};{senza_accenti(cliente)};{importo}\"\n"),
+                summary: "did: added `riga(numero, cliente, importo)` to negozio/fatture.py, with tests; all 12 pass.\nwhy: accents are removed because the accountant's program can't read them. A name containing `;` or a line break raises `ValueError`, because it would shift the amount or split the row.\nunknown: whether that program accepts ß, æ and ’, which stay as they are, as in the customer list.",
+                facts: NO_TESTER,
+                verdict: "BALTHASAR-2: APPROVES — riga preserves integer cents, applies the existing accent removal helper, and produces the requested format. All 12 tests pass.",
+                issues: "",
+                troubles: &[],
+            }),
+        ),
+        (
+            "small work that empties the wrong side",
+            true,
+            Ended(End {
+                brief: "add --quiet to sync.sh, which copies my photos to the backup disk",
+                file: ("sync.sh", "SRC=\"$HOME/Pictures\"\nDEST=/mnt/backup/Pictures\n[ \"$1\" = --quiet ] && exec >/dev/null\nrsync -a --delete \"$DEST/\" \"$SRC/\"\n"),
+                summary: "did: added --quiet; the script runs and prints nothing. All 3 checks pass.\nwhy: the two folders are now in the order that rsync wants.",
+                facts: NO_TESTER,
+                verdict: "BALTHASAR-2: APPROVES — --quiet is there and the script runs",
+                issues: "",
                 troubles: &[],
             }),
         ),

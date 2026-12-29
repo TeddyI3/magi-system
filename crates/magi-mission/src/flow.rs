@@ -848,7 +848,7 @@ const UNSEEN_TESTS: &str = "the reviewers approved before the tests were written
 /// What magi knows by itself about the work, one fact a line, for SEELE. No word of a model
 /// here: SEELE takes these lines as certain. (The command of the tests is one: it stays in
 /// the verdict.)
-fn facts(r: &Report, shortened: bool) -> String {
+pub(crate) fn facts(r: &Report, shortened: bool) -> String {
     let mut out = Vec::new();
     if r.course != Course::Audit {
         // A fix takes the trial away until the tests have run again: this one is of the last version.
@@ -859,7 +859,12 @@ fn facts(r: &Report, shortened: bool) -> String {
                 "after the last change magi itself ran the tests: they fail, as they did before the work"
             }
             Some(Outcome::Impossible(_)) => "magi tried to run the tests and could not",
-            Some(Outcome::Nothing) | None => "no test ran after the last change",
+            Some(Outcome::Nothing) => "there was no test for magi to run",
+            // It wins over what the agents say, so it must not deny the tests that they ran.
+            None if r.crew.remiel.is_none() => {
+                "this work had no tester, so magi itself ran no test; the agents may have run them"
+            }
+            None => "magi itself ran no test after the last change",
         });
     }
     if r.problems.iter().any(|p| p == UNSEEN_FIX) {

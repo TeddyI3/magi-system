@@ -595,6 +595,26 @@ pub(crate) mod tests {
         assert_eq!(mission(&team), None, "nobody asked for notes");
     }
 
+    /// SEELE takes these lines as certain: they say what magi did, and do not deny the tests that
+    /// the agents say they ran.
+    #[test]
+    fn seele_is_told_only_what_magi_knows_of_the_tests() {
+        let told = |team: &Team| {
+            let (mut report, worktree, _, _, _project, _state) = demo_with(&Brief::plain("write a note"), team);
+            let ended = flow::facts(&report, false);
+            report.trial = None;
+            worktree.remove().unwrap();
+            (ended, flow::facts(&report, false))
+        };
+        let mut team = demo_team();
+        let (passed, after_a_fix) = told(&team);
+        assert!(passed.contains("magi itself ran the tests: they pass"), "{passed}");
+        assert!(after_a_fix.contains("magi itself ran no test after the last change"), "{after_a_fix}");
+        team.cfg.angels.tests = false;
+        let (small, _) = told(&team);
+        assert!(small.contains("had no tester") && small.contains("the agents may have run them"), "{small}");
+    }
+
     /// The rounds are over and the tests fail: one more fix, kept only if it works.
     #[test]
     fn tests_that_fail_at_the_end_get_a_last_fix() {

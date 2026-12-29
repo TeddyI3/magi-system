@@ -228,7 +228,7 @@ for the purpose.
 | crates | 1 | 9 → 11 with the missions → 12 with the archangels |
 | source files | 10 | 43 → 98 (plus 3 integration test files) |
 | largest file | 918 lines (`app.rs`) | about 850 lines (`magi-config/src/lib.rs`), 700 without its tests |
-| tests | 20 | 89 → 374 |
+| tests | 20 | 89 → 375 |
 | clippy warnings | 0 | 0 (tests included) |
 
 **With the missions.** git left `magi-shell` (which now only runs the user's commands) and became

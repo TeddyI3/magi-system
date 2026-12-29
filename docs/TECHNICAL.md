@@ -416,7 +416,7 @@ Needed: Linux or macOS, git and at least one CLI (claude or codex, for missions 
 
 ```sh
 cargo install --path crates/magi --locked      # ~/.cargo/bin/magi
-cargo test --workspace --locked                # 374 tests, no model called
+cargo test --workspace --locked                # 375 tests, no model called
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo run --release -p magi --example local_trial -- ollama:magi-seele 3 1 off seele   # measures a local model
 ```
