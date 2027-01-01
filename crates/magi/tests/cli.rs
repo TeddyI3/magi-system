@@ -222,11 +222,10 @@ fn refusing_claude() -> PrivateDir {
     bin
 }
 
-#[test]
-fn a_safety_refusal_is_explained_and_leaves_nothing_behind() {
-    let (home, repo, bin) = (PrivateDir::new().unwrap(), git_repo(), refusing_claude());
-    std::fs::write(home.file("magi.toml"), ALL_MOCK.replacen("\"mock\"", "\"claude\"", 1)).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_magi"))
+fn refused_mission(home: &PrivateDir, repo: &PrivateDir, config: &str) -> Output {
+    let bin = refusing_claude();
+    std::fs::write(home.file("magi.toml"), config.replacen("\"mock\"", "\"claude\"", 1)).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_magi"))
         .args(["--mission", "write a note"])
         .current_dir(repo.path())
         .env("HOME", home.path())
@@ -235,7 +234,31 @@ fn a_safety_refusal_is_explained_and_leaves_nothing_behind() {
         .env_remove("XDG_STATE_HOME")
         .stdin(Stdio::null())
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn a_local_writer_takes_over_a_provider_refusal_in_the_copy() {
+    let (home, repo) = (PrivateDir::new().unwrap(), git_repo());
+    let config = ALL_MOCK.replace(
+        "[seele]\nbackends = [\"mock\"]",
+        r#"[seele]
+backends = ["cmd:local"]
+[commands.local]
+argv = ["printf", "=== FILE: note.md\nhello\n=== END\nDone."]
+local = true"#,
+    );
+    let out = refused_mission(&home, &repo, &config);
+    let progress = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{progress}");
+    assert!(stdout(&out).contains("written: note.md"), "{}\n{progress}", stdout(&out));
+    assert!(!repo.file("note.md").exists());
+}
+
+#[test]
+fn a_safety_refusal_is_explained_and_leaves_nothing_behind() {
+    let (home, repo) = (PrivateDir::new().unwrap(), git_repo());
+    let out = refused_mission(&home, &repo, ALL_MOCK);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
     assert!(err.contains("safety filters") && err.contains("safeguards flagged this session"), "{err}");

@@ -374,7 +374,7 @@ impl App {
     }
 }
 
-/// After a refusal. Another node is the user's choice: magi never goes around one by itself.
+/// Advice when a refusal remains unresolved after any local handoff.
 fn advice(m: &Mission) -> String {
     match m.agents.iter().rev().find(|a| a.error.is_some()) {
         Some(a) => format!(

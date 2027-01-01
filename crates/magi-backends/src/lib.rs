@@ -124,9 +124,7 @@ pub enum Workdir<'a> {
 /// How the error starts when the provider stops a request because of its content.
 const REFUSED: &str = "request stopped by the model's safety filters";
 
-/// Does the error come from the provider's safety filters (often a false
-/// positive)? It is not a failure: repeating the same request is useless. magi does
-/// not pass it to another model by itself: it tells the user, who decides.
+/// Explicit provider refusal. Only a local stand-in may retry it.
 pub fn refused(error: &str) -> bool {
     error.contains(REFUSED)
 }

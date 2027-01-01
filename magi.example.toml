@@ -158,9 +158,8 @@ backends = ["local", "claude:haiku", "codex", "agy", "mock"]
 #   0 missed vetoes and 0 invalid replies.
 effort = "low"
 on_unavailable = "ask"   # if SEELE does not answer: "ask" asks you, "allow" lets it pass
-stand_in = true          # an archangel's CLI fails (quota, time, error): SEELE's local model does
-                         # its work, reading, writing and running in a cage without network.
-                         # Never when a provider refuses the request for its content.
+stand_in = true          # Local SEELE takes over CLI failures and explicit provider refusals.
+                         # Excludes web searches and user cancellations.
 stand_in_chars = 36000   # prompt it reads when standing in; raise it with num_ctx in its Modelfile
 triggers = [
   "approved_risky",    # the council approves a risky command

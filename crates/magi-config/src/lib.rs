@@ -466,8 +466,7 @@ pub struct SeeleConfig {
     pub effort: String,
     pub on_unavailable: OnUnavailable,
     pub triggers: Vec<Trigger>,
-    /// When an archangel's CLI fails for a technical reason (quota, time, error), SEELE's
-    /// local model does its work. Never for a refusal on content, and only with a local model.
+    /// Allow local SEELE to take over CLI failures and explicit provider refusals.
     pub stand_in: bool,
     /// How many characters of prompt the local model reads when it stands in (its
     /// context, `num_ctx`, holds the reply too: about 36,000 for 16,384 tokens).

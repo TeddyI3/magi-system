@@ -228,8 +228,9 @@ Who answers is computed as for a mission, for where the answer is:
 - **on the web**: the node gets the question alone. No file, no path, nothing of what is on the screen.
 
 Secrets are redacted for a cloud model. If there are any in the question or on the screen and SEELE is local, SEELE
-answers, with nothing leaving the machine. A CLI that fails gives way to another node, once; a refusal goes back to
-the user. A command found in the answer goes on the command line with Tab, and is never run by itself.
+answers, with nothing leaving the machine. On failure, a local SEELE gets the first retry unless the request needs the web.
+Without a local stand-in, another node can retry a technical error once. Explicit refusals stay local.
+A command found in the answer goes on the command line with Tab, and is never run by itself.
 
 ### A mission
 
@@ -298,10 +299,10 @@ What happens between one phase and the next is code too (`magi-mission/src/steer
 
 ### The stand-in
 
-If the CLI of an archangel fails for a technical reason (quota, time, error) and SEELE runs on a local model,
-that model does the piece of work. It has no tools, so magi puts the files in its prompt, writes the files it returns and runs its
-commands in a cage. It never steps in when a provider **refused** a request for its content: magi tells the
-user, who decides. That a stand-in was needed is reported as trouble.
+When an archangel's CLI fails or explicitly refuses a request, SEELE's local model can take over
+the call. Set `[seele] stand_in = false` to disable it. The model has no tools, so magi puts files
+in its prompt, writes the files it returns and runs its commands in a cage. The mission records
+the reason for the handoff as trouble. User cancellations and web searches remain excluded.
 
 ### The project's memory
 

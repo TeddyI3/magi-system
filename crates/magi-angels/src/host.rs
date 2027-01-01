@@ -40,7 +40,7 @@ pub enum AgentEvent {
         /// What its calls cost.
         tokens: Tokens,
     },
-    /// The agent's CLI failed for a technical reason: SEELE's local model does its work.
+    /// The CLI failed or refused the request and a local model is taking over.
     StoodIn {
         angel: Angel,
         node: NodeId,
@@ -153,7 +153,10 @@ impl<'a> Host<'a> {
         let first = self.call_own(agent, order);
         // The local model has no web: nobody stands in for whoever goes there.
         let (Err(error), Some(local), false) = (&first, &self.stand_in, agent.abroad) else { return first };
-        if self.cancelled() || !StandIn::may_take_over(error) || agent.node.backend.label() == local.label() {
+        if self.cancelled()
+            || !StandIn::may_take_over(error)
+            || (agent.node.backend.place() == Place::Local && agent.node.backend.label() == local.label())
+        {
             return first;
         }
         (self.emit)(AgentEvent::StoodIn {

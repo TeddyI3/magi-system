@@ -7,8 +7,8 @@
 //!   that usually hold credentials. On the web: it gets the question, and nothing else of
 //!   this machine.
 //! - With secrets in the question or on the screen, a SEELE that runs here answers.
-//! - A CLI that fails gives way to another node, once, and then to SEELE's local model. A
-//!   refusal goes back to the user: nobody else is asked.
+//! - Local SEELE gets the first retry. Without it, only technical failures may
+//!   go to another node.
 
 use crate::goal::{self, Step};
 use crate::{Team, mock, tree};
@@ -195,29 +195,43 @@ impl<'a> Desk<'a> {
             let why = format!("{secrets} secrets in what it would read: nothing leaves this machine");
             return self.here(job, why);
         }
-        let first = answerer(entry, &t.nodes, &t.cfg, &t.choir, self.q.quotas, None)?;
-        let failed = match self.ask(job, &first.0, first.1) {
-            Err(e) if StandIn::may_take_over(&e) => e,
-            done => return self.stopped(done),
+        // A local model cannot verify an answer on the web.
+        let local = t.cfg.seele.stand_in && t.seele.is_local() && !entry.web;
+        let (first, failed) = match answerer(entry, &t.nodes, &t.cfg, &t.choir, self.q.quotas, None) {
+            Ok((agent, why)) => match self.ask(job, &agent, why) {
+                Err(e) if StandIn::may_take_over(&e) => (agent, e),
+                done => return self.stopped(done),
+            },
+            Err(e) if local => return self.take_over(job, e),
+            Err(e) => return Err(e),
         };
         self.check_stop()?;
+        let backend = &first.node.backend;
+        let failed = if local && (backend.place() != Place::Local || backend.label() != t.seele.backend.label()) {
+            match self.take_over(job, failed) {
+                Err(e) if StandIn::may_take_over(&e) => e,
+                done => return self.stopped(done),
+            }
+        } else {
+            failed
+        };
+        self.check_stop()?;
+        // Never forward a provider refusal to a different cloud service.
+        if magi_backends::refused(&failed) {
+            return Err(failed);
+        }
         // Its plan may have run out: the others are weighed on what is left now.
         let quotas = if t.cfg.metatron.quota { plans(&t.nodes, self.cancel) } else { [None; 3] };
         self.check_stop()?;
-        let failed = match answerer(entry, &t.nodes, &t.cfg, &t.choir, quotas, Some(&first.0)) {
-            Ok((second, why)) => match self.ask(job, &second, why) {
-                Err(e) if StandIn::may_take_over(&e) => format!("{failed}; {e}"),
-                done => return self.stopped(done),
-            },
-            Err(_) => failed,
-        };
-        self.check_stop()?;
-        // The local model has no web, and what it says of the world from memory is no answer.
-        let stands_in = t.cfg.seele.stand_in && t.seele.is_local() && !entry.web;
-        if !stands_in {
-            return Err(failed);
+        match answerer(entry, &t.nodes, &t.cfg, &t.choir, quotas, Some(&first)) {
+            Ok((second, why)) => self.stopped(self.ask(job, &second, why).map_err(|e| format!("{failed}; {e}"))),
+            Err(_) => Err(failed),
         }
-        let done = self.here(job, format!("in place of who failed ({})", text::one_line(&failed, 160)));
+    }
+
+    fn take_over<T>(&self, job: &Job<T>, failed: String) -> Result<Told<T>, String> {
+        self.check_stop()?;
+        let done = self.here(job, format!("local retry ({})", text::one_line(&failed, 160)));
         self.stopped(done.map_err(|e| format!("{failed}; {e}")))
     }
 
@@ -633,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_goes_to_another_node_and_a_refusal_to_the_user() {
+    fn a_failure_without_local_seele_goes_to_another_node() {
         let (project, state) = (repo(), TempDir::new());
         let mut t = team(&state);
         t.cfg.metatron.quota = false;
@@ -657,8 +671,53 @@ mod tests {
         assert_eq!(sent.into_inner().len(), 2, "one more try, by somebody else");
         assert!(told.from.why.starts_with("in place of "), "{}", told.from.why);
 
+        // An unavailable local model still leaves the other plan for technical errors.
+        t.seele.backend = acting(&state, "cat >/dev/null; exit 2");
+        let sent = RefCell::new(Vec::new());
+        let told = answer(&q, &t, &AtomicBool::new(false), &|s| sent.borrow_mut().push(s.by)).unwrap();
+        assert_eq!(told.what.trim(), "here it is");
+        assert_eq!(
+            sent.into_inner(),
+            [Responder::Node(NodeId::Melchior), Responder::Seele, Responder::Node(NodeId::Balthasar)]
+        );
+
         let stopped = answer(&q, &t, &AtomicBool::new(true), &|_| {}).unwrap_err();
         assert_eq!((stopped.as_str(), copies(&state)), (STOPPED, 0));
+    }
+
+    #[test]
+    fn local_seele_gets_the_first_failure_and_never_relays_a_refusal() {
+        let (project, state) = (repo(), TempDir::new());
+        let mut t = team(&state);
+        t.cfg.metatron.quota = false;
+        t.cfg.angels.uriel = Seat::Melchior;
+        t.seele.backend = acting(&state, "cat >/dev/null; echo local");
+        let asked = ("why?", "", project.0.as_path());
+        for reason in ["quota", "request stopped by the model's safety filters"] {
+            t.nodes[0].backend = cloud(acting(&state, &format!(r#"cat >/dev/null; echo "{reason}" >&2; exit 1"#)));
+            if let Backend::Cmd { name, .. } = &mut t.nodes[0].backend {
+                *name = "frontier".into();
+            }
+            let heard = put(answer, asked, &t);
+            let told = heard.told.unwrap();
+            assert_eq!(heard.sent.len(), 2);
+            assert_eq!((told.from.by, told.what.trim()), (Responder::Seele, "local"));
+            assert!(told.from.why.contains(reason), "{}", told.from.why);
+        }
+        t.seele.backend = acting(&state, "cat >/dev/null; exit 2");
+        let heard = put(answer, asked, &t);
+        assert!(magi_backends::refused(&heard.told.unwrap_err()));
+        assert_eq!(heard.sent.len(), 2);
+
+        t.cfg.seele.stand_in = false;
+        let heard = put(answer, asked, &t);
+        assert!(magi_backends::refused(&heard.told.unwrap_err()));
+        assert_eq!(heard.sent.len(), 1);
+        t.cfg.seele.stand_in = true;
+        t.seele.backend = cloud(t.seele.backend);
+        let heard = put(answer, asked, &t);
+        assert!(magi_backends::refused(&heard.told.unwrap_err()));
+        assert_eq!(heard.sent.len(), 1);
     }
 
     #[test]

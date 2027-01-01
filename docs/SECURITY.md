@@ -197,7 +197,8 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
   network (own namespace, only the loopback), disk read-only except the copy and a private temporary
   folder, the copy's `.git` file read-only, the usual key folders hidden; at most 8 commands, 2
   minutes each. The cage limits writes, not reads: a command can read files outside the project that
-  are not hidden. It never stands in when a provider refused the request for its content.
+  are not hidden. With `stand_in = true` (the default), a provider refusal can also trigger
+  local processing. The same review and application rules apply.
 - **An approved `MAGI.md` speaks with the user's voice.** Every archangel reads it as part of the
   request, not as fenced data. That is why it needs `:guide approve`, bound to its SHA-256: a guide
   that changes, or the one of another repository, is not used until it is approved again. A symbolic

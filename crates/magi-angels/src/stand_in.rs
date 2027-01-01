@@ -1,7 +1,5 @@
-//! SEELE's local model standing in for an archangel whose frontier CLI failed for a
-//! technical reason: out of quota, no reply in time, not available, an error, a prompt
-//! it could not take. Never when the provider refused the request for its content
-//! (`magi_backends::refused`): that goes back to the user, who decides.
+//! SEELE's local model can take over a failed CLI call, including an explicit
+//! provider refusal. A user cancellation always stops the work.
 //!
 //! A local model has no tools, so magi does the work of the tools around it:
 //! - reading: the files the order names are put in the prompt, as far as the budget goes;
@@ -11,7 +9,7 @@
 //!   the copy can change; their output is part of the reply.
 
 use crate::host::Order;
-use magi_backends::{Backend, Call, Reply, Tools, Workdir, cage};
+use magi_backends::{Backend, Call, Place, Reply, Tools, Workdir, cage};
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -52,9 +50,10 @@ const WRITING: &str = "You have no tools: magi changes the files for you. To cre
      Paths are relative to the project. After the blocks, write your summary.";
 
 impl StandIn {
-    /// Does the error allow a stand-in? Not a refusal for content, not a cancellation.
+    /// Provider failures are eligible. User interruptions are final.
     pub fn may_take_over(error: &str) -> bool {
-        !magi_backends::refused(error) && !error.contains("interrupted") && !error.contains("cancelled")
+        let error = error.to_ascii_lowercase();
+        !["interrupted", "cancelled", "canceled"].iter().any(|stop| error.contains(stop))
     }
 
     /// The model's label, for the activity: `ollama magi-seele`.
@@ -72,6 +71,9 @@ impl StandIn {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<Reply, String> {
+        if self.backend.place() != Place::Local {
+            return Err("SEELE needs a local model to stand in".into());
+        }
         let (system, user, schema) = (order.system, order.user, order.schema);
         let rules = if writes { WRITING } else { READING };
         let system = format!("{system}\n\n{rules}");
@@ -382,10 +384,12 @@ mod tests {
     }
 
     #[test]
-    fn refusals_are_not_taken_over() {
+    fn provider_blocks_allow_takeover_but_user_stops_do_not() {
         assert!(StandIn::may_take_over("claude: You've hit your 5-hour limit"));
         assert!(StandIn::may_take_over("agy: starting bwrap: Argument list too long"));
-        assert!(!StandIn::may_take_over("claude: request stopped by the model's safety filters"));
+        assert!(StandIn::may_take_over("claude: request stopped by the model's safety filters"));
         assert!(!StandIn::may_take_over("codex: interrupted"));
+        assert!(!StandIn::may_take_over("Canceled"));
+        assert!(!StandIn::may_take_over("cancelled"));
     }
 }
