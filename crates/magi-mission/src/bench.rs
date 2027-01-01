@@ -290,15 +290,43 @@ fn digest(o: &Output) -> Vec<String> {
     out
 }
 
+/// Ignore familiar runner timings and source locations. Test names, counts, exit
+/// codes and the values in assertions all need their digits.
+fn diagnostic(line: &str) -> String {
+    let mut out = Vec::new();
+    let mut words = line.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        if out.last() == Some(&"in") {
+            let time = word.trim_end_matches([',', ';', ')']);
+            let unit = time.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+            let is_unit = |s: &str| matches!(s, "s" | "ms" | "seconds");
+            if unit.len() < time.len()
+                && (is_unit(unit) || (unit.is_empty() && words.next_if(|s| is_unit(s)).is_some()))
+            {
+                out.push("<time>");
+                continue;
+            }
+        }
+        if let Some((path, position)) = word.split_once(':')
+            && path.rsplit_once('.').is_some_and(|(_, ext)| ext.starts_with(|c: char| c.is_ascii_alphabetic()))
+            && position.trim_end_matches(':').split(':').all(|n| n.parse::<u32>().is_ok())
+        {
+            out.push(path);
+        } else {
+            out.push(word);
+        }
+    }
+    out.join(" ")
+}
+
 /// Do the tests fail now only as they already did? Times and line numbers aside. A failure
 /// that says nothing is the same only as another one that said nothing.
 pub(crate) fn same_failure(now: &Outcome, before: &Outcome) -> bool {
     let (Outcome::Failed { lines: now, .. }, Outcome::Failed { lines: before, .. }) = (now, before) else {
         return false;
     };
-    let plain = |l: &String| l.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
-    let before: BTreeSet<String> = before.iter().map(plain).collect();
-    now.is_empty() == before.is_empty() && now.iter().map(plain).all(|l| before.contains(&l))
+    let before: BTreeSet<String> = before.iter().map(|l| diagnostic(l)).collect();
+    now.is_empty() == before.is_empty() && now.iter().all(|l| before.contains(&diagnostic(l)))
 }
 
 #[cfg(test)]
@@ -326,14 +354,16 @@ mod tests {
             return;
         }
         let stop = AtomicBool::new(false);
-        let test = "grep -q dep node_modules/dep.js && echo x > node_modules/made && echo x > left.log";
+        let test = "grep -q dep node_modules/dep.js && echo x > node_modules/dep.js && \
+                    echo x > node_modules/made && echo x > left.log";
         assert_eq!(bench.run(test, &stop), Outcome::Passed);
         assert!(
             copy.0.join("left.log").exists() && !copy.0.join("node_modules").exists(),
             "the loan ends with the run"
         );
-        assert!(project.0.join("node_modules/made").exists(), "without a cage it is the project's own folder");
-        assert_eq!(Bench::new(&project.0, &copy.0, false).loans.len(), 3, "the empty folders it left are lent again");
+        assert_eq!(std::fs::read_to_string(project.0.join("node_modules/dep.js")).unwrap(), "dep");
+        assert!(!project.0.join("node_modules/made").exists());
+        assert_eq!(Bench::new(&project.0, &copy.0, false).loans.len(), 3);
         let failed = bench.run("echo 'expected 2'; echo 'fine'; exit 1", &stop);
         assert_eq!(failed, Outcome::Failed { lines: vec!["expected 2".into(), "fine".into()], before: false });
         let missing = bench.run("no-such-runner-magi --all", &stop);
@@ -367,6 +397,21 @@ mod tests {
         assert!(!same_failure(&was("x"), &Outcome::Passed));
         let silent = Outcome::Failed { lines: Vec::new(), before: false };
         assert!(!same_failure(&silent, &was("no such file")) && same_failure(&silent, &silent));
+    }
+
+    #[test]
+    fn new_failures_stay_new_when_only_digits_differ() {
+        let failed = |line: &str| Outcome::Failed { lines: vec![line.into()], before: false };
+        let old = failed("test_1 FAILED src/lib2.rs:12:8: expected 2 got 3 in 0.75s");
+        let now = "test_1 FAILED src/lib2.rs:23:1: expected 2 got 3 in 128ms";
+        assert!(same_failure(&failed(now), &old));
+        for (from, to) in
+            [("test_1", "test_2"), ("lib2.rs", "lib3.rs"), ("expected 2", "expected 9"), ("got 3", "got 5")]
+        {
+            assert!(!same_failure(&failed(&now.replace(from, to)), &old), "{to}");
+        }
+        assert!(!same_failure(&failed("2 failed"), &failed("1 failed")));
+        assert!(!same_failure(&failed("exit 101"), &failed("exit 1")));
     }
 
     #[test]

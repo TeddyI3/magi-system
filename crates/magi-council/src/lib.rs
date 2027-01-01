@@ -145,7 +145,8 @@ pub enum Outcome {
 }
 
 pub fn decide(votes: &[Vote], class: RiskClass) -> Outcome {
-    let n = votes.len();
+    // Missing votes never lower the quorum.
+    let n = NodeId::ALL.len();
     let yes = votes.iter().filter(|v| v.verdict == Verdict::Approve).count();
     let no = votes.iter().filter(|v| v.verdict == Verdict::Deny).count();
     match class {
@@ -178,6 +179,9 @@ mod tests {
         use Verdict::*;
         let irr = RiskClass::Irreversible;
         let des = RiskClass::Destructive;
+        assert_eq!(decide(&[], irr), Outcome::Conditional);
+        assert_eq!(decide(&[v(Approve)], des), Outcome::Conditional);
+        assert_eq!(decide(&[v(Approve), v(Approve)], irr), Outcome::Conditional);
         assert_eq!(decide(&[v(Approve), v(Approve), v(Approve)], irr), Outcome::Approved);
         assert_eq!(decide(&[v(Approve), v(Approve), v(Conditional)], irr), Outcome::Conditional);
         assert_eq!(decide(&[v(Approve), v(Deny), v(Approve)], irr), Outcome::Blocked);

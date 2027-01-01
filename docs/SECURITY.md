@@ -221,11 +221,10 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
   are not hidden. With `stand_in = true` (the default), a provider refusal can also trigger
   local processing. The same review and application rules apply.
 - **An approved `MAGI.md` speaks with the user's voice.** Every archangel reads it as part of the
-  request, not as fenced data. That is why it needs `:guide approve`, bound to its SHA-256: a guide
-  that changes, or the one of another repository, is not used until it is approved again. A symbolic
-  link as `MAGI.md` is refused. The files it imports (`@path`, at most 16, inside the repository, no
-  links) are *not* part of the approval: an approved guide that imports a file whose content someone
-  else controls passes that content on.
+  request. The approval recorded by `:guide approve` covers the guide and the resolved text of its
+  `@path` imports (up to 16). Changing either or supplying a missing import requires a fresh approval.
+  Guides with import directives approved before this change need approval again. A symbolic link
+  as `MAGI.md` is refused.
 - **The copy now has the uncommitted files.** Before, a new file never reached the models unless it
   was committed; now every file git does not ignore does, except names that usually hold credentials
   (`.env`, `*.pem`, `*.key`, `id_rsa`…, `router::secret_file`). A secret in a file with another name

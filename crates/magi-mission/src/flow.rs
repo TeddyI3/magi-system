@@ -230,12 +230,15 @@ impl Flow<'_> {
             self.check_stop()?;
             if round == 1 {
                 self.write(r, 0)?;
-            } else if let Err(e) = self.fix(r, round, "") {
-                self.check_stop()?;
-                // Half a fix is nobody's work: the copy goes back to what was reviewed.
-                seen.as_ref().map_or(Ok(()), |mark| self.wt.rewind(mark))?;
-                r.problems.push(format!("the fix failed ({e}): the rulings are from the previous round"));
-                break;
+            } else {
+                // Unlike `seen`, this includes tests Remiel wrote while the reviewers read their copy.
+                let before = self.wt.mark()?;
+                if let Err(e) = self.fix(r, round, "") {
+                    self.check_stop()?;
+                    self.wt.rewind(&before)?;
+                    r.problems.push(format!("the fix failed ({e}) and was left out: the previous round stands"));
+                    break;
+                }
             }
             self.check_stop()?;
             r.rounds = round;

@@ -67,6 +67,14 @@ pub fn branch(cwd: &Path) -> Option<String> {
     run(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).ok().map(|s| text::one_line(&s, 80))
 }
 
+/// Exact reference for scoping remembered work. A detached checkout is its own scope.
+pub fn revision(cwd: &Path) -> Option<(String, String)> {
+    let commit = run(cwd, &["rev-parse", "--verify", "HEAD^{commit}"]).ok()?.trim().to_owned();
+    let branch =
+        run(cwd, &["symbolic-ref", "--quiet", "HEAD"]).map(|s| s.trim().to_owned()).unwrap_or_else(|_| commit.clone());
+    Some((branch, commit))
+}
+
 pub fn status(cwd: &Path) -> String {
     run(cwd, &["status", "-sb", "--ahead-behind"])
         .map(|s| text::clean(&s).lines().take(25).collect::<Vec<_>>().join("\n"))
@@ -200,6 +208,15 @@ mod tests {
         plain_git(&empty.0, &["init", "-q"]);
         assert!(init(&empty.0, &|_| true).unwrap(), "a repository without commits gets one");
         assert_eq!(plain_git(&empty.0, &["rev-list", "--count", "HEAD"]).trim(), "1");
+    }
+
+    #[test]
+    fn revision_distinguishes_a_branch_from_a_detached_checkout() {
+        let repo = repo_with(&[("a.txt", b"a\n")]);
+        let head = plain_git(&repo.0, &["rev-parse", "HEAD"]).trim().to_owned();
+        assert_eq!(revision(&repo.0), Some(("refs/heads/main".into(), head.clone())));
+        plain_git(&repo.0, &["checkout", "--detach", "-q"]);
+        assert_eq!(revision(&repo.0), Some((head.clone(), head)));
     }
 
     #[test]

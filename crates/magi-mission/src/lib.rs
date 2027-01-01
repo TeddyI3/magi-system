@@ -745,6 +745,38 @@ pub(crate) mod tests {
         assert!(small.contains("had no tester") && small.contains("the agents may have run them"), "{small}");
     }
 
+    #[test]
+    fn a_failed_fix_leaves_only_the_previous_work_and_its_notes() {
+        let (project, state) = (repo(), TempDir::new());
+        let wt = prepare(&project.0, &state.0).unwrap().worktree;
+        let mut t = demo_team();
+        t.cfg.angels.scouts = 0;
+        t.cfg.angels.at_once = 2;
+        t.cfg.angels.michael = Seat::Melchior;
+        t.cfg.angels.remiel = Seat::Melchior;
+        t.cfg.angels.raguel = Seat::Melchior;
+        t.cfg.angels.raphael = Seat::Casper;
+        t.nodes[2].backend = acting(
+            &state,
+            &format!(
+                "cat >/dev/null; test -s test_demo.txt && echo partial > {} && echo unfinished > scratch && \
+                 echo partial-fix >&2; exit 1",
+                mock::FILE
+            ),
+        );
+        let brief = Brief::plain(&format!("write a note ({}; {})", mock::REMEMBERS, mock::WRITES_TESTS));
+        let (r, wt) = run(&brief, wt, &t, &AtomicBool::new(false), &|_| {}, NOBODY).unwrap();
+        assert!(r.problems.iter().any(|e| e.contains("partial-fix")), "{:?}", r.problems);
+        assert_eq!(r.rounds, 1);
+        assert_eq!(r.trial.as_ref().map(Trial::label), Some("tests pass"));
+        assert!(!r.clean_approval() && !r.notes.is_empty());
+        assert_eq!(r.snapshot.patch, wt.snapshot().unwrap().patch);
+        assert_eq!(std::fs::read_to_string(wt.path().join("test_demo.txt")).unwrap(), "a test\n");
+        assert!(std::fs::read_to_string(wt.path().join(mock::FILE)).unwrap().contains(&brief.said));
+        assert!(!wt.path().join("scratch").exists());
+        wt.remove().unwrap();
+    }
+
     /// The rounds are over and the tests fail: one more fix, kept only if it works.
     #[test]
     fn tests_that_fail_at_the_end_get_a_last_fix() {

@@ -74,6 +74,9 @@ Asks the council and exits.
 Has the council vote on a command and exits.
 The command is never run.
 .TP
+\fB\-\-vote\-check\fR \fICOMMAND\fR
+Like \fB\-\-vote\fR, with exit status 2 when the shell would ask you to decide.
+.TP
 \fB\-\-nodes\fR
 The programs found, who sits where and who supplies each archangel.
 .TP
@@ -87,7 +90,7 @@ its commands, and whether it is approved.
 .TP
 \fB\-\-guide approve\fR
 Approves the guide as it is: every model of a mission follows it.
-A guide that changes has to be approved again.
+Changes to the guide or the text it imports require a new approval.
 .TP
 \fB\-\-notes\fR [\fIWORDS\fR]
 What is remembered of this project, and your own notes.
@@ -198,6 +201,8 @@ With a mission open it asks to be repeated.
 and
 .B exit
 are handled by magi itself.
+A change of directory starts a new terminal context for the models.
+Earlier lines stay visible. Both \fBclear\fR and Ctrl+L clear the screen and reset that context.
 Full-screen programs get the real terminal.
 .SH KEYS
 .TP
@@ -268,6 +273,7 @@ takes two approvals out of three; an irreversible one (outside the project, or
 .BR dd ,
 .BR "git push \-\-force" )
 takes all three.
+Demo votes cannot approve commands. Missing votes leave the quorum unchanged.
 Even then it runs by itself only if SEELE, who watches over the council, has nothing against it.
 Once they have voted,
 .B y
@@ -285,12 +291,15 @@ A mission whose work you discard has ended well too.
 .B 1
 It was not, or the options were wrong.
 .TP
+.B 2
+With \fB\-\-vote\-check\fR the command needs your decision.
+.TP
 .B 130
 A second signal stopped it at once, or the only one if it came at the final question of a mission.
 .SH ENVIRONMENT
 .TP
 .B MAGI_CONFIG
-The configuration file to read first.
+The configuration file to use. If set, it must exist and be readable and valid.
 .TP
 .BR XDG_CONFIG_HOME ", " XDG_STATE_HOME
 Absolute paths that take the place of

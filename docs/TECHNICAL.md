@@ -418,8 +418,10 @@ For every call:
 - text from outside is put between **random delimiters** in the prompt, and stripped of escape sequences
   before it is shown.
 
-The **tests** of a mission run in the copy with the user's permissions, the project's ignored dependencies linked
-into it for the run. With `[security] cage = true` (Linux) they run in bubblewrap: no network, disk read-only except
+The **tests** of a mission run in the working copy with the user's permissions. For each run magi links ignored
+dependency folders to temporary copies. If copying fails or exceeds 512 MiB or 50,000 entries in total, magi
+reports that the tests could not run. Commands can still access paths outside the working copy.
+With `[security] cage = true` (Linux) tests run in bubblewrap: no network, disk read-only except
 the copy, private `/tmp`, no key folders, no variables that look like secrets, dependencies that cannot change. Git runs without hooks, fsmonitor or external diffs.
 
 ## 9. Data
@@ -470,14 +472,16 @@ needs and the user agrees to.
 
 ## 11. Configuration
 
-One TOML file. An unknown key is an error, so a typo is not ignored. All the settings with their defaults are in
+Only an absent default file permits startup with defaults. A missing `$MAGI_CONFIG` file, a read error or
+invalid settings stop startup before any provider is queried. All the settings with their defaults are in
 [`magi.example.toml`](../magi.example.toml); the sections are `[nodes.*]`, `[mission]`, `[memory]`, `[angels]`,
 `[metatron]`, `[skills.*]`, `[seele]`, `[security]` and `[commands.*]` (any other CLI). `magi --nodes` shows
 which model plays which part on this machine.
 
 `mode = "claude"` puts Claude alone in every list (opus, sonnet, haiku). With `auto` a CLI that is missing or not
 signed in is skipped: at startup magi asks `claude auth status`, `codex login status` and `agy usage` (this one at
-most once a day, 1.5 s at most). `magi --doctor` shows the result.
+most once a day, 1.5 s at most). magi runs `ollama list` only if a configured backend uses Ollama and
+waits up to three seconds for it. `magi --doctor` shows the result.
 
 Needed: Linux or macOS, git and at least one CLI (claude or codex, for missions that write). `bubblewrap` is needed only with `cage = true`,
 `ollama` for the local models, `gh` only to suggest how to create a repository on GitHub.

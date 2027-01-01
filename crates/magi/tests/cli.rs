@@ -76,6 +76,22 @@ fn vote_never_executes() {
 }
 
 #[test]
+fn vote_check_reports_the_decision_without_running_the_command() {
+    let (home, work) = (PrivateDir::new().unwrap(), PrivateDir::new().unwrap());
+    let config = home.file("magi.toml");
+    std::fs::write(&config, ALL_MOCK).unwrap();
+    let check = |cmd: &str| magi(home.path(), work.path(), Some(&config), &["--vote-check", cmd]);
+    let direct = check("touch ran");
+    assert!(direct.status.success() && !work.file("ran").exists(), "{}", stdout(&direct));
+
+    std::fs::create_dir(work.file("dist")).unwrap();
+    let held = check("rm -rf ./dist");
+    assert_eq!(held.status.code(), Some(2), "{}", stdout(&held));
+    assert!(stdout(&held).contains("final outcome: asks you") && work.file("dist").exists());
+    assert_eq!(check("").status.code(), Some(1), "missing command is a usage error");
+}
+
+#[test]
 fn bypasses_reach_the_council_from_the_command_line() {
     let home = PrivateDir::new().unwrap();
     std::fs::write(home.file("magi.toml"), ALL_MOCK).unwrap();
@@ -102,12 +118,25 @@ fn model_output_is_cleaned_before_printing() {
 }
 
 #[test]
-fn typos_in_the_config_are_reported() {
+fn typos_in_the_config_stop_startup() {
     let home = PrivateDir::new().unwrap();
     std::fs::write(home.file("magi.toml"), "[seele]\nenable = false\n").unwrap();
     let out = magi(home.path(), home.path(), Some(&home.file("magi.toml")), &["--nodes"]);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("invalid magi.toml"), "{err}");
+    assert!(!out.status.success() && err.contains("invalid magi.toml"), "{err}");
+    assert!(out.stdout.is_empty(), "magi started with defaults");
+}
+
+#[test]
+fn a_missing_explicit_config_never_falls_back_to_the_default_file() {
+    let home = PrivateDir::new().unwrap();
+    let dir = home.file(".config/magi");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("magi.toml"), ALL_MOCK).unwrap();
+    let out = magi(home.path(), home.path(), Some(&home.file("missing.toml")), &["--nodes"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("missing.toml"), "{err}");
+    assert!(out.stdout.is_empty(), "magi started with the default file");
 }
 
 /// `magi` with an answer on stdin.
@@ -451,8 +480,13 @@ impl Terminal {
         std::fs::write(home.file("magi.toml"), config).unwrap();
         let (pid, magi) = (home.file("pid"), env!("CARGO_BIN_EXE_magi"));
         let inside = format!("stty rows 40 cols 120; echo $$ > {}; exec {magi} {args}", pid.display());
-        let script = Command::new("script")
-            .args(["-qfec", &inside, "/dev/null"])
+        let mut script = Command::new("script");
+        // BSD script takes the command after the output file.
+        #[cfg(target_os = "macos")]
+        script.args(["-q", "/dev/null", "/bin/sh", "-c", &inside]);
+        #[cfg(not(target_os = "macos"))]
+        script.args(["-qfec", &inside, "/dev/null"]);
+        let script = script
             .current_dir(cwd)
             .env("HOME", home.path())
             .env("SHELL", "/bin/sh")

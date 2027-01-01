@@ -24,7 +24,7 @@ impl App {
         let words: Vec<&str> = cmd.words.iter().map(String::as_str).collect();
         match words.as_slice() {
             ["exit" | "quit" | "logout" | ":q", ..] => self.request_quit(),
-            ["clear"] => self.screen.clear(),
+            ["clear"] => self.reset_context(true),
             ["cd"] => self.cd("~"),
             ["cd", target] => self.cd(target),
             ["export", assignments @ ..] => {
@@ -61,6 +61,9 @@ impl App {
         };
         match path.canonicalize() {
             Ok(p) if p.is_dir() => {
+                if p != self.session.cwd {
+                    self.reset_context(false);
+                }
                 let old = self.session.cwd.display().to_string();
                 self.session.set_var("OLDPWD", old);
                 self.session.branch = magi_git::branch(&p);

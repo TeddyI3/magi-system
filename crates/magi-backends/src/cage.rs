@@ -6,9 +6,14 @@
 //! keys and credentials are empty. It is the kernel that enforces it, not the
 //! model: whatever a file or a prompt talks it into, the writes fail.
 
+use crate::process::PrivateDir;
+use anyhow::{Context, ensure};
+use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Folders of the home that a model has no reason to read.
 const HIDDEN_DIRS: [&str; 7] = [".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store", ".config/gh"];
@@ -69,8 +74,7 @@ fn overlays() -> bool {
     })
 }
 
-/// A folder from elsewhere that a caged command finds inside its own: it can use it and
-/// even write over it, but the original never changes.
+/// A folder made available in a working copy for one run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Loan {
     pub from: PathBuf,
@@ -78,26 +82,88 @@ pub struct Loan {
     pub at: PathBuf,
 }
 
-/// The loans of a run without the cage: links, gone when it ends.
-struct Links(Vec<PathBuf>);
+/// Bound the total cost of one uncaged run, including monorepos and sparse files.
+const COPY_BYTES: u64 = 512 * 1024 * 1024;
+const COPY_ENTRIES: usize = 50_000;
 
-impl Links {
-    fn lay(loans: &[Loan]) -> Links {
-        let lay = |l: &Loan| {
-            // An empty folder left by a caged run; anything else stays, and there is no link.
-            let _ = std::fs::remove_dir(&l.at);
-            std::os::unix::fs::symlink(&l.from, &l.at).is_ok().then(|| l.at.clone())
-        };
-        Links(loans.iter().filter_map(lay).collect())
+/// Uncaged commands get disposable copies of dependencies. Only the links to the
+/// copies enter the worktree, so partial copies never turn up in the mission diff.
+struct Copies {
+    tmp: PrivateDir,
+    links: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Copies {
+    fn prepare(folder: &Path, loans: &[Loan], cancel: Option<&AtomicBool>) -> anyhow::Result<Self> {
+        let mut copies = Copies { tmp: PrivateDir::new()?, links: Vec::new() };
+        let root = folder.canonicalize()?;
+        let mut entries = 0;
+        let mut bytes = 0;
+        for (i, loan) in loans.iter().enumerate() {
+            let rel = loan.at.strip_prefix(folder)?;
+            let at = root.join(rel);
+            let parent = at.parent().context("missing dependency parent")?;
+            ensure!(parent.canonicalize()? == parent, "dependency folder changed: {}", parent.display());
+            let src = loan.from.canonicalize()?;
+            let dst = copies.tmp.file(&i.to_string());
+            let mut pending = vec![(src.clone(), dst.clone())];
+            while let Some((from, to)) = pending.pop() {
+                fs::create_dir(&to)?;
+                for entry in fs::read_dir(from)? {
+                    ensure!(!cancel.is_some_and(|c| c.load(Ordering::Relaxed)), "cancelled");
+                    entries += 1;
+                    ensure!(entries <= COPY_ENTRIES, "dependencies exceed {COPY_ENTRIES} entries");
+                    let entry = entry?;
+                    let path = entry.path();
+                    let target = to.join(entry.file_name());
+                    let kind = entry.file_type()?;
+                    if kind.is_dir() {
+                        pending.push((path, target));
+                        continue;
+                    }
+                    if kind.is_symlink() {
+                        // Resolve a chain once, then point it into the private copy.
+                        let end = path.canonicalize().with_context(|| format!("broken link: {}", path.display()))?;
+                        if let Ok(local) = end.strip_prefix(&src) {
+                            symlink(dst.join(local), target)?;
+                            continue;
+                        }
+                        // Python environments normally link to the system interpreter.
+                        // Copy the executable itself, without retaining an external link.
+                        ensure!(
+                            path.parent() == Some(&src.join("bin"))
+                                && entry.file_name().to_string_lossy().starts_with("python")
+                                && end.is_file(),
+                            "external dependency link: {}",
+                            path.display()
+                        );
+                    } else {
+                        ensure!(kind.is_file(), "unsupported dependency: {}", path.display());
+                    }
+                    bytes += path.metadata()?.len();
+                    ensure!(bytes <= COPY_BYTES, "dependencies exceed {} MiB", COPY_BYTES >> 20);
+                    fs::copy(path, target)?;
+                }
+            }
+            // The cage sometimes leaves an empty directory here. Never replace
+            // anything the writer created in the meantime.
+            if let Err(e) = fs::remove_dir(&at)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(e).with_context(|| format!("cannot lend {}", at.display()));
+            }
+            symlink(&dst, &at)?;
+            copies.links.push((at, dst));
+        }
+        Ok(copies)
     }
 }
 
-impl Drop for Links {
+impl Drop for Copies {
     fn drop(&mut self) {
-        for link in &self.0 {
-            // Only a link: if the run put something else there, it is not ours.
-            if std::fs::symlink_metadata(link).is_ok_and(|m| m.is_symlink()) {
-                let _ = std::fs::remove_file(link);
+        for (link, target) in &self.links {
+            if fs::read_link(link).as_ref().ok() == Some(target) {
+                let _ = fs::remove_file(link);
             }
         }
     }
@@ -113,8 +179,8 @@ fn leaves_the_cage(name: &str) -> bool {
 }
 
 /// Runs `command` with `sh -c` in `folder`. Not `caged`: with the user's own permissions, the
-/// network included; what is lent is linked into the folder for the time of the run, so
-/// what the command writes there reaches the original.
+/// network included. Installed dependencies are copied for this run. An explicit
+/// path outside the working copy is still accessible without a cage.
 /// `caged`: without network (the loopback works);
 /// only `folder` (except the `frozen` files) can change, `/tmp` is private, and the sockets
 /// of the system and of the session (`/run`), through which a program outside could be asked
@@ -127,11 +193,14 @@ pub fn run_in(
     caged: bool,
     command: &str,
     timeout: std::time::Duration,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
+    cancel: Option<&AtomicBool>,
 ) -> anyhow::Result<crate::process::Output> {
-    use crate::process::{Job, PrivateDir, run};
+    use crate::process::{Job, run};
     if !caged {
-        let _links = Links::lay(loans);
+        let _copies = (!loans.is_empty())
+            .then(|| Copies::prepare(folder, loans, cancel))
+            .transpose()
+            .context("cannot make private dependency copies")?;
         let argv = ["sh", "-c", command].map(String::from);
         let job = Job::new(&argv, folder, timeout).env("PYTHONDONTWRITEBYTECODE", "1").env("LANGUAGE", "en");
         return run(&job.cancel(cancel));
@@ -281,6 +350,45 @@ mod tests {
         assert_eq!(o.stdout.trim(), "dep", "{}", o.stderr);
         assert_eq!(std::fs::read_to_string(project.file("node_modules/dep.js")).unwrap(), "dep");
         assert!(!project.file("node_modules/cache").exists() && !folder.file("node_modules/cache").exists());
+    }
+
+    #[test]
+    fn uncaged_dependency_links_point_into_the_copy() {
+        let (folder, project) = (PrivateDir::new().unwrap(), PrivateDir::new().unwrap());
+        let loan = Loan { from: project.file("node_modules"), at: folder.file("node_modules") };
+        fs::create_dir_all(loan.from.join(".bin")).unwrap();
+        let dep = loan.from.join("dep.js");
+        fs::write(&dep, "dep").unwrap();
+        symlink("../dep.js", loan.from.join(".bin/relative")).unwrap();
+        symlink(&dep, loan.from.join(".bin/absolute")).unwrap();
+        let script = "echo changed > node_modules/.bin/absolute && cat node_modules/.bin/relative && exit 1";
+        let result = run_in(folder.path(), &[], &[loan], false, script, Duration::from_secs(10), None).unwrap();
+        assert_eq!(result.stdout.trim(), "changed");
+        assert!(!result.ok);
+        assert_eq!(fs::read_to_string(&dep).unwrap(), "dep");
+        assert!(fs::symlink_metadata(folder.file("node_modules")).is_err());
+    }
+
+    #[test]
+    fn failed_dependency_copy_undoes_the_other_loans_and_skips_the_command() {
+        let (folder, project) = (PrivateDir::new().unwrap(), PrivateDir::new().unwrap());
+        let loans = ["node_modules", "vendor"].map(|name| Loan { from: project.file(name), at: folder.file(name) });
+        for loan in &loans {
+            fs::create_dir(&loan.from).unwrap();
+        }
+        let check = |reason: &str| {
+            let result = run_in(folder.path(), &[], &loans, false, "touch ran", Duration::from_secs(10), None);
+            let Err(e) = result else { panic!("ran with incomplete copies") };
+            assert!(format!("{e:#}").contains(reason), "{e:#}");
+            assert!(!folder.file("ran").exists());
+            assert!(loans.iter().all(|l| fs::symlink_metadata(&l.at).is_err()));
+        };
+        let file = loans[1].from.join("large");
+        fs::File::create(&file).unwrap().set_len(COPY_BYTES + 1).unwrap();
+        check("exceed");
+        fs::remove_file(&file).unwrap();
+        symlink(project.path(), &file).unwrap();
+        check("external dependency link");
     }
 
     #[test]

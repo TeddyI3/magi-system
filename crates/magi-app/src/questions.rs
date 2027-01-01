@@ -51,7 +51,6 @@ impl App {
             Err(e) => return self.nobody_answered(&asked, &e),
         };
         let by = told.from.by;
-        self.usage.count(told.from.place);
         let body = magi_text::clean(&told.what);
         self.render_answer(by, &body, magi_text::plain(&told.what));
         let found = engine::suggestion(&body);
@@ -72,7 +71,6 @@ impl App {
             Err(e) => return self.nobody_answered(&asked, &e),
         };
         let (by, p) = (told.from.by, &told.what);
-        self.usage.count(told.from.place);
         if p.command.is_empty() {
             let why = if p.why.is_empty() { "nothing here does it" } else { &p.why };
             self.screen.push(Row::one(why, Ink::Soft).gutter(Ink::Who(by)));

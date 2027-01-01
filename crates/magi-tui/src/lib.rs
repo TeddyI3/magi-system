@@ -33,7 +33,6 @@ use std::time::{Duration, Instant};
 /// What to show at startup about the configuration.
 pub struct Startup<'a> {
     pub config_path: Option<&'a Path>,
-    pub config_error: Option<&'a str>,
     pub warnings: &'a [String],
     pub probe: &'a Probe,
 }
@@ -51,12 +50,8 @@ pub fn banner(app: &mut App, s: &Startup) {
     app.show_nodes();
     app.screen.push(Row::blank());
     let screen = &mut app.screen;
-    match (s.config_error, s.config_path) {
-        (Some(e), _) => {
-            screen.push(Row::one(format!("invalid magi.toml, using the defaults: {e}"), Ink::Alert).gutter(Ink::Alert))
-        }
-        (None, Some(p)) => screen.say(format!("configuration: {}", p.display()), Ink::Muted),
-        (None, None) => {}
+    if let Some(p) = s.config_path {
+        screen.say(format!("configuration: {}", p.display()), Ink::Muted);
     }
     for w in s.warnings {
         screen.push(Row::one(format!("warning: {w}"), Ink::Accent).gutter(Ink::Accent));

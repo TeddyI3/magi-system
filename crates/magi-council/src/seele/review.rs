@@ -102,8 +102,6 @@ const PERSONA: &str = "You are SEELE, the committee that watches over the MAGI s
          A needless veto costs little, irreversible damage costs a lot; but \
          do not veto out of habit: if the risk is clear, contained and intended, let it pass.";
 
-const MAX_REASON: usize = 400;
-
 fn ruling_schema() -> Value {
     json!({
         "type": "object",
@@ -284,14 +282,19 @@ fn added(diff: &str) -> String {
 }
 
 pub(super) fn parse_ruling(text: &str) -> Result<Ruling> {
-    let start = text.find('{').ok_or_else(|| anyhow!("ruling without JSON"))?;
-    let end = text.rfind('}').filter(|e| *e > start).ok_or_else(|| anyhow!("ruling without JSON"))?;
-    let v: Value = serde_json::from_str(&text[start..=end])?;
-    let reason = text::one_line(v["reason"].as_str().unwrap_or(""), MAX_REASON);
-    match v["verdict"].as_str() {
-        Some("pass") => Ok(Ruling::Pass(reason)),
-        Some("veto") => Ok(Ruling::Veto(reason)),
-        other => Err(anyhow!("invalid verdict: {other:?}")),
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Decision {
+        verdict: String,
+        reason: String,
+        confidence: f64,
+    }
+    let v: Decision = crate::calls::decision(text)?;
+    let reason = crate::calls::checked_reason(&v.reason, v.confidence)?;
+    match v.verdict.as_str() {
+        "pass" => Ok(Ruling::Pass(reason)),
+        "veto" => Ok(Ruling::Veto(reason)),
+        _ => Err(anyhow!("invalid SEELE verdict")),
     }
 }
 
@@ -429,8 +432,24 @@ mod tests {
         assert!(settle(&s, Err("timeout".into())).is_veto());
         let lax = Seele { on_unavailable: OnUnavailable::Allow, ..rules() };
         assert!(!settle(&lax, Err("timeout".into())).is_veto());
-        assert!(parse_ruling("{\"verdict\":\"approve\",\"reason\":\"x\"}").is_err(), "SEELE does not approve");
+        assert!(parse_ruling(r#"{"verdict":"approve","reason":"x","confidence":1}"#).is_err());
         assert!(parse_ruling("ok {\"verdict\":\"veto\",\"reason\":\"no\",\"confidence\":1}").unwrap().is_veto());
+    }
+
+    #[test]
+    fn a_pass_must_be_complete_and_unambiguous() {
+        for invalid in [
+            r#"{"verdict":"pass"}"#,
+            r#"{"verdict":"pass","reason":"ok"}"#,
+            r#"{"verdict":"pass","reason":"\u001b[32m ","confidence":1}"#,
+            r#"{"verdict":"pass","reason":"ok","confidence":-0.1}"#,
+            r#"{"verdict":"pass","reason":"ok","confidence":"1"}"#,
+            r#"{"verdict":"pass","reason":"ok","confidence":1,"extra":true}"#,
+            r#"{"verdict":"veto","verdict":"pass","reason":"ok","confidence":1}"#,
+        ] {
+            assert!(parse_ruling(invalid).is_err(), "{invalid}");
+        }
+        assert!(!parse_ruling(r#"{"verdict":"pass","reason":"ok","confidence":0}"#).unwrap().is_veto());
     }
 
     #[test]
@@ -528,7 +547,7 @@ mod tests {
     #[test]
     fn no_model_decides_on_its_own_guards() {
         // A model that would let everything pass.
-        let argv = ["printf", "%s", r#"{"verdict":"pass","reason":"fine"}"#].map(String::from).to_vec();
+        let argv = ["printf", "%s", r#"{"verdict":"pass","reason":"fine","confidence":1}"#].map(String::from).to_vec();
         let spec = magi_backends::CommandSpec { argv, stdin: true, local: true };
         let yes = Seele { backend: Backend::Cmd { name: "yes".into(), spec }, ..rules() };
         let files = [super::super::WorkFile { path: "crates/magi-backends/src/cage.rs".into(), ..Default::default() }];

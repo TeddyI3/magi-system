@@ -8,8 +8,8 @@
 //!
 //! magi uses a guide only once the user has approved it: a repository can be someone
 //! else's, and a guide speaks to the models with the user's voice. The approval is for
-//! its exact content (SHA-256): when it changes, it has to be approved again. The files
-//! it imports are not part of the approval; they must stay inside the repository.
+//! its exact content (SHA-256), including imported text. Changing either the guide or
+//! an import requires a fresh approval.
 
 use crate::archive::{self, Archive};
 use crate::memory::Known;
@@ -57,7 +57,7 @@ pub struct Guide {
     /// `@path` lines that were not imported, with the reason.
     pub missing: Vec<String>,
     pub commands: Vec<Command>,
-    /// SHA-256 of the guide file, in hex.
+    /// SHA-256 of the guide and the resolved text of all imports.
     pub digest: String,
 }
 
@@ -178,7 +178,14 @@ impl Guide {
 
     fn parse(root: &Path, path: PathBuf, raw: &str) -> Guide {
         let (text, imports, missing) = expand(root, raw);
-        let digest = Sha256::digest(raw.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        // Existing approvals still cover guides that have no import directives.
+        let mut hash = Sha256::new().chain_update(raw);
+        if !imports.is_empty() || !missing.is_empty() {
+            hash.update([0]);
+            hash.update(&text);
+        }
+        let digest = hash.finalize();
+        let digest = digest.iter().map(|b| format!("{b:02x}")).collect();
         Guide { path, text, imports, missing, commands: commands(raw), digest }
     }
 
@@ -452,6 +459,29 @@ mod tests {
         assert!(!changed.approved_in(&store), "a changed guide must be approved again");
         changed.approve_in(&store).unwrap();
         assert_eq!(std::fs::read_to_string(&store).unwrap().lines().count(), 1, "one approval per file");
+    }
+
+    #[test]
+    fn a_guide_without_imports_keeps_its_approval() {
+        let dir = TempDir::new();
+        let raw = "Use cargo test.";
+        let g = Guide::parse(&dir.0, dir.0.join(FILE), raw);
+        assert_eq!(g.digest, format!("{:x}", Sha256::digest(raw)));
+    }
+
+    #[test]
+    fn approval_covers_the_text_that_imports_add() {
+        let dir = TempDir::new();
+        let store = dir.0.join("state/approved-guides");
+        guide(&dir).approve_in(&store).unwrap();
+        let approved = || Guide::find(&dir.0).unwrap().unwrap().approved_in(&store);
+        assert!(approved());
+        std::fs::write(dir.0.join("core/mens.md"), "Different instructions.").unwrap();
+        assert!(!approved(), "an import changed");
+        std::fs::write(dir.0.join("core/mens.md"), "# mens\nThe mind.").unwrap();
+        assert!(approved(), "the approved text is back");
+        std::fs::write(dir.0.join("core/none.md"), "More instructions.").unwrap();
+        assert!(!approved(), "a previously missing import appeared");
     }
 
     #[test]

@@ -53,6 +53,7 @@ impl App {
     ) -> u32 {
         let id = self.supervisor.next_review;
         self.supervisor.next_review += 1;
+        let epoch = self.screen.epoch;
         self.alarm_log(&alarms);
         self.supervisor.lamp = Lamp::Reviewing;
         let s = self.supervisor.seele.clone();
@@ -72,7 +73,8 @@ impl App {
                 git_status: &git,
             };
             let result = seele::review(&s, &r).map_err(|e| format!("{e:#}"));
-            let _ = tx.send(Msg::Ruling { target: Target::Answer(id), alarms, result, place: s.backend.place() });
+            let _ =
+                tx.send(Msg::Ruling { target: Target::Answer { id, epoch }, alarms, result, place: s.backend.place() });
         });
         id
     }
@@ -88,6 +90,9 @@ impl App {
             self.usage.count(place);
             ruling
         });
+        if matches!(target, Target::Answer { epoch, .. } if epoch != self.screen.epoch) {
+            return;
+        }
         let mute = ruling.is_err();
         let ruling = seele::settle(&self.supervisor.seele, ruling);
         if mute && !ruling.is_veto() {
@@ -105,7 +110,7 @@ impl App {
         ]);
         match target {
             Target::Case(id) => self.ruling_on_case(id, alarms, ruling),
-            Target::Answer(id) => self.ruling_on_answer(id, &alarms, ruling),
+            Target::Answer { id, .. } => self.ruling_on_answer(id, &alarms, ruling),
         }
     }
 

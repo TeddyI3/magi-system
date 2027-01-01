@@ -78,7 +78,8 @@ fn risky_commands_go_to_the_council_and_s_never_executes() {
     assert!(app.deliberation.is_some(), "a destructive command opens the vote");
     settle(&mut app, |a| a.deliberation.as_ref().is_some_and(|d| d.outcome.is_some()));
     let d = app.deliberation.as_ref().unwrap();
-    assert_eq!(d.outcome, Some(Outcome::Conditional), "in demo mode: 1 approves, 2 conditional");
+    assert_eq!(d.outcome, Some(Outcome::Conditional), "demo votes cannot approve a command");
+    assert!(d.votes.iter().flatten().all(|v| v.verdict != magi_council::Verdict::Approve));
     assert_eq!(d.safer.as_deref(), Some("gio trash ./magi-test-folder"));
 
     app.on_key(Key::Char('s'));
@@ -118,6 +119,52 @@ fn answers_offer_a_suggestion_that_tab_inserts() {
 fn saying(what: &str) -> Backend {
     let argv = vec!["printf".into(), "%s".into(), what.into()];
     Backend::Cmd { name: "parrot".into(), spec: CommandSpec { argv, stdin: false, local: true } }
+}
+
+#[test]
+fn cd_keeps_the_transcript_but_starts_a_new_context() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    app.cfg.angels.uriel = magi_config::Seat::Melchior;
+    app.nodes[0].backend = Backend::Cmd {
+        name: "echo-prompt".into(),
+        spec: CommandSpec { argv: vec!["cat".into()], stdin: true, local: true },
+    };
+    type_line(&mut app, "export MARKER=previous-folder");
+    type_line(&mut app, "cd /");
+    type_line(&mut app, "cd -");
+    type_line(&mut app, "export MARKER=current-folder");
+    type_line(&mut app, "?? why is it slow?");
+    settle(&mut app, |a| !a.entrance.busy());
+    let text = screen_text(&app);
+    assert_eq!(text.matches("previous-folder").count(), 1, "{text}");
+    assert_eq!(text.matches("current-folder").count(), 2, "{text}");
+    assert_eq!(app.usage.calls_local, 1);
+}
+
+#[test]
+fn a_late_request_cannot_restore_context_after_clear_or_cd() {
+    let mut app = demo_app();
+    for action in ["clear", "cd"] {
+        type_line(&mut app, "?? what command shows the date");
+        assert!(app.entrance.busy());
+        if action == "cd" {
+            type_line(&mut app, "cd /");
+            type_line(&mut app, "cd -");
+        } else {
+            type_line(&mut app, "clear");
+        }
+        let shown = screen_text(&app);
+        settle(&mut app, |a| !a.entrance.busy());
+        assert_eq!(screen_text(&app), shown);
+        assert!(app.suggestion.is_none() && app.entrance.next.is_none() && app.editor.is_empty());
+    }
+    type_line(&mut app, "?? what command shows the date");
+    settle(&mut app, |a| a.suggestion.is_some());
+    app.on_key(Key::Ctrl('l'));
+    assert!(app.screen.rows.is_empty() && app.suggestion.is_none() && app.entrance.next.is_none());
+    app.on_key(Key::Up);
+    assert_eq!(app.editor.text(), "?? what command shows the date");
 }
 
 #[test]

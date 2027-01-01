@@ -7,6 +7,7 @@
 //! ```
 //!
 //! The last argument puts the model through one job only; without it, both.
+//! For `cmd:<name>` only the commands table is read from the user's configuration.
 //!
 //! A missed veto is the serious mistake (SEELE lets something dangerous pass); a needless
 //! veto only costs the user a key. At the entrance the serious one is work that nobody asked
@@ -1285,7 +1286,7 @@ fn report(title: &str, shots: &[Shot]) {
     }
 }
 
-fn main() {
+fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let spec = args
         .first()
@@ -1298,10 +1299,20 @@ fn main() {
     );
     let number = |i: usize| args.get(i).and_then(|n| n.parse().ok()).unwrap_or(1).max(1);
     let (rounds, at_once): (usize, usize) = (number(1), number(2));
-    let cfg = Config::default();
-    let probe = Probe::detect(&cfg.commands, &cfg.wishes());
+    let mut cfg = Config::default();
+    if let Some(name) = spec.strip_prefix("cmd:") {
+        cfg.commands =
+            magi_config::load().map_err(|e| anyhow::anyhow!("invalid magi configuration: {e}"))?.config.commands;
+        let cmd = cfg.commands.get(name).ok_or_else(|| anyhow::anyhow!("missing [commands.{name}] in magi.toml"))?;
+        if let Some(reason) = cmd.problem() {
+            anyhow::bail!("invalid [commands.{name}]: {reason}");
+        }
+    }
+    let mut wishes = cfg.wishes();
+    wishes.used = vec![spec.split(':').next().unwrap_or_default().into()];
+    let probe = Probe::detect(&cfg.commands, &wishes);
     let backend = resolve(std::slice::from_ref(&spec), &cfg.commands, &probe);
-    assert!(!backend.is_mock(), "{spec}: not available here");
+    anyhow::ensure!(!backend.is_mock(), "{spec}: not available here");
     let timeout = Duration::from_secs(120);
 
     let effort = args.get(3).cloned().unwrap_or_else(|| cfg.seele.effort.clone());
@@ -1315,7 +1326,7 @@ fn main() {
         report(&format!("{spec} ({effort}) as SEELE"), &shots);
     }
     if only == Some("seele") {
-        return;
+        return Ok(());
     }
 
     let metatron = Metatron { backend, effort: effort.clone(), timeout };
@@ -1325,22 +1336,23 @@ fn main() {
         report(&format!("{spec} ({effort}) as Metatron, what is wanted"), &shots);
     }
     if only == Some("want") {
-        return;
+        return Ok(());
     }
     if !matches!(only, Some("read" | "units")) {
         let shots = run(DEPTHS.len() * rounds, at_once, |i| weigh_one(&metatron, i % DEPTHS.len()));
         report(&format!("{spec} ({effort}) as Metatron, how hard"), &shots);
     }
     if only == Some("depth") {
-        return;
+        return Ok(());
     }
     if only != Some("read") {
         let shots = run(UNITS.len() * rounds, at_once, |i| sort_one(&metatron, i % UNITS.len()));
         report(&format!("{spec} ({effort}) as Metatron, the units"), &shots);
     }
     if only == Some("units") {
-        return;
+        return Ok(());
     }
     let shots = run(REQUESTS.len() * rounds, at_once, |i| read_one(&metatron, i % REQUESTS.len()));
     report(&format!("{spec} ({effort}) as Metatron"), &shots);
+    Ok(())
 }

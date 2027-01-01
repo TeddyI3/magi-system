@@ -60,6 +60,7 @@ pub enum RequestMsg {
 /// A request on its way.
 pub(super) struct Asking {
     id: u32,
+    epoch: u64,
     pub(super) request: String,
     /// The part of it that the user typed, when they pasted the rest.
     own: String,
@@ -130,6 +131,19 @@ impl Entrance {
         self.asking.iter().for_each(|a| a.cancel.store(true, Ordering::Relaxed));
     }
 
+    /// Keep the request IDs until the workers finish cleaning up their copies.
+    pub(super) fn reset_context(&mut self) {
+        self.stop();
+        for asking in &mut self.asking {
+            asking.by = None;
+        }
+        self.next = None;
+        self.lead = None;
+        self.running = None;
+        self.read_as = None;
+        self.doubtful = None;
+    }
+
     fn take(&mut self, id: u32) -> Option<Asking> {
         let at = self.asking.iter().position(|a| a.id == id)?;
         Some(self.asking.remove(at))
@@ -191,7 +205,16 @@ impl App {
     pub(super) fn asking(&mut self, request: String, door: Door, context: String) -> Asking {
         self.entrance.last += 1;
         let own = request.clone();
-        Asking { id: self.entrance.last, request, own, door, context, by: None, cancel: Arc::default() }
+        Asking {
+            id: self.entrance.last,
+            epoch: self.screen.epoch,
+            request,
+            own,
+            door,
+            context,
+            by: None,
+            cancel: Arc::default(),
+        }
     }
 
     /// Metatron reads it: one small local call, and the shell stays free meanwhile.
@@ -209,9 +232,6 @@ impl App {
 
     /// The way that a request takes, now that it has been read.
     fn go(&mut self, asking: Asking, entry: Entry) {
-        if let Some(place) = entry.place {
-            self.usage.count(place);
-        }
         self.screen.log(vec![
             Seg::new("?? → ", Ink::Soft),
             Seg::new(entry.label(), Ink::Text),
@@ -261,6 +281,9 @@ impl App {
     pub(super) fn on_request(&mut self, id: u32, msg: RequestMsg) {
         if let RequestMsg::Sent(sent) = msg {
             let Some(a) = self.entrance.asking.iter_mut().find(|a| a.id == id) else { return };
+            if a.epoch != self.screen.epoch {
+                return;
+            }
             // Whoever had it before has failed.
             if let Some(before) = a.by.replace(sent.by) {
                 self.rest(before, NodeState::Error);
@@ -268,6 +291,20 @@ impl App {
             return self.announce(&sent);
         }
         let Some(asking) = self.entrance.take(id) else { return };
+        // A completed call still counts when the user has left the folder.
+        let place = match &msg {
+            RequestMsg::Read(entry) => entry.place,
+            RequestMsg::Answered(Ok(t)) => Some(t.from.place),
+            RequestMsg::Found(Ok(t)) => Some(t.from.place),
+            RequestMsg::Split(Ok(t)) => Some(t.from.place),
+            _ => None,
+        };
+        if let Some(place) = place {
+            self.usage.count(place);
+        }
+        if asking.epoch != self.screen.epoch {
+            return;
+        }
         if let Some(by) = asking.by {
             self.rest(by, NodeState::Idle);
         }
@@ -384,7 +421,7 @@ impl App {
 
     /// Folder, branch, last exit code and the last lines of the terminal.
     fn context(&self, lines: usize) -> String {
-        let rows = &self.screen.rows;
+        let rows = self.screen.context_rows();
         let recent = rows[rows.len().saturating_sub(lines)..].iter().map(|r| magi_text::truncate(&r.text(), LINE));
         let recent: Vec<String> = recent.collect();
         format!(

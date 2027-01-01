@@ -60,7 +60,7 @@ impl App {
             Key::Ctrl('e') => self.editor.end(),
             Key::Ctrl('w') => self.editor.kill_word(),
             Key::Ctrl('k') => self.editor.kill_to_end(),
-            Key::Ctrl('l') => self.screen.clear(),
+            Key::Ctrl('l') => self.reset_context(true),
             Key::Ctrl(' ') => self.editor.prefix("? "),
             Key::Char(c) => self.editor.insert(c),
             Key::Backspace => self.editor.backspace(),

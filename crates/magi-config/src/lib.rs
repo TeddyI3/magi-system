@@ -685,9 +685,15 @@ impl Config {
     /// What to look for on this machine.
     pub fn wishes(&self) -> Wishes {
         let n = &self.nodes;
-        let lists = [&n.melchior.backends, &n.balthasar.backends, &n.casper.backends];
-        let lists = lists.into_iter().chain([&self.seele.backends, &self.metatron.backends]);
-        let mut used: Vec<String> = lists.flatten().filter_map(|b| b.split(':').next()).map(String::from).collect();
+        let lists = [
+            self.expand(&n.melchior.backends),
+            self.expand(&n.balthasar.backends),
+            self.expand(&n.casper.backends),
+            self.seele_backends(),
+            self.metatron_backends(),
+        ];
+        let mut used: Vec<String> =
+            lists.iter().flatten().filter_map(|b| b.split(':').next()).map(String::from).collect();
         used.sort();
         used.dedup();
         Wishes { cage: self.security.cage, used, state: state_dir() }
@@ -808,35 +814,37 @@ impl Config {
 pub struct Loaded {
     pub config: Config,
     pub path: Option<PathBuf>,
-    pub error: Option<String>,
     pub warnings: Vec<String>,
 }
 
 /// The possible configuration files, in order. Never the current folder.
 pub fn candidates() -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
     if let Some(p) = std::env::var_os("MAGI_CONFIG") {
-        out.push(p.into());
+        return vec![p.into()];
     }
-    out.extend(config_dir().map(|dir| dir.join("magi.toml")));
-    out
+    config_dir().map(|dir| dir.join("magi.toml")).into_iter().collect()
 }
 
-pub fn load() -> Loaded {
+/// Only an absent default file permits defaults. A broken file may have restricted
+/// the providers to local models, so callers must stop before probing any CLI.
+pub fn load() -> Result<Loaded, String> {
     for path in candidates() {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            return match parse(&text) {
-                Ok(config) => Loaded { warnings: config.warnings(), config, path: Some(path), error: None },
-                Err(e) => Loaded {
-                    config: Config::default(),
-                    error: Some(format!("{}: {e}", path.display())),
-                    path: Some(path),
-                    warnings: Vec::new(),
-                },
-            };
-        }
+        let name = magi_text::one_line(&path.to_string_lossy(), 500);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && std::env::var_os("MAGI_CONFIG").is_none()
+                    && !path.is_symlink() =>
+            {
+                continue;
+            }
+            Err(e) => return Err(format!("cannot read magi.toml at {name}: {e}")),
+        };
+        let config = parse(&text).map_err(|e| format!("invalid magi.toml at {name}: {e}"))?;
+        return Ok(Loaded { warnings: config.warnings(), config, path: Some(path) });
     }
-    Loaded { config: Config::default(), path: None, error: None, warnings: Vec::new() }
+    Ok(Loaded { config: Config::default(), path: None, warnings: Vec::new() })
 }
 
 pub fn parse(text: &str) -> Result<Config, String> {
@@ -1006,12 +1014,22 @@ mod tests {
         let seats = [&c.nodes.melchior, &c.nodes.balthasar, &c.nodes.casper].map(first);
         assert_eq!(seats, ["claude:opus", "claude:sonnet", "claude:haiku"], "three different models");
         assert_eq!(c.nodes.casper.effort, "high", "the rest stays as the user set it");
-        assert_eq!(c.wishes().used, ["claude", "local", "mock"], "the other CLIs are not even asked");
+        assert_eq!(c.wishes().used, ["claude", "mock"], "the other CLIs are not even asked");
         let local = parse("mode = \"local\"\nlocal_model = \"ollama:x\"").unwrap().settled();
-        assert_eq!(local.wishes().used, ["local", "mock"], "no cloud at all");
+        assert_eq!(local.wishes().used, ["mock", "ollama"], "no cloud at all");
         assert!(local.nodes.melchior.angels.is_empty() && local.expand(&local.nodes.casper.backends)[0] == "ollama:x");
         let auto = parse("").unwrap().settled();
-        assert_eq!(auto.wishes().used, ["agy", "claude", "codex", "local", "mock"]);
+        assert_eq!(auto.wishes().used, ["agy", "claude", "codex", "mock"]);
         assert!(parse("mode = \"claud\"").is_err());
+    }
+
+    #[test]
+    fn only_a_backend_that_uses_ollama_needs_its_models() {
+        let wants_ollama = |s: &str| parse(s).unwrap().settled().wishes().used.iter().any(|b| b == "ollama");
+        assert!(wants_ollama("[seele]\nlocal_model = \"ollama:supervisor\""));
+        assert!(wants_ollama("[metatron]\nlocal_model = \"ollama:small\""));
+        assert!(wants_ollama("[nodes.casper]\nbackends = [\"ollama:small\"]"));
+        assert!(!wants_ollama("[seele]\nlocal_model = \"ollama:unused\"\nbackends = [\"mock\"]"));
+        assert!(!wants_ollama("[seele]\nlocal_model = \"cmd:watcher\""));
     }
 }

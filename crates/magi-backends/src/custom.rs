@@ -26,7 +26,9 @@ pub(super) fn complete(spec: &CommandSpec, call: &Call, cwd: &Path) -> Result<Re
     }
     let o = run(&job)?;
     if !o.ok {
-        return Err(fail(&spec.argv[0], &o));
+        // A long installation path can crowd the actual error out of a short status line.
+        let program = Path::new(&spec.argv[0]).file_name().and_then(|n| n.to_str()).unwrap_or(&spec.argv[0]);
+        return Err(fail(program, &o));
     }
     Ok(plain_reply(&o.stdout))
 }

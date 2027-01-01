@@ -2,7 +2,7 @@
 //! ([`magi_council::engine`], [`magi_mission`]) and clean everything that comes from the
 //! models before printing it: no escape sequences reach the terminal.
 //!
-//! - here: `--nodes`, `--vote`, `--missions`, `--project`, `--guide`
+//! - here: `--nodes`, `--vote`, `--vote-check`, `--missions`, `--project`, `--guide`
 //! - `request`: `--ask`, and what `--mission` turns out to need no mission for
 //! - `mission`: `--mission`, `--test`, `--audit`, `--base`, `--dispatch`
 
@@ -53,11 +53,11 @@ pub fn nodes(nodes: &[Node; 3], seele: &Seele, choir: &Choir, cfg: &Config, prob
     }
 }
 
-/// Has the council (and SEELE, if needed) vote on a command. It never runs it.
-pub fn vote(cmd: &str, nodes: &[Node; 3], seele: &Seele) -> Result<()> {
+/// Returns whether MAGI would run the command automatically, without executing it.
+pub fn vote(cmd: &str, nodes: &[Node; 3], seele: &Seele) -> Result<bool> {
     let Some(risk) = router::assess(cmd) else {
         println!("no risk detected: the command would run directly");
-        return Ok(());
+        return Ok(true);
     };
     println!("{} · quorum {} · {}", risk.class.label(), risk.class.quorum(), risk.reasons.join("; "));
     let cwd = std::env::current_dir()?;
@@ -123,7 +123,7 @@ pub fn vote(cmd: &str, nodes: &[Node; 3], seele: &Seele) -> Result<()> {
     };
     let runs = engine::runs_automatically(c.outcome, ruling.as_ref());
     println!("final outcome: {}", if runs { "would run" } else { "asks you" });
-    Ok(())
+    Ok(runs)
 }
 
 /// `magi --project`: what magi remembers of the project of this folder.

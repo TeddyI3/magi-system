@@ -29,6 +29,7 @@ const HELP: &str = "magi — a shell with a council of models (through local CLI
 
   magi --ask QUESTION   an answer, from somebody who can read the project, or the web, and change nothing
   magi --vote COMMAND   have the council vote on a command and exit (it is never run)
+  magi --vote-check COMMAND  like --vote, exit 2 if the shell would ask you to decide
   magi --nodes          the CLIs found, the nodes and who supplies each archangel
   magi --doctor         what magi needs on this machine, what is missing and how to get it
   magi --guide          the project's guide (MAGI.md): its commands, whether it is approved
@@ -54,21 +55,18 @@ fn main() -> Result<()> {
             return Ok(());
         }
         "" | "--mission" | "--missione" | "--test" | "--audit" | "--base" | "--dispatch" | "--missions" | "--ask"
-        | "--doctor" | "--notes" | "--project" | "--vote" | "--nodes" | "--guide" => {}
+        | "--doctor" | "--notes" | "--project" | "--vote" | "--vote-check" | "--nodes" | "--guide" => {}
         other => bail!("unknown option {other}: magi --help lists them"),
     }
 
-    let mut loaded = magi_config::load();
-    if let Some(e) = &loaded.error {
-        eprintln!("invalid magi.toml, using the defaults: {e}");
-    }
+    let mut loaded = magi_config::load().map_err(anyhow::Error::msg)?;
     match flag.as_str() {
         "--missions" => return cli::missions(&loaded.config, Some(words.as_str()).filter(|w| !w.is_empty())),
         "--project" => return cli::project(&loaded.config),
         "--guide" => return cli::guide(words == "approve"),
         "--notes" => return cli::notes(&loaded.config, &words),
         "--ask" if words.is_empty() => bail!("usage: magi --ask \"question\""),
-        "--vote" if words.is_empty() => bail!("usage: magi --vote \"command\""),
+        "--vote" | "--vote-check" if words.is_empty() => bail!("usage: magi {flag} \"command\""),
         _ => {}
     }
     loaded.config = loaded.config.settled();
@@ -85,7 +83,13 @@ fn main() -> Result<()> {
             return Ok(());
         }
         "--doctor" => return cli::doctor(&nodes, &loaded.config, &probe),
-        "--vote" => return cli::vote(&words, &nodes, &seele),
+        "--vote" | "--vote-check" => {
+            let would_run = cli::vote(&words, &nodes, &seele)?;
+            if flag == "--vote-check" && !would_run {
+                std::process::exit(2);
+            }
+            return Ok(());
+        }
         _ => {}
     }
     // From here on the CLIs may work for a long time: a closing signal stops them in
@@ -118,12 +122,7 @@ fn main() -> Result<()> {
     let mut app = App::new(loaded.config.clone(), nodes, seele, choir);
     magi_tui::banner(
         &mut app,
-        &magi_tui::Startup {
-            config_path: loaded.path.as_deref(),
-            config_error: loaded.error.as_deref(),
-            warnings: &loaded.warnings,
-            probe: &probe,
-        },
+        &magi_tui::Startup { config_path: loaded.path.as_deref(), warnings: &loaded.warnings, probe: &probe },
     );
     magi_tui::run(app, stop)
 }

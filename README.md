@@ -51,6 +51,7 @@ magi --nodes                                # which CLIs were found, who sits wh
 
 magi --ask "command to see the free space"        # an answer, without the TUI
 magi --vote "git push --force origin main"        # a vote; the command is never run
+magi --vote-check "git reset --hard"             # same vote, exit 2 if your decision is needed
 magi --mission "add slugify() with its tests"     # a mission; at the end it asks what to do
 magi --audit > audit.md                           # a security audit of the project, as a report
 magi --base                                       # magi improves itself, from what went wrong so far
@@ -121,6 +122,9 @@ model takes for work does not start**: magi says so and waits for your Enter. Wh
 (a terminal, an error) is what the request is about: only the words you type say what you want. `:mission`, `:test`
 and `:audit` say it outright; even then a question is answered, without a mission.
 
+Changing folders with `cd` keeps the transcript visible and starts a fresh terminal context for the models.
+`clear` and Ctrl+L also clear the screen. Late answers and suggestions from the old context are discarded.
+
 ## The vote
 
 - **destructive** (`rm -r` in the project, `git reset --hard`, `curl … | sh`): a majority, 2 of 3
@@ -131,8 +135,8 @@ A command also goes to the vote when **nobody can see what it will run**: held i
 makes again can be deleted at once.
 
 Each node votes 承認 approve, 否決 deny or 条件 conditional, and may propose a safer version: `s` puts
-it on the command line, to be read and confirmed with Enter. A node that does not answer never
-approves. Obvious secrets are redacted before anything goes to the cloud.
+it on the command line, to be read and confirmed with Enter. Only a live node with a valid vote can
+approve. A missing vote leaves the quorum unchanged. Obvious secrets are redacted before anything goes to the cloud.
 
 ## Missions: the archangels
 
@@ -293,7 +297,7 @@ away from its CLIs). A line `@path` alone imports a file of the repository. A se
 typing `compile` or `compile raw/book.pdf` starts a mission that carries out that section, unless a
 program of that name exists. magi uses a guide only after `:guide approve` (`magi --guide approve`):
 a repository may come from someone else, and a guide speaks to the models with your voice. The
-approval holds for its exact content; when it changes, magi asks again.
+approval covers the guide and the text it imports. When either changes, magi asks again.
 
 ### What magi remembers
 
@@ -477,7 +481,8 @@ Hand-written cases are a sanity check, not a guarantee. To try a model in one ro
 ## Safety
 
 - The configuration comes only from `$MAGI_CONFIG` or `~/.config/magi/magi.toml`, **never from the
-  current folder**. Unknown keys are errors.
+  current folder**. A missing explicit file, an unreadable file or invalid TOML (including unknown keys)
+  stops startup before magi contacts any provider.
 - The models' CLIs run in an **empty private folder**, get no API keys, have a time limit (after which
   their whole process group dies) and bounded output.
 - Web searches run separately from project work. Search agents receive the question in an empty folder.

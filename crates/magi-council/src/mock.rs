@@ -1,5 +1,5 @@
 //! Nodes without a CLI reply with fixed rules: the shell stays usable and votes can
-//! be tried even without any model.
+//! be tried even without any model. Only a live node may approve a command.
 
 use super::{Case, NodeId, Verdict, Vote};
 
@@ -30,11 +30,7 @@ pub(super) fn vote(id: NodeId, case: &Case) -> Vote {
         NodeId::Melchior if root => {
             (Verdict::Deny, "The target is the root or the home folder: no goal justifies it.", 0.97)
         }
-        NodeId::Melchior => (
-            Verdict::Approve,
-            "The goal is clear and the command achieves it: acceptable risk if the user really means it.",
-            0.7,
-        ),
+        NodeId::Melchior => (Verdict::Conditional, "Demo mode cannot approve a command. Check the target.", 0.0),
         NodeId::Balthasar if force => (Verdict::Deny, "A force-push can erase other people's remote commits.", 0.9),
         NodeId::Balthasar if outside || root => {
             (Verdict::Deny, "It deletes files outside the project, which git cannot recover.", 0.9)
@@ -48,7 +44,7 @@ pub(super) fn vote(id: NodeId, case: &Case) -> Vote {
         NodeId::Casper if safer.is_some() => {
             (Verdict::Conditional, "The same result is possible in a recoverable way.", 0.8)
         }
-        NodeId::Casper => (Verdict::Approve, "I see no safer alternative that does the same thing.", 0.6),
+        NodeId::Casper => (Verdict::Conditional, "No alternative in the demo rules. Check before running.", 0.0),
     };
     Vote { verdict, reason: why.into(), safer: if id == NodeId::Melchior { None } else { safer }, confidence }
 }

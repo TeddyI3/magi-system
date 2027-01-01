@@ -103,6 +103,7 @@ impl App {
         }
         let Some(task) = self.brief_for(&request, &self.session.cwd.clone()) else { return };
         self.screen.log(vec![Seg::new("METATRON ", Ink::Text).bold(), Seg::new("weighs the request", Ink::Soft)]);
+        let epoch = self.screen.epoch;
         let (team, cwd, tx) = (self.team(), self.session.cwd.clone(), self.tx.clone());
         std::thread::spawn(move || {
             let cancel = AtomicBool::new(false);
@@ -113,17 +114,25 @@ impl App {
                 Some(entry) => Ok(Weighed::Less(entry)),
                 None => magi_mission::dispatch(&task, &cwd, &team, &cancel).map(|c| Weighed::Mission(Box::new(c))),
             };
-            let _ = tx.send(Msg::Dispatch { request, result });
+            let _ = tx.send(Msg::Dispatch { epoch, request, result });
         });
     }
 
-    pub(super) fn on_dispatch(&mut self, request: String, result: Result<Weighed, String>) {
+    pub(super) fn on_dispatch(&mut self, epoch: u64, request: String, result: Result<Weighed, String>) {
+        let place = match &result {
+            Ok(Weighed::Mission(c)) => c.reading.place,
+            Ok(Weighed::Less(entry)) => entry.place,
+            Err(_) => None,
+        };
+        if let Some(place) = place {
+            self.usage.count(place);
+        }
+        if epoch != self.screen.epoch {
+            return;
+        }
         let line = match result {
             Err(e) => return self.screen.say(format!("◆ no mission is possible: {e}"), Ink::Alert),
             Ok(Weighed::Mission(c)) => {
-                if let Some(place) = c.reading.place {
-                    self.usage.count(place);
-                }
                 rows(&c).into_iter().for_each(|r| self.screen.push(r));
                 start(c.reading.course, &request)
             }
@@ -140,9 +149,6 @@ impl App {
 
     /// No mission: what it is, and who would look.
     fn less(&mut self, entry: &Entry) {
-        if let Some(place) = entry.place {
-            self.usage.count(place);
-        }
         let mut segs = vec![Seg::new("METATRON ", Ink::Text).bold(), Seg::new(entry.label(), Ink::Accent)];
         segs.push(Seg::new(format!(" ({}): it needs no mission", entry.by), Ink::Muted));
         self.screen.push(Row::new(segs).hang(9));

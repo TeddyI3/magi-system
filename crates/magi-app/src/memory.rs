@@ -197,7 +197,6 @@ impl App {
             Ok(told) => told,
             Err(e) => return self.nobody_answered(&asked, &e),
         };
-        self.usage.count(told.from.place);
         if told.tokens.output > 0 {
             self.hint(told.tokens.label());
         }

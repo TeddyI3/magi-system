@@ -68,7 +68,7 @@ pub enum Msg {
     Vote { case_id: u32, node: NodeId, result: Result<(Vote, Reply), String>, place: Place },
     Request { id: u32, msg: RequestMsg },
     Ruling { target: Target, alarms: Vec<Alarm>, result: Result<(Ruling, Reply), String>, place: Place },
-    Dispatch { request: String, result: Result<Weighed, String> },
+    Dispatch { epoch: u64, request: String, result: Result<Weighed, String> },
     Mission { id: u32, msg: MissionMsg },
 }
 
@@ -76,7 +76,7 @@ pub enum Msg {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
     Case(u32),
-    Answer(u32),
+    Answer { id: u32, epoch: u64 },
 }
 
 /// The state of SEELE shown in the panel.
@@ -189,6 +189,10 @@ impl Session {
 #[derive(Default)]
 pub struct Screen {
     pub rows: Vec<Row>,
+    /// Earlier lines stay visible after `cd`, but do not go to another folder's models.
+    context_start: usize,
+    /// Changes on both `cd` and clear, even if the user later returns to the same folder.
+    epoch: u64,
     pub scroll: usize,
     pub log: VecDeque<LogEntry>,
     pub show_council: bool,
@@ -198,7 +202,9 @@ impl Screen {
     pub fn push(&mut self, row: Row) {
         self.rows.push(row);
         if self.rows.len() > MAX_LINES {
-            self.rows.drain(..self.rows.len() - MAX_LINES);
+            let dropped = self.rows.len() - MAX_LINES;
+            self.rows.drain(..dropped);
+            self.context_start = self.context_start.saturating_sub(dropped);
         }
     }
 
@@ -215,9 +221,8 @@ impl Screen {
         }
     }
 
-    fn clear(&mut self) {
-        self.rows.clear();
-        self.scroll = 0;
+    fn context_rows(&self) -> &[Row] {
+        &self.rows[self.context_start.min(self.rows.len())..]
     }
 }
 
@@ -343,6 +348,23 @@ impl App {
 
     pub fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id.index()]
+    }
+
+    /// A delayed answer, review or dispatch belongs to the prompt that requested it.
+    /// Keep the command history available to the user in both cases.
+    fn reset_context(&mut self, clear: bool) {
+        if clear {
+            self.screen.rows.clear();
+            self.screen.scroll = 0;
+        }
+        self.screen.context_start = self.screen.rows.len();
+        self.screen.epoch += 1;
+        self.entrance.reset_context();
+        self.suggestion = None;
+        self.node_state.fill(NodeState::Idle);
+        if !self.mission.as_ref().is_some_and(|m| m.stage == Stage::Supervising) {
+            self.supervisor.lamp = Lamp::Asleep;
+        }
     }
 
     /// The state to show for a node: a question or a vote in progress wins over the
@@ -495,7 +517,7 @@ impl App {
                 Msg::Vote { case_id, node, result, place } => self.on_vote(case_id, node, result, place),
                 Msg::Request { id, msg } => self.on_request(id, msg),
                 Msg::Ruling { target, alarms, result, place } => self.on_ruling(target, alarms, result, place),
-                Msg::Dispatch { request, result } => self.on_dispatch(request, result),
+                Msg::Dispatch { epoch, request, result } => self.on_dispatch(epoch, request, result),
                 Msg::Mission { id, msg } => self.on_mission(id, msg),
             }
         }

@@ -5,7 +5,6 @@ use super::process::{Job, PrivateDir, run};
 use super::spec::CommandSpec;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// What the configuration wants to know about this machine.
@@ -43,6 +42,7 @@ pub const ACCOUNTS: [(&str, &str); 3] =
 /// Longest wait for a CLI to say whether it is signed in. Without a login agy says so in half
 /// a second; with one it goes on to ask its server, and that is answer enough.
 const LOGIN_TIME: Duration = Duration::from_millis(1500);
+const OLLAMA_LIST_TIME: Duration = Duration::from_secs(3);
 const REMEMBERED: Duration = Duration::from_secs(24 * 3600);
 
 impl Probe {
@@ -59,7 +59,11 @@ impl Probe {
             asking.into_iter().filter_map(|(p, h)| h.join().unwrap_or(false).then(|| p.clone())).collect()
         });
         let programs: Vec<String> = found.into_iter().filter(|p| !signed_out.contains(p)).collect();
-        let ollama_models = programs.iter().any(|p| p == "ollama").then(list_ollama).flatten();
+        let ollama_models = if programs.iter().any(|p| p == "ollama") {
+            list_ollama(wishes, &["ollama".into(), "list".into()], OLLAMA_LIST_TIME)
+        } else {
+            None
+        };
         let cage = wishes.cage && super::cage::works();
         let browser = find(browser::PROGRAM);
         if let Some(program) = &browser {
@@ -153,23 +157,46 @@ pub fn on_path(program: &str) -> bool {
     find(program).is_some()
 }
 
-fn list_ollama() -> Option<Vec<String>> {
-    let out = Command::new("ollama").arg("list").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    if !out.status.success() {
+/// A stopped or unresponsive daemon must not hold up startup.
+fn list_ollama(wishes: &Wishes, argv: &[String], timeout: Duration) -> Option<Vec<String>> {
+    if !wishes.used.iter().any(|p| p == "ollama") {
         return None;
     }
-    Some(
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .skip(1)
-            .filter_map(|l| l.split_whitespace().next().map(String::from))
-            .collect(),
-    )
+    let dir = PrivateDir::new().ok()?;
+    let out = run(&Job::new(argv, dir.path(), timeout)).ok()?;
+    if !out.ok {
+        return None;
+    }
+    Some(out.stdout.lines().skip(1).filter_map(|l| l.split_whitespace().next().map(String::from)).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ollama_listing_is_optional_and_bounded() {
+        let dir = PrivateDir::new().unwrap();
+        let marker = dir.file("called");
+        let fake = [
+            "sh".into(),
+            "-c".into(),
+            "touch \"$1\"; printf 'NAME ID\\nlocal:latest abc\\nother:q8 def\\n'".into(),
+            "ollama".into(),
+            marker.display().to_string(),
+        ];
+        let mut wishes = Wishes::default();
+        assert_eq!(list_ollama(&wishes, &fake, OLLAMA_LIST_TIME), None);
+        assert!(!marker.exists());
+        wishes.used.push("ollama".into());
+        let models = list_ollama(&wishes, &fake, OLLAMA_LIST_TIME).unwrap();
+        assert_eq!(models, ["local:latest", "other:q8"]);
+        assert!(marker.exists());
+        let slow = ["sh", "-c", "sleep 5"].map(String::from);
+        let start = std::time::Instant::now();
+        assert_eq!(list_ollama(&wishes, &slow, Duration::from_millis(100)), None);
+        assert!(start.elapsed() < Duration::from_secs(4));
+    }
 
     #[test]
     fn relative_programs_are_never_found() {
