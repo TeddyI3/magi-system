@@ -73,6 +73,7 @@ impl<'a> Outlook<'a> {
     fn scales(&self) -> Scales<'_> {
         Scales {
             nodes: self.nodes,
+            course: self.reading.course,
             quotas: self.quotas,
             kind: Some(self.reading.trade),
             web: self.reading.web,
@@ -242,6 +243,7 @@ mod tests {
     #[test]
     fn a_plan_that_runs_out_passes_the_pen_and_the_rest_follows() {
         let (mut case, choir) = (Case::new(Kind::Dev), Choir::demo());
+        case.cfg.mission.plan = Some(true);
         case.quotas = left([60, 90, 90]);
         let (mut crew, mut o) = outlook(&case, &choir);
         assert_eq!(seats(&crew), [Melchior, Melchior, Melchior, Balthasar, Balthasar].map(Some));
@@ -279,6 +281,9 @@ mod tests {
     #[test]
     fn a_work_that_must_be_run_goes_to_who_has_a_shell() {
         let (mut case, choir) = (Case::new(Kind::Dev), Choir::demo());
+        if let magi_backends::Backend::Claude { caged, .. } = &mut case.nodes[0].backend {
+            *caged = true;
+        }
         let (mut crew, mut o) = outlook(&case, &choir);
         let moves = o.needs_shell(&mut crew);
         assert_eq!(moves[0].why, "MELCHIOR-1 has no shell");
@@ -326,6 +331,7 @@ mod tests {
     fn the_plans_are_read_again_only_when_it_is_time() {
         let (mut case, choir, no) = (Case::new(Kind::Dev), Choir::demo(), AtomicBool::new(false));
         case.nodes.iter_mut().for_each(|n| n.backend = magi_backends::Backend::Mock);
+        case.cfg.mission.plan = Some(true);
         case.quotas = left([60, 90, 90]);
         let (_, mut o) = outlook(&case, &choir);
         assert!(!o.refresh(false, &no), "they were read a moment ago");

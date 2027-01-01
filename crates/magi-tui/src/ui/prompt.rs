@@ -3,10 +3,12 @@
 //! vote on.
 
 use super::View;
+use super::help::item;
 use super::text::{ends, fit, skip_width, spans, truncate};
-use super::widgets::{badge, spinner};
+use super::widgets::{badge, section, spinner};
 use crate::theme::*;
 use magi_angels::{Course, Want};
+use magi_app::commands::Command;
 use magi_app::view::duration;
 use magi_app::{App, Mode};
 use ratatui::Frame;
@@ -31,6 +33,21 @@ pub(super) fn suggestion(f: &mut Frame, app: &App, area: Rect) {
         )
     };
     f.render_widget(Paragraph::new(ends(left, vec![Span::styled(right, fg(DIM))], area.width as usize)), area);
+}
+
+/// The commands that the name being typed can still become, right above it.
+pub(super) fn helper(f: &mut Frame, found: &[&Command], area: Rect) {
+    if found.is_empty() {
+        return;
+    }
+    let room = area.height.saturating_sub(1) as usize;
+    let shown = if found.len() > room { room.saturating_sub(1) } else { found.len() };
+    let mut lines = vec![section("COMMANDS", "", area.width)];
+    lines.extend(found[..shown].iter().map(|c| fit(Line::from(item(c.usage, c.what)), area.width as usize)));
+    if shown < found.len() {
+        lines.push(Line::styled(format!("  … {} more · :h shows them all", found.len() - shown), fg(DIM)));
+    }
+    f.render_widget(Paragraph::new(lines), area);
 }
 
 pub(super) fn draw(f: &mut Frame, v: &View, area: Rect) {
@@ -110,6 +127,8 @@ fn frame(v: &View) -> (ratatui::style::Color, Option<String>) {
         }
         Mode::Goal => (AMBER, Some("goal · split into missions; you start each one and approve it".into())),
         Mode::Missed => (TEXT, Some("not what you asked · what you say here is read by :base".into())),
+        Mode::Note { own: false } => (TEAL, Some("a note for whoever works on this project next".into())),
+        Mode::Note { own: true } => (TEAL, Some("a note of yours, for every project".into())),
         Mode::Bypass => (RED, Some("runs without asking the council".into())),
         Mode::Risky(r) => {
             (RED, Some(format!("the council will vote · {}: {}", r.class.label().to_lowercase(), r.reasons.join("; "))))

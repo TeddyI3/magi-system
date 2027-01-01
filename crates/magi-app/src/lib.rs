@@ -7,6 +7,7 @@
 //! - [`view`]: rows and semantic inks
 //! - `input`: keys and submission
 //! - `builtins`: cd, export, unset, :nodes, :angels, :missions, :copy, :help
+//! - [`commands`]: what can be typed after a colon, for the helper, the help and the manual
 //! - `deliberation`: the council's votes
 //! - [`entrance`]: the one way in, for `??` and `:mission`: an answer, a run, work taken up
 //!   again, a mission; and F5, one step further
@@ -16,9 +17,11 @@
 //! - [`mission`]: the missions (`:mission`, `:test`, `:audit`, F3, `:missions`) and their archive
 //! - [`memory`]: what magi remembers of the project (`:project`, `:goal`, `:missed`)
 //! - `guide`: the project's `MAGI.md`
+//! - `notes`: what is remembered (`:note`, `:notes`, `:prefer`)
 //! - [`copy`]: the text on screen without the rest (`:copy`, F4)
 
 mod builtins;
+pub mod commands;
 pub mod copy;
 mod deliberation;
 pub mod dispatch;
@@ -28,6 +31,7 @@ mod guide;
 mod input;
 pub mod memory;
 pub mod mission;
+mod notes;
 mod questions;
 mod supervision;
 pub mod view;
@@ -235,6 +239,10 @@ pub enum Mode {
     Goal,
     /// The user says that magi took a request for something else.
     Missed,
+    /// Something to remember: of this project, or the user's own for all of them.
+    Note {
+        own: bool,
+    },
     Bypass,
     /// The council will vote before it runs.
     Risky(Risk),
@@ -363,9 +371,10 @@ impl App {
             Intent::Answer(_) => Mode::Answer,
             Intent::Goal(_) => Mode::Goal,
             Intent::Missed(_) => Mode::Missed,
+            Intent::Note { own, .. } => Mode::Note { own },
             Intent::Bypass(_) => Mode::Bypass,
             Intent::Shell { risk: Some(risk), .. } => Mode::Risky(risk),
-            Intent::Shell { .. } | Intent::Empty => Mode::Command,
+            Intent::Shell { .. } | Intent::Notes(_) | Intent::Empty => Mode::Command,
         }
     }
 

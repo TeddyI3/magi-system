@@ -78,9 +78,11 @@ pub fn read(backend: &Backend, timeout: Duration, cancel: Option<&AtomicBool>) -
             let job = Job::new(&argv, dir.path(), timeout).stdin(CODEX_ASKS).cancel(cancel);
             codex(&first_line(&job, |l| codex(l).is_some()).ok()??)
         }
-        Backend::Agy { model } => {
+        Backend::Agy { model, caged } => {
             let home = std::env::var_os("HOME").map(PathBuf::from);
-            agy_table(&ask(&agy::caged(strings(["agy", "usage"]), home.as_deref(), dir.path()))?, model.as_deref())
+            let argv = strings(["agy", "usage"]);
+            let argv = if *caged { agy::caged(argv, home.as_deref(), dir.path()) } else { argv };
+            agy_table(&ask(&argv)?, model.as_deref())
         }
         Backend::Ollama { .. } | Backend::Cmd { .. } | Backend::Mock => None,
     }

@@ -19,6 +19,8 @@ fn demo_app() -> App {
 
 fn demo_app_with(mut cfg: Config) -> App {
     cfg.mission.dir.get_or_insert_with(|| "/nonexistent/magi-tests".into());
+    // Never the notes of whoever runs the tests.
+    cfg.memory.dir.get_or_insert_with(|| "/nonexistent/magi-notes".into());
     let timeout = Duration::from_secs(5);
     let nodes = NodeId::ALL.map(|id| Node { id, backend: Backend::Mock, effort: "low".into(), timeout, isolate: true });
     let seele = Seele::new(&cfg.seele, Backend::Mock, timeout, true);
@@ -302,7 +304,7 @@ fn what_was_misread_is_written_down_for_base_development() {
     assert!(screen_text(&app).contains("nothing to say it of"));
     type_line(&mut app, ":mission write a note");
     settle(&mut app, ready);
-    app.on_key(Key::Char('n'));
+    app.on_key(Key::Char('N'));
     let id = app.mission.as_ref().unwrap().label();
     assert_eq!(app.editor.text(), format!(":missed {id} "), "the mission waits meanwhile");
     "I wanted to read it".chars().for_each(|c| app.on_key(Key::Char(c)));
@@ -428,11 +430,11 @@ fn a_mission_waits_for_the_user_and_then_applies() {
     settle(&mut app, ready);
     let m = app.mission.as_ref().unwrap();
     assert!(m.report.as_ref().unwrap().clean_approval());
-    assert!(m.plan.is_some() && m.casting.is_some(), "roles and plan come before the code");
+    assert!(m.casting.is_some() && !m.findings.is_empty(), "who works and what is there come before the code");
     assert_eq!(m.round, 2, "the demo reviewer asks for a change, the writer fixes it");
     assert!(m.timeline.iter().any(|e| e.row.text().contains("asks for changes")));
     assert_eq!(m.tab, Tab::Review, "the page follows the mission");
-    assert!(m.at_work().next().is_none() && m.agents.len() == 7, "two rounds of agents, all back");
+    assert!(m.at_work().next().is_none() && m.agents.len() == 6, "two rounds of agents, all back");
     assert!(m.agents.iter().any(|a| a.angel == Angel::Raphael), "Raphael fixed what Raguel found");
     assert!(!m.diff.is_empty());
     assert!(!project.file("MISSION-DEMO.md").exists(), "nothing in the project before the yes");
@@ -575,6 +577,71 @@ fn what_is_left_is_fixed_with_one_key() {
     app.on_key(Key::Char('f'));
     assert!(app.shutdown()[0].contains("stays in") && copies(state.path()) == 1);
 }
+/// What a mission would remember goes in with the work, or stays out by itself; the next
+/// mission and the questions read it.
+#[test]
+fn a_note_goes_in_only_with_the_users_yes() {
+    let (project, state) = (git_repo(), PrivateDir::new().unwrap());
+    let mut app = mission_app(state.path(), project.path());
+    let note = project.file("magi-notes/demo-file.md");
+    let files = |a: &App| {
+        let r = a.mission.as_ref().unwrap().report.as_ref().unwrap();
+        r.snapshot.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
+    };
+    type_line(&mut app, ":mission write a test note (demo: the writer leaves a note)");
+    settle(&mut app, ready);
+    let m = app.mission.as_ref().unwrap();
+    assert!(m.has_notes() && m.report.as_ref().unwrap().clean_approval());
+    assert!(m.timeline.iter().any(|e| e.row.text().starts_with("new note demo-file: The demo has no model")));
+    assert_eq!(files(&app), ["MISSION-DEMO.md", "magi-notes/demo-file.md"]);
+    app.on_key(Key::Char('n'));
+    assert_eq!(files(&app), ["MISSION-DEMO.md"], "the work without the note");
+    assert!(!app.mission.as_ref().unwrap().diff.iter().any(|l| l.text.contains("magi-notes")));
+    app.on_key(Key::Char('n'));
+    app.on_key(Key::Char('a'));
+    assert!(app.mission.is_none() && project.file("MISSION-DEMO.md").exists() && !note.exists());
+
+    app.on_key(Key::Ctrl('u')); // Clear the offered commit command.
+    type_line(&mut app, ":mission write it again (demo: the writer leaves a note)");
+    settle(&mut app, ready);
+    app.on_key(Key::Char('a'));
+    assert!(note.exists(), "with the user's yes it is in the project");
+    app.on_key(Key::Ctrl('u'));
+    type_line(&mut app, ":mission write one more");
+    let told = |a: &App| a.mission.as_ref().unwrap().timeline.iter().map(|e| e.row.text()).collect::<Vec<_>>();
+    assert!(told(&app).iter().any(|l| l == "1 note from earlier work: demo-file"), "{:?}", told(&app));
+    settle(&mut app, ready);
+}
+
+#[test]
+fn notes_are_written_and_read_from_the_command_line() {
+    let (project, own) = (git_repo(), PrivateDir::new().unwrap());
+    let mut cfg = Config::default();
+    cfg.memory.dir = Some(own.file("notes"));
+    let mut app = demo_app_with(cfg);
+    type_line(&mut app, &format!("cd {}", project.path().display()));
+    type_line(&mut app, ":note don't use floats: they lose a cent");
+    assert!(project.file("magi-notes/don-t-use-floats.md").exists(), "{}", screen_text(&app));
+    type_line(&mut app, ":p indent: tabs, not spaces");
+    assert_eq!(std::fs::read_to_string(own.file("notes/indent.md")).unwrap(), "tabs, not spaces\n");
+    app.screen.rows.clear();
+    type_line(&mut app, ":notes");
+    let text = screen_text(&app);
+    for part in
+        ["this project  1 note", "don-t-use-floats  don't use floats", "in every project  1 note", "indent  tabs"]
+    {
+        assert!(text.contains(part), "{part:?} is missing:\n{text}");
+    }
+    app.screen.rows.clear();
+    type_line(&mut app, ":notes indent");
+    assert!(screen_text(&app).contains("  tabs, not spaces") && !screen_text(&app).contains("floats"));
+    type_line(&mut app, "?? why do we lose a cent?");
+    settle(&mut app, |a| !a.entrance.busy());
+    assert!(app.screen.log.iter().any(|e| e.row.text() == "notes don-t-use-floats"), "the question gets it");
+    type_line(&mut app, "cd /");
+    type_line(&mut app, ":note x y");
+    assert!(screen_text(&app).contains("not noted: / is not a project"), "{}", screen_text(&app));
+}
 
 #[test]
 fn a_test_and_an_audit_end_in_their_report() {
@@ -678,12 +745,12 @@ fn metatron_tells_who_would_do_what_without_starting_anything() {
     settle(&mut app, |a| !a.editor.is_empty());
     let text = screen_text(&app);
     for part in
-        ["METATRON Combat · create · normal", "MELCHIOR-1", "GABRIEL plans", "MICHAEL writes", "RAGUEL reviews", "● "]
+        ["METATRON Combat · create · normal", "MELCHIOR-1", "URIEL explores", "MICHAEL writes", "RAGUEL reviews", "● "]
     {
         assert!(text.contains(part), "{part} is missing:\n{text}");
     }
     assert!(app.mission.is_none() && copies(state.path()) == 0 && archived(state.path()).is_empty());
-    assert_eq!(app.editor.text(), ":mission write a test note", "Enter starts it");
+    assert_eq!(app.editor.text(), ":m write a test note", "Enter starts it");
     app.on_key(Key::Enter);
     assert!(app.mission.is_some());
     settle(&mut app, ready);
@@ -776,8 +843,8 @@ fn quitting_with_a_mission_open_asks_twice_and_keeps_a_ready_copy() {
     settle(&mut app, |a| a.running.is_none());
     app.on_key(Key::Ctrl('d'));
     assert!(!app.quit, "a command in between takes the warning back");
-    app.on_key(Key::Ctrl('d'));
-    assert!(app.quit);
+    type_line(&mut app, ":q");
+    assert!(app.quit, "`:q` is the same");
     let farewell = app.shutdown();
     assert!(farewell[0].contains("stays in"), "{farewell:?}");
     assert_eq!(copies(state.path()), 1, "a ready mission is not thrown away on leaving");
@@ -820,7 +887,7 @@ fn every_mission_is_archived_and_opens_again() {
     app.on_key(Key::F(3));
     let m = app.shown().expect("the last mission opens");
     assert_eq!((m.name.as_deref(), m.closed.as_deref()), (Some(name.as_str()), Some("discarded")));
-    assert!(m.plan.is_some() && !m.diff.is_empty());
+    assert!(!m.findings.is_empty() && !m.diff.is_empty());
     app.on_key(Key::Char('a'));
     app.on_key(Key::Char('6'));
     assert_eq!(app.shown().unwrap().tab, Tab::Diff, "the pages move, nothing else");
@@ -870,6 +937,8 @@ fn the_command_line_knows_what_enter_will_do() {
     assert!(matches!(mode(":mission why does it fail?"), Mode::Ask(Some(Want::Answer))));
     assert!(matches!(mode(":audit"), Mode::Mission(Some(Course::Audit))));
     assert!(matches!(mode(":dispatch x"), Mode::Dispatch));
+    assert!(matches!(mode(":n x"), Mode::Note { own: false }) && matches!(mode(":p x"), Mode::Note { own: true }));
+    assert!(matches!(mode(":notes x"), Mode::Command));
     assert!(matches!(mode("!rm -rf x"), Mode::Bypass));
     assert!(matches!(mode("rm -rf x"), Mode::Risky(_)));
 }

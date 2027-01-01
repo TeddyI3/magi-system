@@ -212,7 +212,28 @@ fn an_unknown_option_starts_nothing() {
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("unknown option --misson"));
 }
 
-/// A fake `claude` that replies as when the safety filters stop the turn.
+/// A folder with a fake `claude` that does what `script` says.
+fn claude_that(script: &str) -> PrivateDir {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = PrivateDir::new().unwrap();
+    std::fs::write(bin.file("claude"), format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(bin.file("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+fn mission_with(bin: &PrivateDir, home: &PrivateDir, repo: &PrivateDir, request: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_magi"))
+        .args(["--mission", request])
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env("MAGI_CONFIG", home.file("magi.toml"))
+        .env("PATH", format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap()))
+        .env_remove("XDG_STATE_HOME")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
 fn refusing_claude() -> PrivateDir {
     use std::os::unix::fs::PermissionsExt;
     let bin = PrivateDir::new().unwrap();
@@ -253,6 +274,143 @@ local = true"#,
     assert!(out.status.success(), "{progress}");
     assert!(stdout(&out).contains("written: note.md"), "{}\n{progress}", stdout(&out));
     assert!(!repo.file("note.md").exists());
+}
+/// Whoever fixes starts from what was done and knows where to look; whoever reviews judges
+/// the work without the reasons of who wrote it.
+#[test]
+fn whoever_fixes_gets_the_note_and_whoever_reviews_does_not() {
+    let bin = claude_that(
+        r#"case "$*" in
+*MICHAEL*) who=michael; seq 30 > list.txt; say='"result":"did: list.txt\nwhy: one a line, for the reader\nleft: list.txt:29 the total"' ;;
+*RAPHAEL*) who=raphael; echo total >> list.txt; say='"result":"did: the total"' ;;
+*) who=raguel; say='"structured_output":{"verdict":"approve","summary":"good","issues":[]}'
+   [ -e "$0.raphael" ] || say='"structured_output":{"verdict":"changes","summary":"no","issues":["H list.txt:3 no total -> add it"]}' ;;
+esac
+cat >> "$0.$who"
+printf '%s' "{$say}""#,
+    );
+    let (home, repo) = (PrivateDir::new().unwrap(), git_repo());
+    let real = ALL_MOCK.replacen("\"mock\"", "\"claude:opus\"", 1).replacen("\"mock\"", "\"claude:haiku\"", 1);
+    std::fs::write(home.file("magi.toml"), format!("{real}quota = false\n[angels]\nscouts = 0\ntests = false\n"))
+        .unwrap();
+    let out = mission_with(&bin, &home, &repo, "write a list");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let told = |who: &str| std::fs::read_to_string(bin.file(&format!("claude.{who}"))).unwrap();
+    let note = told("raphael");
+    for part in ["A list.txt  +30", "MICHAEL: did: list.txt\nwhy: one a line", "open first:\nlist.txt:1-30\n"] {
+        assert!(note.contains(part), "{part:?} is missing:\n{note}");
+    }
+    assert!(!told("michael").contains("The work so far"), "nothing was done before");
+    assert!(told("raguel").contains("+30\n") && !told("raguel").contains("for the reader"), "{}", told("raguel"));
+}
+
+/// What the writer says is worth knowing is a note in the project once the user says yes, and
+/// whoever works on the next request reads it, next to what the user wants everywhere.
+#[test]
+fn a_mission_remembers_and_the_next_one_knows() {
+    let bin = claude_that(
+        r#"case "$*" in
+*MICHAEL*) who=michael; seq 3 >> list.txt
+   say='"result":"did: list.txt\nnote: one-a-line — One number a line, since the scale reads it so. See [[scale]]."' ;;
+*) who=raguel; say='"structured_output":{"verdict":"approve","summary":"good","issues":[]}' ;;
+esac
+{ echo "$*"; cat; } > "$0.$who"
+printf '%s' "{$say}""#,
+    );
+    let (home, repo) = (PrivateDir::new().unwrap(), git_repo());
+    let real = ALL_MOCK.replacen("\"mock\"", "\"claude:opus\"", 1).replacen("\"mock\"", "\"claude:haiku\"", 1);
+    std::fs::write(home.file("magi.toml"), format!("{real}quota = false\n[angels]\nscouts = 0\ntests = false\n"))
+        .unwrap();
+    std::fs::create_dir_all(home.file(".config/magi/notes")).unwrap();
+    std::fs::write(home.file(".config/magi/notes/tabs.md"), "Tabs, not spaces.\n").unwrap();
+    let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap());
+    let mission = |answer: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_magi"))
+            .args(["--mission", "write a list"])
+            .current_dir(repo.path())
+            .env("HOME", home.path())
+            .env("MAGI_CONFIG", home.file("magi.toml"))
+            .env("PATH", &path)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(answer.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr))
+    };
+    let told = |who: &str| std::fs::read_to_string(bin.file(&format!("claude.{who}"))).unwrap();
+    let note = repo.file("magi-notes/one-a-line.md");
+
+    let said = mission("n\na\n");
+    assert!(said.contains("n leave the notes out") && said.contains("the notes are left out"), "{said}");
+    assert!(repo.file("list.txt").exists() && !note.exists(), "the work without the note");
+    let first = told("michael");
+    assert!(first.contains("note: short-name") && !first.contains("What earlier work left"), "{first}");
+    assert!(first.contains("What the user wants in every project") && first.contains("[[tabs]] Tabs"), "{first}");
+    assert!(!told("raguel").contains("the scale reads it"), "the reviewers judge the work alone");
+
+    let said = mission("a\n");
+    assert!(said.contains("## Notes") && said.contains("- new `one-a-line`: One number a line"), "{said}");
+    assert!(!said.contains("note: one-a-line"), "told once: {said}");
+    assert_eq!(
+        std::fs::read_to_string(&note).unwrap(),
+        "One number a line, since the scale reads it so. See [[scale]].\n"
+    );
+    let said = mission("x\n");
+    assert!(said.contains("1 note from earlier work: one-a-line"), "{said}");
+    assert!(!said.contains("## Notes"), "the same words again change nothing: {said}");
+    for who in ["michael", "raguel"] {
+        assert!(told(who).contains("[[one-a-line]] One number a line"), "{}", told(who));
+    }
+
+    let config = home.file("magi.toml");
+    let list = stdout(&magi(home.path(), repo.path(), Some(&config), &["--notes"]));
+    assert!(list.contains("one-a-line  One number a line") && list.contains("tabs  Tabs, not spaces."), "{list}");
+    let one = stdout(&magi(home.path(), repo.path(), Some(&config), &["--notes", "one-a-line"]));
+    assert!(one.contains("→ scale  not written yet"), "{one}");
+}
+
+/// What Remiel writes while the reviewers read reaches them in the round after, and what it
+/// had found is settled only by whoever looks at the last fix.
+#[test]
+fn the_reviewers_are_told_what_happened_while_they_were_reading() {
+    // `last`: what the reviewer does the third time, on the last fix.
+    let mission = |last: &str| {
+        let script = r#"case "$*" in
+*MICHAEL*) who=michael; echo one > list.txt; say='"result":"did: list.txt"' ;;
+*RAPHAEL*) who=raphael; echo more >> list.txt; say='"result":"did: more"' ;;
+*REMIEL*) who=remiel; echo "a test by remiel" > test_list.txt
+   say='"structured_output":{"command":"test $(wc -l < list.txt) -ge 3","covered":"the lines","failures":["H list.txt:1 the total is missing -> add it"]}' ;;
+*RAGUEL*) n=$(cat "$0.turns" 2>/dev/null | wc -l | tr -d ' '); echo >> "$0.turns"; who=raguel$n
+   say='"structured_output":{"verdict":"changes","summary":"no","issues":["M list.txt:1 too short -> add"]}'
+   [ "$n" = 2 ] && LAST ;;
+*) who=other; say='"result":""' ;;
+esac
+cat > "$0.$who"
+printf '%s' "{$say}""#;
+        let bin = claude_that(&script.replace("LAST", last));
+        let (home, repo) = (PrivateDir::new().unwrap(), git_repo());
+        let real = ALL_MOCK.replacen("\"mock\"", "\"claude:opus\"", 1).replacen("\"mock\"", "\"claude:haiku\"", 1);
+        let config = format!("{real}quota = false\n[angels]\nscouts = 0\nreviewers = 1\n");
+        std::fs::write(home.file("magi.toml"), config).unwrap();
+        let out = mission_with(&bin, &home, &repo, "write a list");
+        (bin, format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr)))
+    };
+    let (bin, said) = mission(r#"say='"structured_output":{"verdict":"approve","summary":"good","issues":[]}'"#);
+    let told = |who: &str| std::fs::read_to_string(bin.file(&format!("claude.{who}"))).unwrap();
+    assert!(!told("raguel0").contains("a test by remiel"), "it was not there yet");
+    let (second, last) = (told("raguel1"), told("raguel2"));
+    assert!(second.contains("only what changed since") && second.contains("+a test by remiel"), "{second}");
+    assert!(last.contains("had found this before") && last.contains("the total is missing"), "{last}");
+    assert!(!last.contains("a test by remiel") && last.contains("+more"), "the test was seen before: {last}");
+    assert!(said.contains("a apply"), "approved, tested, and nothing left: {said}");
+
+    let (_, said) = mission("exit 1");
+    assert!(said.contains("no reviewer saw it") && said.contains("! apply"), "nobody said it is solved: {said}");
 }
 
 #[test]
@@ -316,7 +474,8 @@ impl Terminal {
     /// The program that runs in it.
     fn name(&self) -> String {
         let pid = std::fs::read_to_string(self.home.file("pid")).unwrap_or_default();
-        std::fs::read_to_string(format!("/proc/{}/comm", pid.trim())).unwrap_or_default().trim().to_string()
+        let ps = Command::new("ps").args(["-o", "comm=", "-p", pid.trim()]).output().unwrap();
+        String::from_utf8_lossy(&ps.stdout).trim().rsplit('/').next().unwrap_or_default().to_string()
     }
 
     fn keys(&mut self, keys: &str) {
@@ -404,7 +563,8 @@ fn the_text_is_shown_alone_to_be_copied() {
     const ENTER: &str = "\x1b[?1049h";
     let Some(mut t) = Terminal::open() else { return };
     let long = "x".repeat(150);
-    t.keys(&format!("printf 'one {long}\\ntwo\\n'\r"));
+    // The word is whole only in what the command prints, not in the line that is typed.
+    t.keys(&format!("printf 'one {long}\\nt%so\\n' w\r"));
     t.wait("the command ran", |t| t.written().contains("two"));
     std::thread::sleep(std::time::Duration::from_millis(400));
     t.keys(":copy\r");

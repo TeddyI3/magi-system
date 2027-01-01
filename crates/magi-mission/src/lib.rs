@@ -36,6 +36,8 @@
 //! - [`misread`]: the requests that magi took for something else, as the user says
 //! - [`errand`]: what no mission can do, commit and push, and the commands that do it
 //! - `wire`: the few words they use among themselves
+//! - `note`: what whoever takes over the work is told about it
+//! - [`memory`]: the notes that last, from one mission to the next
 //! - `bench`: where magi runs the tests
 //! - [`diff`]: added lines, excerpts and statistics
 //! - `prompts`: the texts for the archangels
@@ -52,9 +54,11 @@ pub mod goal;
 pub mod guide;
 pub mod inquiry;
 mod inspect;
+pub mod memory;
 pub mod misread;
 mod mock;
 pub mod needs;
+mod note;
 pub mod past;
 pub mod plan;
 mod prompts;
@@ -109,16 +113,16 @@ pub struct Team {
     pub cfg: Config,
 }
 
-/// The sentence that sums up a summary: the first line with real text, without
-/// markdown marks (a title such as "**Summary**" says nothing).
+/// The sentence that sums up a summary: what was done, if it says so (`did: …`), or the
+/// first line with real text, without markdown marks (a title such as "**Summary**" says
+/// nothing).
 pub fn headline(summary: &str) -> String {
     let plain =
         |l: &str| l.replace("**", "").replace('`', "").trim_start_matches(['#', '-', '*', ' ']).trim().to_string();
     let lines: Vec<String> = summary.lines().map(plain).filter(|l| !l.is_empty()).collect();
-    lines
-        .iter()
-        .find(|l| l.chars().count() >= 30 && !l.ends_with(':'))
-        .or(lines.first())
+    let did = lines.iter().find_map(|l| l.strip_prefix("did:").map(str::trim)).filter(|l| !l.is_empty());
+    did.or_else(|| lines.iter().map(String::as_str).find(|l| l.chars().count() >= 30 && !l.ends_with(':')))
+        .or(lines.first().map(String::as_str))
         .map(|l| text::one_line(l, 200))
         .unwrap_or_else(|| "(no summary)".to_string())
 }
@@ -155,15 +159,18 @@ pub fn prepare(cwd: &Path, parent: &Path) -> Result<Prepared, String> {
 /// Folders magi does not turn into a repository: `/` and the home folder hold
 /// everything, and a mission there would copy all of it.
 fn refuse_as_project(cwd: &Path) -> Result<(), String> {
+    if !holds_everything(cwd) {
+        return Ok(());
+    }
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    Err(format!("magi does not make a repository of {}: cd into the folder the mission is about", cwd.display()))
+}
+
+/// `/` and the home folder, which are no project.
+fn holds_everything(cwd: &Path) -> bool {
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).and_then(|h| h.canonicalize().ok());
-    if cwd.parent().is_none() || home.as_deref() == Some(cwd.as_path()) {
-        return Err(format!(
-            "magi does not make a repository of {}: cd into the folder the mission is about",
-            cwd.display()
-        ));
-    }
-    Ok(())
+    cwd.parent().is_none() || home.as_deref() == Some(cwd.as_path())
 }
 
 /// `128 files: 43 .rs, 9 .toml, 5 .md`: enough to tell what kind of project it is.
@@ -288,6 +295,11 @@ pub enum Event {
         findings: usize,
         refuted: usize,
     },
+    /// The notes that the mission proposes, and why some could not be written, if any.
+    Noted {
+        notes: Vec<memory::Proposed>,
+        lost: Option<String>,
+    },
     /// SEELE wakes on these alarms.
     Alarms(Vec<Alarm>),
     Ruled {
@@ -361,6 +373,8 @@ pub struct Report {
     pub trial: Option<Trial>,
     /// What the auditors found.
     pub audit: Option<Audit>,
+    /// The changes to the project's notes, which are in `snapshot` too.
+    pub notes: Vec<memory::Proposed>,
     /// What did not go all the way (a part not written, a failed fix, no reviewer).
     pub problems: Vec<String>,
     /// Everything that went wrong on the way, `problems` included: what wakes SEELE.
@@ -386,6 +400,7 @@ impl Report {
             reviews: Vec::new(),
             trial: None,
             audit: None,
+            notes: Vec::new(),
             problems: Vec::new(),
             troubles: Vec::new(),
             alarms: Vec::new(),
@@ -642,14 +657,14 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(verdicts, [Verdict::Changes, Verdict::Approve]);
         use Angel::*;
-        assert_eq!(sent, [Uriel, Gabriel, Michael, Remiel, Raguel, Raphael, Raguel], "each in its turn");
+        let mut sent = sent;
+        sent[2..4].sort_by_key(|a| *a != Remiel);
+        assert_eq!(sent, [Uriel, Michael, Remiel, Raguel, Raphael, Raguel], "each in its turn, or side by side");
         assert_eq!((report.findings.len(), report.said.len()), (1, 2));
         let runs = events.iter().filter(|e| matches!(e, Event::Running(_))).count();
         assert_eq!(runs, 2, "after the fix magi runs the same tests again, without asking anybody");
-        if magi_backends::cage::works() {
-            assert_eq!(report.trial.as_ref().map(Trial::label), Some("tests pass"));
-            assert!(report.clean_approval() && report.alarms.is_empty() && report.ruling.is_none());
-        }
+        assert_eq!(report.trial.as_ref().map(Trial::label), Some("tests pass"));
+        assert!(report.clean_approval() && report.alarms.is_empty() && report.ruling.is_none());
         assert!(!project.0.join(mock::FILE).exists(), "nothing enters the project by itself");
 
         worktree.apply(&report.snapshot).unwrap();
@@ -658,6 +673,137 @@ pub(crate) mod tests {
         let copy = worktree.path().to_path_buf();
         worktree.remove().unwrap();
         assert!(!copy.exists());
+    }
+
+    /// What a writer says is worth knowing goes in with the work, or stays out by itself.
+    #[test]
+    fn a_mission_leaves_a_note_and_the_next_one_reads_it() {
+        let asked = format!("write a note ({})", mock::REMEMBERS);
+        let own = TempDir::new();
+        let cfg = magi_config::MemoryConfig { dir: Some(own.0.clone()), ..Default::default() };
+        let (mut report, worktree, events, _, project, _state) = demo(&Brief::plain(&asked));
+        let paths = |r: &Report| r.snapshot.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+        assert_eq!(paths(&report), [mock::FILE, "magi-notes/demo-file.md"]);
+        assert!(report.clean_approval() && report.rounds == 2, "a note is not one more thing to review");
+        let noted = events.iter().position(|e| matches!(e, Event::Noted { notes, lost: None } if notes.len() == 1));
+        let judged = events.iter().rposition(|e| matches!(e, Event::Reviewed { .. }));
+        assert!(noted > judged && judged.is_some(), "written after the reviews");
+        assert!(!project.0.join("magi-notes").exists(), "nothing enters the project by itself");
+
+        worktree.apply(&report.snapshot).unwrap();
+        let next = Brief::plain("write another").remembering(&project.0, &cfg);
+        assert_eq!(next.known.names, ["demo-file"]);
+        assert!(next.known.as_text().contains("[[demo-file]] The demo has no model"), "{}", next.known.as_text());
+
+        memory::leave_out(&mut report, &worktree).unwrap();
+        assert_eq!((paths(&report), report.notes.len()), (vec![mock::FILE.to_string()], 0), "the work stays");
+        worktree.remove().unwrap();
+    }
+
+    #[test]
+    fn a_mission_without_a_place_for_notes_says_so() {
+        let asked = Brief::plain(&format!("write a note ({})", mock::REMEMBERS));
+        let (project, state) = (repo(), TempDir::new());
+        std::fs::write(project.0.join(".gitignore"), "magi-notes/\n").unwrap();
+        let mission = |team: &Team| {
+            let events = Mutex::new(Vec::new());
+            let emit = |e| events.lock().unwrap().push(e);
+            let wt = prepare(&project.0, &state.0).unwrap().worktree;
+            let (report, wt) = run(&asked, wt, team, &AtomicBool::new(false), &emit, &|_| None).unwrap();
+            let left = wt.path().join("magi-notes").exists();
+            wt.remove().unwrap();
+            let lost = events.into_inner().unwrap().into_iter().find_map(|e| match e {
+                Event::Noted { lost, .. } => Some(lost.unwrap_or_default()),
+                _ => None,
+            });
+            assert!(report.notes.is_empty() && report.clean_approval() && !left);
+            lost
+        };
+        assert!(mission(&demo_team()).is_some_and(|why| why.contains("git ignores magi-notes/")));
+        let mut team = demo_team();
+        team.cfg.memory.enabled = false;
+        assert_eq!(mission(&team), None, "nobody asked for notes");
+    }
+
+    /// SEELE takes these lines as certain: they say what magi did, and do not deny the tests that
+    /// the agents say they ran.
+    #[test]
+    fn seele_is_told_only_what_magi_knows_of_the_tests() {
+        let told = |team: &Team| {
+            let (mut report, worktree, _, _, _project, _state) = demo_with(&Brief::plain("write a note"), team);
+            let ended = flow::facts(&report, false);
+            report.trial = None;
+            worktree.remove().unwrap();
+            (ended, flow::facts(&report, false))
+        };
+        let mut team = demo_team();
+        let (passed, after_a_fix) = told(&team);
+        assert!(passed.contains("magi itself ran the tests: they pass"), "{passed}");
+        assert!(after_a_fix.contains("magi itself ran no test after the last change"), "{after_a_fix}");
+        team.cfg.angels.tests = false;
+        let (small, _) = told(&team);
+        assert!(small.contains("had no tester") && small.contains("the agents may have run them"), "{small}");
+    }
+
+    /// The rounds are over and the tests fail: one more fix, kept only if it works.
+    #[test]
+    fn tests_that_fail_at_the_end_get_a_last_fix() {
+        let stubborn = |fixes: u8| demo(&Brief::plain(&format!("write a note ({}{fixes} )", mock::STUBBORN)));
+        let revised =
+            |w: &Worktree| std::fs::read_to_string(w.path().join(mock::FILE)).unwrap().matches("Revised").count();
+        let (report, worktree, _, sent, _project, _state) = stubborn(2);
+        assert_eq!(sent.iter().filter(|a| **a == Angel::Raphael).count(), 2, "the round's fix and the last one");
+        assert_eq!((report.trial.as_ref().map(Trial::label), revised(&worktree)), (Some("tests pass"), 2));
+        assert_eq!(sent.last(), Some(&Angel::Raguel), "a reviewer looks at the last fix");
+        assert!(report.objection().is_none() && report.troubles.is_empty(), "{:?}", report.troubles);
+        worktree.remove().unwrap();
+
+        let (report, worktree, _, sent, _project, _state) = stubborn(9);
+        assert_eq!(sent.iter().filter(|a| **a == Angel::Raphael).count(), 2, "it does not go on forever");
+        assert_eq!((report.trial.as_ref().map(Trial::label), revised(&worktree)), (Some("tests fail"), 1));
+        assert_eq!(report.said.len(), 2, "what was left out is not told as done");
+        assert!(report.troubles.iter().any(|t| t.contains("it was left out")));
+        worktree.remove().unwrap();
+
+        // Tests that cannot run any more are not tests that pass.
+        let (report, worktree, _, _, _project, _state) = demo(&Brief::plain(&format!("write a note ({})", mock::LOST)));
+        assert_eq!((report.trial.as_ref().map(Trial::label), revised(&worktree)), (Some("tests fail"), 1));
+        assert!(report.troubles.iter().any(|t| t.contains("it was left out")));
+        worktree.remove().unwrap();
+    }
+
+    /// The reviewers read while Remiel writes: an approval counts once one of them has seen
+    /// the tests too, and nobody is asked twice if there is nothing new to see.
+    #[test]
+    fn what_the_tester_writes_meanwhile_is_seen_before_an_approval_counts() {
+        use Angel::*;
+        for (writes, looks) in [(mock::WRITES_TESTS, 2), ("", 1)] {
+            let (report, worktree, _, sent, ..) =
+                demo(&Brief::plain(&format!("write a note ({}; {writes})", mock::CONTENT)));
+            assert_eq!((report.rounds, sent.iter().filter(|a| **a == Raguel).count()), (1, looks), "{sent:?}");
+            assert_eq!(report.snapshot.files.len(), looks, "the note, and the test if there is one");
+            assert!(report.clean_approval() && report.troubles.is_empty(), "{:?}", report.troubles);
+            worktree.remove().unwrap();
+        }
+    }
+
+    /// One agent at a time means that Remiel and the reviewers wait for each other too.
+    #[test]
+    fn one_at_a_time_is_for_everybody() {
+        let mut team = demo_team();
+        team.cfg.angels.at_once = 1;
+        let (report, worktree, events, ..) = demo_with(&Brief::plain("write a note"), &team);
+        let mut busy = 0;
+        for e in &events {
+            match e {
+                Event::Agent(AgentEvent::Started { .. }) => busy += 1,
+                Event::Agent(AgentEvent::Ended { .. }) => busy -= 1,
+                _ => {}
+            }
+            assert!(busy < 2, "{events:?}");
+        }
+        assert!(report.clean_approval());
+        worktree.remove().unwrap();
     }
 
     #[test]
@@ -764,8 +910,9 @@ pub(crate) mod tests {
         let copy = prepared.worktree.path().to_path_buf();
         let mut t = demo_team();
         t.cfg.angels.michael = Seat::Casper;
-        t.nodes[2].backend = Backend::Agy { model: None };
-        let err = run(&Brief::plain("x"), prepared.worktree, &t, &AtomicBool::new(false), &|_| {}, NOBODY).unwrap_err();
+        t.nodes[2].backend = Backend::Agy { model: None, caged: true };
+        let err =
+            run(&Brief::plain("x"), prepared.worktree, &t, &AtomicBool::new(false), &|_| {}, &|_| None).unwrap_err();
         assert!(err.contains("cannot be kept inside the working copy"), "{err}");
         assert!(!copy.exists());
     }
@@ -867,6 +1014,7 @@ pub(crate) mod tests {
     fn headlines_skip_markdown_titles() {
         let s = "**Summary (second round)**\n\n**What I did:** added the tests for `initials`.\n- more";
         assert_eq!(headline(s), "What I did: added the tests for initials.");
+        assert_eq!(headline("did: `--json`\nwhy: other programs read it, not only people"), "--json");
         assert_eq!(headline("Done."), "Done.");
         assert_eq!(headline(""), "(no summary)");
     }

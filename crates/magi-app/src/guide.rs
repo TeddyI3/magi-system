@@ -18,10 +18,11 @@ impl App {
     pub(super) fn brief_for(&mut self, request: &str, cwd: &Path) -> Option<Brief> {
         let brief = self.guided(request, cwd)?;
         let root = magi_git::toplevel(cwd).unwrap_or_else(|| cwd.to_path_buf());
-        Some(match self.archive() {
+        let brief = match self.archive() {
             Some(a) => brief.recalling(&a).knowing(&Register::of(&a, &root)),
             None => brief,
-        })
+        };
+        Some(brief.remembering(cwd, &self.cfg.memory))
     }
 
     /// With the project's guide once the user has approved it. `None` (and a message) when

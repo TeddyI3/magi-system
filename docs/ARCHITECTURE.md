@@ -116,7 +116,8 @@ veto) → `engine::runs_automatically` decides whether it runs; otherwise the us
 
 **A mission.** `:mission …` → `magi_router::classify` (the text stays whole, no lexer) →
 `mission::start_mission` (with `guide::Guide::brief` when the project's `MAGI.md` is approved: the
-archangels get the request and the guide, Metatron and SEELE a short form) → thread with
+archangels get the request and the guide, Metatron and SEELE a short form; and with `Brief::remembering`, what
+is remembered) → thread with
 `magi_mission::prepare` (copy of the project as it is in
 `~/.local/state/magi/missions`) and `magi_mission::run`:
 
@@ -125,12 +126,12 @@ archangels get the request and the guide, Metatron and SEELE a short form) → t
    every archangel, and the winners are the crew (no Uriel when `Request::explored`: the folder is empty, or
    the request names an earlier mission, whose results come along);
 2. **to make**: the Uriels read the copy side by side (`Host::together`, `Tools::Read`), each with its own
-   focus, and return a `Finding`; Gabriel returns a `Plan` of one or more parts; Michael works in the copy
-   with `Tools::Edit`, one part after the other, while a second thread sends the changed files
+   focus, and return a `Finding`; on a large request Gabriel returns a `Plan` of one or more parts; Michael
+   works in the copy with `Tools::Edit`, one part after the other, while a second thread sends the changed files
    (`Event::Files`); Remiel writes the missing tests and says how to run them, `bench` runs them and the
    result goes in the `Trial`; the Raguels review the same `Snapshot` side by side. If something that matters
-   is wrong (`Trial::to_fix`) or the strictest `Review` is not an approval, Raphael fixes, and only what
-   changed is reviewed again;
+   is wrong (`Trial::to_fix`) or the strictest `Review` is not an approval, Raphael fixes, with a `Note` on the
+   work so far (`note`: what changed, what was said, what to open first), and only what changed is reviewed again;
 3. **to test**: Remiel uses the thing and writes the tests, `bench` runs them, a Raguel checks the report;
 4. **to audit**: the Raguels share out the project (`audit::shares`), `Audit::gather` puts the same finding
    of two of them together, `Audit::duties` gives each finding to somebody else to check;
@@ -162,6 +163,9 @@ The same `engine` functions serve `magi --ask` and `magi --vote`, and `magi_miss
   reason, which the table shows, or a closed seat (`Bar`).
 - **How long an archangel reasons**: `Difficulty::effort` in `magi-angels/src/effort.rs`.
 - **How many agents a size deserves**: `casting::settle`.
+- **What whoever takes over the work is told**: `magi-mission/src/note.rs`; the words come from `SUMMARY` in `prompts.rs`.
+- **What is worth a note**: `REMEMBER` in `magi-mission/src/prompts.rs`; how many, how long and which go along with a
+  request: `memory.rs`.
 - **A new use besides make, test and audit**: an entry in `magi_router::Course` with its words, its crew in
   `casting::settle`, its steps in `flow::run`, its row in `ui/mission.rs` (`path`).
 - **Something else that wakes SEELE as trouble**: a line with `Flow::trouble` where it goes wrong.
@@ -209,7 +213,7 @@ cargo run --release                     # the shell
 | missions | `magi-mission` | whole demo missions (to make with a fix, to test, to audit), tests run in the cage and told apart from old failures, the strictest reviewer counts, findings checked by another auditor, cancellation without leftovers, troubles that wake SEELE |
 | flows | `magi-app/tests/flows.rs` | the whole app with simulated keys and a demo council: `cd`, vote, `s`, Esc, Tab, missions (`a`, pages, double `x`, Esc, F3, double Ctrl+D), a test and an audit that end in their report, `:dispatch`, the text to copy, pasted text, mode of the line |
 | views | `magi-tui` (`TestBackend`) | every view at nine terminal sizes, the outcome of a vote always visible, colour contrast ≥ 4.5:1 |
-| binary | `magi/tests/cli.rs` | configuration in the current folder ignored, `--vote` that does not run, escapes cleaned, `--mission` that applies only when told, `--test` and `--audit` that print a report, `--dispatch` that starts nothing, safety refusals explained; in a terminal of its own (`script`): magi leaves when it is closed, the copy view shows the text alone |
+| binary | `magi/tests/cli.rs`, `magi/src/main.rs` | configuration in the current folder ignored, `--vote` that does not run, escapes cleaned, `--mission` that applies only when told, a scripted `claude` that shows who gets the note, `--test` and `--audit` that print a report, `--dispatch` that starts nothing, safety refusals explained, the manual with every option and every command; in a terminal of its own (`script`): magi leaves when it is closed, the copy view shows the text alone |
 | architecture | `magi/tests/architecture.rs` | layers, allowed libraries, the dependency graph of this file |
 | TUI | virtual terminal (pyte), by hand | keys, views, SEELE, with the real CLIs |
 | real | by hand | one call per CLI after every change to the adapters; containment of every CLI; a complete mission |

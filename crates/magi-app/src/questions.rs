@@ -15,6 +15,10 @@ use magi_mission::{Proposal, Sent, Told};
 impl App {
     /// Says who has the request, what they can look at and why it is them.
     pub(super) fn announce(&mut self, s: &Sent) {
+        if !s.notes.is_empty() {
+            let names = magi_text::one_line(&s.notes.join(", "), 120);
+            self.screen.log(vec![Seg::new("notes ", Ink::Soft), Seg::new(names, Ink::Muted)]);
+        }
         match s.by {
             Responder::Node(id) => self.node_state[id.index()] = NodeState::Thinking,
             Responder::Seele => self.supervisor.lamp = Lamp::Answering,

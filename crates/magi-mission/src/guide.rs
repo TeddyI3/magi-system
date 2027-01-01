@@ -12,6 +12,7 @@
 //! it imports are not part of the approval; they must stay inside the repository.
 
 use crate::archive::{self, Archive};
+use crate::memory::Known;
 use crate::past::{AGAIN, Before};
 use crate::register::Register;
 use magi_angels::Course;
@@ -79,6 +80,7 @@ pub struct Brief {
     pub before: Before,
     /// What magi remembers of the project, for whoever plans.
     pub memory: String,
+    pub known: Known,
 }
 
 /// How many open problems whoever plans hears of.
@@ -99,6 +101,7 @@ impl Brief {
             recalled: Vec::new(),
             before: Before::default(),
             memory: String::new(),
+            known: Known::default(),
         }
     }
 

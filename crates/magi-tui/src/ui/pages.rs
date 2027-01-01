@@ -12,6 +12,7 @@ use magi_app::{AgentRun, Mission, Stage, Tab, dispatch};
 use magi_council::{NodeId, seele};
 use magi_mission::audit::{self, Audit, Extent, Found};
 use magi_mission::diff::{DiffKind, DiffLine};
+use magi_mission::memory;
 use magi_mission::past::{self, Now, Past};
 use magi_mission::{FileStat, Issue, Severity, Trial};
 use ratatui::Frame;
@@ -189,9 +190,7 @@ fn plan(m: &Mission, width: usize) -> Lines {
     let Some(p) = &m.plan else {
         let why = match &m.casting {
             Some(c) if c.crew.michael.is_none() => "Nothing is written here: there is no plan.",
-            Some(c) if c.crew.gabriel.is_none() => {
-                "The request is small: it went straight to the writer, without a plan."
-            }
+            Some(c) if c.crew.gabriel.is_none() => "The request went straight to the writer, who plans it too.",
             _ if m.stage <= Stage::Planning => "The plan appears here as soon as Gabriel is done.",
             _ => "There is no plan: the writer worked from the request.",
         };
@@ -411,6 +410,23 @@ fn examined(reports: &[audit::Report], missing: &[String], width: usize, out: &m
     out.push(Line::raw(""));
 }
 
+/// What the mission would remember, whole: the user says yes to this too.
+fn notes(m: &Mission, width: usize, out: &mut Lines) {
+    let Some(proposed) = m.report.as_ref().map(|r| &r.notes).filter(|n| !n.is_empty()) else { return };
+    let how = if m.has_notes() { "they go in with the work; n leaves them out" } else { "" };
+    out.push(section("NOTES FOR THE NEXT WORK", how, width as u16));
+    for p in proposed {
+        let color = if p.label() == "removed" { RED } else { TEAL };
+        let mut line = vec![
+            Span::styled(format!("{:<10}", p.label()), fg(color)),
+            Span::styled(format!("{}  ", p.name), bold(TEXT)),
+        ];
+        line.extend(spans(&markdown(&p.text()).segs));
+        out.extend(wrap(line, width, 10));
+    }
+    out.push(Line::raw(""));
+}
+
 fn tests(t: &Trial, width: usize, out: &mut Lines) {
     out.push(section("TESTS", Angel::Remiel.name(), width as u16));
     out.extend(wrap(vec![Span::styled(t.headline(), bold(trial_color(t)))], width, 0));
@@ -443,6 +459,7 @@ fn review(m: &Mission, width: usize) -> Lines {
         out.extend(wrap(vec![head, Span::styled(ruling.reason().to_string(), fg(SOFT))], width, 0));
         out.push(Line::raw(""));
     }
+    notes(m, width, &mut out);
     match m.report.as_ref().and_then(|r| r.audit.as_ref()) {
         Some(a) => audited(a, width, &mut out),
         // Not checked by the others yet.
@@ -467,7 +484,8 @@ fn review(m: &Mission, width: usize) -> Lines {
     }
     for said in m.report.iter().flat_map(|r| r.said.iter().rev()) {
         out.push(section(&format!("WHAT {} SAYS", said.angel.name()), said.by.name(), w));
-        for l in said.text.lines().filter(|l| !l.trim_start().starts_with("```")) {
+        // What it proposes to remember has its own place, above.
+        for l in said.text.lines().filter(|l| !l.trim_start().starts_with("```") && !memory::proposes(l)) {
             let row = markdown(l);
             out.extend(wrap(spans(&row.segs), width, row.hang as usize));
         }

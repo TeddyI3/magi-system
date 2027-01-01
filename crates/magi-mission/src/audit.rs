@@ -501,7 +501,7 @@ mod tests {
         let crew = [
             auditor(Melchior, Backend::Codex { model: None }),
             auditor(Balthasar, Backend::Codex { model: None }),
-            auditor(Casper, Backend::Agy { model: None }),
+            auditor(Casper, Backend::Agy { model: None, caged: true }),
         ];
         let mut duties = a.duties(&crew);
         let of = |id: NodeId| duties.iter().find(|d| d.checker.id() == id).map(|d| d.check.clone()).unwrap_or_default();
@@ -523,7 +523,10 @@ mod tests {
 
     /// Two auditors who check each other: BALTHASAR and MELCHIOR.
     fn pair() -> [Agent; 2] {
-        [auditor(Balthasar, Backend::Codex { model: None }), auditor(Melchior, Backend::Claude { model: None })]
+        [
+            auditor(Balthasar, Backend::Codex { model: None }),
+            auditor(Melchior, Backend::Claude { model: None, caged: true }),
+        ]
     }
 
     #[test]
@@ -673,7 +676,10 @@ mod tests {
         );
         let open: Vec<&str> = a.open().map(|i| i.file.as_str()).collect();
         assert_eq!((open, a.gone().count()), (vec!["web.py", "store.py"], 1), "what it has not seen is not its own");
-        let crew = [auditor(Balthasar, Backend::Codex { model: None }), auditor(Casper, Backend::Agy { model: None })];
+        let crew = [
+            auditor(Balthasar, Backend::Codex { model: None }),
+            auditor(Casper, Backend::Agy { model: None, caged: true }),
+        ];
         assert_eq!(a.duties(&crew).iter().map(|d| d.check.len()).sum::<usize>(), 1, "only what is new is checked");
         a.found.clear();
         assert!(a.headline().starts_with("nothing new found · known before: 1 still"), "{}", a.headline());

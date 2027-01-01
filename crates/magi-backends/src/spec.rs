@@ -86,9 +86,12 @@ pub fn resolve(specs: &[String], commands: &BTreeMap<String, CommandSpec>, probe
 
 fn available(spec: Spec, commands: &BTreeMap<String, CommandSpec>, probe: &Probe) -> Option<Backend> {
     match spec {
-        Spec::Claude(model) => probe.has("claude").then_some(Backend::Claude { model }),
+        Spec::Claude(model) => probe.has("claude").then_some(Backend::Claude { model, caged: probe.wants_cage }),
         Spec::Codex(model) => probe.has("codex").then_some(Backend::Codex { model }),
-        Spec::Agy(model) => (probe.has("agy") && probe.cage).then_some(Backend::Agy { model }),
+        // Whoever wants the cage does not get agy without it.
+        Spec::Agy(model) => {
+            (probe.has("agy") && (probe.cage || !probe.wants_cage)).then_some(Backend::Agy { model, caged: probe.cage })
+        }
         Spec::Ollama(model) => probe.has_ollama_model(&model).then_some(Backend::Ollama { model }),
         Spec::Cmd(name) => {
             let cmd = commands.get(&name)?;
@@ -118,7 +121,12 @@ mod tests {
     use super::*;
 
     fn probe(programs: &[&str]) -> Probe {
-        Probe { programs: programs.iter().map(|s| s.to_string()).collect(), ollama_models: None, cage: true }
+        Probe {
+            programs: programs.iter().map(|s| s.to_string()).collect(),
+            wants_cage: true,
+            cage: true,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -140,6 +148,15 @@ mod tests {
         let open = Probe { cage: false, ..probe(&["agy"]) };
         assert!(resolve(&agy, &BTreeMap::new(), &open).is_mock(), "no cage, no agy");
         assert_eq!(open.warnings().len(), 1);
+    }
+
+    #[test]
+    fn agy_is_free_unless_the_user_wants_the_cage() {
+        let agy = ["agy".to_string()];
+        let free = Probe { wants_cage: false, cage: false, ..probe(&["agy"]) };
+        assert!(matches!(resolve(&agy, &BTreeMap::new(), &free), Backend::Agy { caged: false, .. }));
+        assert!(free.warnings().is_empty(), "the usual way: nothing to warn about");
+        assert!(matches!(resolve(&agy, &BTreeMap::new(), &probe(&["agy"])), Backend::Agy { caged: true, .. }));
     }
 
     #[test]

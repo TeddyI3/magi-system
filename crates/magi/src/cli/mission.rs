@@ -26,13 +26,14 @@ const WIDTH: usize = 80;
 
 /// What the mission is asked: with the project's guide, with what the missions it names
 /// have found, and with what magi remembers of the project.
-fn brief_for(request: &str, cwd: &Path, archive: Option<&Archive>) -> Result<Brief> {
+fn brief_for(request: &str, cwd: &Path, archive: Option<&Archive>, team: &Team) -> Result<Brief> {
     let brief = guided(request, cwd)?;
     let root = magi_git::toplevel(cwd).unwrap_or_else(|| cwd.to_path_buf());
-    Ok(match archive {
+    let brief = match archive {
         Some(a) => brief.recalling(a).knowing(&Register::of(a, &root)),
         None => brief,
-    })
+    };
+    Ok(brief.remembering(cwd, &team.cfg.memory))
 }
 
 /// Commit, push, create a remote: no mission can. Prints the commands that do it.
@@ -85,7 +86,7 @@ pub fn dispatch(request: &str, team: &Team, cancel: &AtomicBool) -> Result<()> {
         return Ok(());
     }
     let archive = team.cfg.mission.archive_dir().map(Archive::new);
-    let brief = brief_for(request, &cwd, archive.as_ref())?;
+    let brief = brief_for(request, &cwd, archive.as_ref(), team)?;
     let entry = enter(request, request, true, &team.choir.metatron, cancel);
     if entry.want != Want::Work && brief.course.is_none() {
         println!("METATRON {} ({}): it needs no mission", entry.label(), entry.by);
@@ -150,7 +151,7 @@ pub fn mission(request: &str, asked: Option<Course>, team: &Team, cancel: &Atomi
         return Ok(());
     }
     let archive = team.cfg.mission.archive_dir().map(Archive::new);
-    let task = brief_for(&request, &cwd, archive.as_ref())?.on(asked);
+    let task = brief_for(&request, &cwd, archive.as_ref(), team)?.on(asked);
     // The user named the course, or a command of the project's guide: it is work.
     if task.course.is_none() && request::less(&request, &cwd, team, cancel)? {
         return Ok(());
@@ -167,7 +168,7 @@ pub fn base(request: &str, team: &Team, cancel: &AtomicBool) -> Result<()> {
         return Ok(());
     }
     let archive = team.cfg.mission.archive_dir().map(Archive::new);
-    let task = brief_for(request, &cwd, archive.as_ref())?;
+    let task = brief_for(request, &cwd, archive.as_ref(), team)?;
     let task = task.learning(archive.as_ref()).ok_or_else(|| anyhow!(base::NO_LESSONS))?;
     if request == base::IMPROVE {
         eprintln!("what went wrong so far, as the models will read it:");
@@ -190,6 +191,7 @@ fn carry_out(
     let project = magi_git::toplevel(&cwd).unwrap_or(cwd);
     let mut m = Mission::new(0, request, project, asked);
     m.recalled(&task.recalled);
+    m.remembered(&task.known);
     m.prepared(prepared.worktree.path().to_path_buf(), &prepared.carried, prepared.created);
     tell(&m, 0);
     eprintln!("working copy: {}", prepared.worktree.path().display());
@@ -214,7 +216,7 @@ fn carry_out(
         }
     };
     let outcome = loop {
-        let (report, worktree) = done;
+        let (mut report, worktree) = done;
         let made = report.course == Course::Create;
         at().finish(report.clone());
         println!("{}\nresult: {}", at().results(), report.stat());
@@ -225,7 +227,7 @@ fn carry_out(
         }
         // From here Ctrl+C leaves at once, touching nothing: the copy stays where it is.
         cancel.store(true, Ordering::Relaxed);
-        match decide(&report, worktree) {
+        match decide(&mut report, worktree) {
             Ok(Choice::Over(outcome)) => break Ok(outcome),
             Err(e) => break Err(e),
             Ok(Choice::Again(left, worktree)) => {
@@ -287,7 +289,7 @@ enum Choice {
     Again(Left, Worktree),
 }
 
-fn decide(report: &Report, worktree: Worktree) -> Result<Choice> {
+fn decide(report: &mut Report, worktree: Worktree) -> Result<Choice> {
     let copy = worktree.path().display().to_string();
     let left = report.left();
     let first = left.map(|l| format!("f {} · ", l.label())).unwrap_or_default();
@@ -295,9 +297,17 @@ fn decide(report: &Report, worktree: Worktree) -> Result<Choice> {
         None => "a apply".to_string(),
         Some(why) => format!("! apply anyway ({why})"),
     };
-    eprint!("\n{first}{apply_key} · x discard · Enter: keep the copy > ");
-    let mut answer = String::new();
-    std::io::stdin().lock().read_line(&mut answer)?;
+    let answer = loop {
+        let notes = if report.notes.is_empty() { "" } else { "n leave the notes out · " };
+        eprint!("\n{first}{apply_key} · {notes}x discard · Enter: keep the copy > ");
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer)?;
+        if answer.trim() != "n" || report.notes.is_empty() {
+            break answer;
+        }
+        magi_mission::memory::leave_out(report, &worktree).map_err(|e| anyhow!(e))?;
+        eprintln!("the notes are left out");
+    };
     if let Some(left) = left.filter(|_| answer.trim() == "f") {
         return Ok(Choice::Again(left, worktree));
     }

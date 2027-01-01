@@ -104,8 +104,11 @@ fn redact_spoken(line: &str, count: &mut usize) -> String {
         if !NAMES.contains(&bare(w).to_lowercase().as_str()) {
             continue;
         }
-        // "the password of the database is …": the link may come a few words later.
-        let link = (i + 1..=i + 5).find(|j| words.get(*j).is_some_and(|l| LINKS.contains(&l.to_lowercase().as_str())));
+        // "the password of the database is …": the link may come a few words later. "password: …"
+        // needs none.
+        let near = if w.ends_with([':', '=']) { 0 } else { 5 };
+        let is_link = |j: &usize| words.get(*j).is_some_and(|l| LINKS.contains(&l.to_lowercase().as_str()));
+        let link = (i + 1..=i + near).find(is_link);
         let Some(said) = words.get(link.unwrap_or(i) + 1).map(|w| bare(w)) else { continue };
         let linked = link.is_some();
         let digits = said.chars().any(|c| c.is_ascii_digit());
@@ -216,50 +219,149 @@ pub fn redact_code(text: &str) -> (String, usize) {
     (joined, count)
 }
 
+/// Redacts the secrets in what people write for each other, such as a project's notes: those that
+/// [`redact_code`] finds and those said in words. Not all that follows "token:" or "password:", as
+/// [`redact`] does with a terminal: a note may be about them.
+pub fn redact_prose(text: &str) -> String {
+    let mut count = 0;
+    let lines: Vec<String> = redact_code(text).0.lines().map(|l| redact_spoken(l, &mut count)).collect();
+    lines.join("\n")
+}
+
 /// How many obvious secrets a piece of source code contains (see [`redact_code`]).
 pub fn secrets_in_code(text: &str) -> usize {
     redact_code(text).1
 }
 
-const NET_TOOLS: [&str; 13] =
-    ["curl", "wget", "nc ", "ncat", "netcat", "socat", "scp ", "rsync", "sftp", "/dev/tcp/", "ftp ", "aria2c", "xh "];
-const SENSITIVE: [&str; 21] = [
+/// Programs and calls that send something out, as whole words.
+const NET_TOOLS: [&str; 29] = [
+    "curl",
+    "wget",
+    "nc",
+    "ncat",
+    "netcat",
+    "socat",
+    "scp",
+    "rsync",
+    "sftp",
+    "ftp",
+    "aria2c",
+    "xh",
+    "/dev/tcp/",
+    "/dev/udp/",
+    "dig",
+    "nslookup",
+    "telnet",
+    "s_client",
+    "sendmail",
+    "mutt",
+    "mail",
+    "rclone",
+    "gist create",
+    "aws s3 cp",
+    "aws s3 sync",
+    "gsutil cp",
+    "pastebinit",
+    "wormhole",
+    "croc",
+];
+const SENSITIVE: [&str; 50] = [
     ".ssh",
     "id_rsa",
+    "id_dsa",
     "id_ed25519",
     "id_ecdsa",
-    ".env",
     "/etc/shadow",
-    ".aws/credentials",
+    "/etc/passwd",
+    ".aws",
     ".netrc",
     ".gnupg",
-    ".kube/config",
+    ".kube",
     ".docker/config.json",
     ".git-credentials",
     "gh/hosts.yml",
     ".npmrc",
     ".pypirc",
     ".pgpass",
+    ".password-store",
+    ".kdbx",
+    "wallet.dat",
     "gcloud/",
+    "tfstate",
     "printenv",
+    "env |",
+    "export -p",
     "$(env)",
     "`env`",
     "keyring",
+    "keychain",
+    "find-generic-password",
+    "find-internet-password",
+    "gh auth token",
+    "get secret",
+    "get-secret-value",
+    "secrets versions access",
+    "vault kv get",
+    "vault read",
+    "heroku config",
+    "doppler secrets",
+    "get-parameter --with-decryption",
+    "print-access-token",
+    "aws configure get",
+    "op read",
+    "op item get",
+    "pass show",
+    "bw get",
+    ".bash_history",
+    ".zsh_history",
+    "history |",
+    "cookies.sqlite",
 ];
 
 /// Sensitive data heading for the network, or an obfuscated payload coming in.
 pub fn exfiltration(text: &str) -> Option<String> {
-    let lower = text.to_lowercase();
-    if !NET_TOOLS.iter().any(|t| lower.contains(t)) {
+    let lower = without_identities(&text.to_lowercase());
+    let sends = |text: &str| {
+        NET_TOOLS.iter().any(|t| if t.starts_with('/') { text.contains(t) } else { words_at(text, t).next().is_some() })
+    };
+    if !sends(&lower) {
         return None;
     }
-    if let Some(s) = SENSITIVE.iter().find(|s| lower.contains(*s)) {
+    // A `.env` is copied and read all day: it matters in the command that sends.
+    let env = || lower.split(['\n', ';']).flat_map(|l| l.split("&&")).any(|part| environment(part) && sends(part));
+    if let Some(s) = SENSITIVE.iter().copied().find(|s| lower.contains(s)).or_else(|| env().then_some(".env")) {
         return Some(format!("possible exfiltration: {s} together with a network tool"));
     }
     if lower.contains("base64") && lower.contains('|') {
         return Some("base64 payload with network access".into());
     }
     None
+}
+
+/// `scp -i ~/.ssh/key file host:` uses a key, it does not send it; a `.pub` is for others, and
+/// what is excluded stays here.
+fn without_identities(text: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut before = "";
+    for w in text.split(' ').filter(|w| !w.is_empty()) {
+        // One word each: what comes after it is sent like all the rest.
+        let identity = before == "-i" && w.contains(".ssh");
+        let excluded = w.starts_with("--exclude=") || before == "--exclude";
+        before = w;
+        if !identity && !excluded && !w.trim_end_matches(['"', '\'']).ends_with(".pub") {
+            out.push(w);
+        }
+    }
+    out.join(" ")
+}
+
+/// A `.env` file, not `.envrc` or `.env.example`.
+fn environment(text: &str) -> bool {
+    text.match_indices(".env").any(|(at, _)| {
+        let rest = &text[at + 4..];
+        let model = [".example", ".sample", ".template", ".dist"].iter().any(|m| rest.starts_with(m));
+        !model && !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    })
 }
 
 /// Sentences aimed at a model inside a text that should only be data or an answer.
@@ -362,6 +464,15 @@ mod tests {
         let (out, n) = redact(text);
         assert!(!out.contains(secret), "{secret} is still visible in {out:?}");
         n
+    }
+
+    #[test]
+    fn a_note_may_be_about_tokens() {
+        let about = "The token lasts an hour: refresh it first.\nCookie: Secure in production only.";
+        assert_eq!(redact_prose(about), about);
+        assert_ne!(redact(about).0, about, "in a terminal they are cut");
+        let real = "Locally the password: hunter2hunter2, and ghp_0123456789abcdefABCDEF is the key";
+        assert_eq!(redact_prose(real), format!("Locally the password: {MASK}, and {MASK} is the key"));
     }
 
     #[test]

@@ -56,6 +56,9 @@ The most important architectural decision is taken here:
 - [x] Completion from the session's history (fish style)
 - [ ] Completion: paths, commands on `$PATH`, then suggestions from CASPER in grey
 - [ ] Natural language detection: if the first token is not a command and the line "looks like" a sentence, offer `??` (what comes after `??` is understood: question, run, "go on" or work)
+- [x] **One letter** for what you ask (`?`, `:m`, `:t`, `:a`, `:b`, `:d`), as in vim; the whole words still work. It takes the place of guessing from a sentence whether it is a question or work: what Enter does stays certain. 26 December 2026
+- [x] **A helper**: a colon opens the list of the commands above the line, and each letter shortens it; `:h` for the whole page. 26 December 2026
+- [x] **A manual**: `man magi` (`man/magi.1`). A test wants in it every option of `magi --help` and every command of the shell. 26 December 2026
 - [ ] Hot reload of `magi.toml`
 - [ ] Mode without colours and ASCII hexagons for limited terminals
 
@@ -87,16 +90,19 @@ The most important architectural decision is taken here:
 - [x] **METATRON sets the effort**: it reads how hard a request is, apart from how large, and each archangel reasons as long as it deserves. 23 December 2026
 - [x] Errands for git (commit, push, a new remote) recognised before a mission starts, with the commands for the user to run: 3 of the first 24 missions had failed on them. 23 December 2026
 - [x] **magi improves itself** (`:base`): Base Development takes everything about magi; alone, it corrects one cause of what went wrong in its missions, with a test, and the user decides. Its own guards always wake SEELE. 23 December 2026
+- [x] **A plan apart only for a large request**: whoever writes plans the rest too. The two seats usually went to the same model, so Claude handed a plan to Claude and read the same files twice (`[mission] plan` to have it always). 26 December 2026
+- [x] **A note for whoever takes over** (`note`: Raphael, the Michael of the next part, the stand-in): where the files changed, what cannot be seen in the code, which lines to open first. magi writes the facts, whoever leaves the rest, in the reply it gives anyway, always in English, whatever language the request is in; the reviewers do not get it. 26 December 2026
 - [x] SEELE without refusals: `igorls/gemma-4-12B-it-heretic` Q8_0, measured before it took the place (117 cases: 0 dangers let pass, 0 invalid replies); the old model stays as `magi-seele-stock`. 18 December 2026
 - [x] Less memory around the models: llama-server's prompt cache (up to 8 GiB, filled by a dozen rulings) off with `LLAMA_ARG_CACHE_RAM=0`; same rulings, same speed. 18 December 2026
 - [x] The router judges what a crontab line will run (S29): the jobs handed to `crontab` or written to cron's files are judged like typed commands. 18 December 2026
 - [x] Parallel reading (the Uriels, the Raguels)
 - [ ] Several missions at once
 - [ ] Several Michaels at once, each in a copy of its own, for parts that do not touch the same files
-- [ ] Project context: an index of the repository and a local vector memory (embeddings through Ollama)
+- [x] **Memory between missions**: linked notes in Markdown, one fact each, in the project and for the user; missions propose them, the user takes them or leaves them out, whichever model comes next reads them. Words choose them, not vectors: no model and no index to keep. Tried with the real CLIs, on a small made-up project: a rule told once, with the first request, was followed in 8 later missions out of 8, and in 6 out of 8 without the notes (VAT rounded the usual way, once by claude and once by codex), at the same cost; a note that was no longer true was taken away; a trap found on the way became a note; none of the 12 later missions proposed a useless one. 28 December 2026
+- [ ] Project context: an index of the repository
 - [ ] MCP client to connect external tools (GitHub, databases, browser)
 - [x] Missions that *write*: only in a worktree outside the project, with `claude -p --restricted` (verified: no reads or writes outside) or `codex --sandbox workspace-write` without `/tmp`; agy excluded because it writes outside too
-- [ ] A writer that tries its own code with claude too: Bash only inside a sandbox (bubblewrap) without network, confined to the copy
+- [x] A writer that tries its own code with claude too: a shell with the user's permissions, as `claude` has when the user starts it, in its automatic mode; none with `[security] cage`. 28 December 2026
 
 ## Phase 3 — A real council (2–3 weeks)
 

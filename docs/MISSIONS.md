@@ -4,9 +4,9 @@
 
 | you type | outside the TUI | what it does | what you get |
 |---|---|---|---|
-| `:mission <request>` | `magi --mission` | makes something: an app, a prototype, a fix, a document | the work in a copy, to apply (`a`), keep (`k`) or discard (`x`) |
-| `:test [what]` | `magi --test` | tries something that exists: Remiel uses it and writes the missing tests, magi runs them | what works and what does not; the new tests, if any, to apply or not |
-| `:audit [what]` | `magi --audit` | examines something that exists for vulnerabilities | the findings, each checked by another model and told once even if two found it; nothing changes |
+| `:m[ission] <request>` | `magi --mission` | makes something: an app, a prototype, a fix, a document | the work in a copy, to apply (`a`), keep (`k`) or discard (`x`) |
+| `:t[est] [what]` | `magi --test` | tries something that exists: Remiel uses it and writes the missing tests, magi runs them | what works and what does not; the new tests, if any, to apply or not |
+| `:a[udit] [what]` | `magi --audit` | examines something that exists for vulnerabilities | the findings, each checked by another model and told once even if two found it; nothing changes |
 
 `?? <request>` takes any of them, and what needs no mission too: a question is answered, a program that is there is
 found for you to run, "go on" takes up the last mission ([README](../README.md#one-way-in)). METATRON says which of
@@ -15,8 +15,11 @@ words they are about the whole project. A test or an audit never fixes anything.
 report, ask for a mission that names it: `:mission fix the high ones of aud_261222`. What an archived
 mission found (audit, tests, reviews) comes along, so nobody has to look for it again.
 
-`:base <request>` (`magi --base`) is a mission on magi's own source, from any folder; without words it starts
+`:b[ase] <request>` (`magi --base`) is a mission on magi's own source, from any folder; without words it starts
 from what went wrong in the archived missions.
+
+What a mission learnt and the code does not say can stay in the project as a note, with your yes: see
+[What magi remembers](../README.md#what-magi-remembers).
 
 A request that is only for git (commit, push, create the remote) starts no mission: magi shows the commands
 that do it, and you run them. After a work is applied it offers the commit in the same way.

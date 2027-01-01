@@ -116,7 +116,7 @@ mod tests {
     use std::time::Duration;
 
     fn uriel(abroad: bool) -> Agent {
-        let (backend, timeout) = (Backend::Agy { model: None }, Duration::from_secs(1));
+        let (backend, timeout) = (Backend::Agy { model: None, caged: true }, Duration::from_secs(1));
         let node = Node { id: NodeId::Casper, backend, effort: "low".into(), timeout, isolate: true };
         Agent { angel: Angel::Uriel, node, abroad }
     }

@@ -5,7 +5,7 @@
 //! error (a typo does not go unnoticed) and invalid backends become warnings shown
 //! at startup.
 
-use magi_backends::{Backend, CommandSpec, spec};
+use magi_backends::{Backend, CommandSpec, Wishes, spec};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -13,6 +13,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Whether the council is made of every CLI there is, or of Claude alone.
+    pub mode: Mode,
     /// Interpreter used to run the commands (`<shell> -c "<cmd>"`).
     pub shell: String,
     /// Full-screen programs: they run with the real terminal, outside the TUI.
@@ -40,11 +42,28 @@ pub struct Config {
     pub seele: SeeleConfig,
     /// Missions: planned, written in a copy of the project, reviewed.
     pub mission: MissionConfig,
+    /// What is remembered between one mission and the next.
+    pub memory: MemoryConfig,
     /// The archangels: the agents that carry out a mission.
     pub angels: AngelsConfig,
     pub security: SecurityConfig,
     /// Extra CLIs, usable as `cmd:<name>`.
     pub commands: BTreeMap<String, CommandSpec>,
+}
+
+/// Which CLIs magi works with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Each list of backends as it is: a CLI that is missing or not signed in gives its place
+    /// to the next one, which in the usual lists is Claude.
+    #[default]
+    Auto,
+    /// Claude Code alone, whatever else is installed: opus, sonnet and haiku in the council.
+    /// Only a local model may still stand beside it.
+    Claude,
+    /// The local model alone (`local_model`), in every seat: nothing leaves this machine.
+    Local,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -246,6 +265,10 @@ pub struct Skill {
     /// Writing tests. Unset: as good as it codes.
     #[serde(default)]
     pub test: Option<u8>,
+    /// Looking for vulnerabilities in a whole project, and whether it accepts to. Unset: as
+    /// good as it reviews.
+    #[serde(default)]
+    pub audit: Option<u8>,
     /// Kinds of request (`dev`, `fix`, `sec`…) it handles better than its scores say:
     /// one point more at every trade.
     #[serde(default)]
@@ -264,6 +287,11 @@ impl Skill {
             Angel::Remiel => self.test.unwrap_or(self.code),
             Angel::Raguel => self.review,
         }
+    }
+
+    /// For the Raguels of an audit.
+    pub fn at_audits(&self) -> u8 {
+        self.audit.unwrap_or(self.review)
     }
 }
 
@@ -299,14 +327,14 @@ impl Default for MetatronConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MissionConfig {
-    /// Plan before writing: always, never, or (unset) when Metatron thinks it helps.
+    /// A plan apart, before writing: always, never, or (unset) only for a large request.
     pub plan: Option<bool>,
     /// Writing → review rounds at most (1 = no fixes; 5 at most).
     pub rounds: u8,
     /// Reasoning effort of the archangels: `auto` follows how hard METATRON finds the request;
     /// a level is the same for every request (Uriel explores with a low one).
     pub effort: String,
-    /// Longest wait for each agent (Uriel has a shorter one).
+    /// Longest wait for each agent (Uriel has a shorter one, whoever writes three times this).
     pub timeout_secs: u64,
     /// May the archangels ask the user? Otherwise what they would do is taken, and told.
     pub questions: bool,
@@ -319,6 +347,49 @@ impl Default for MissionConfig {
     fn default() -> Self {
         MissionConfig { plan: None, rounds: 2, effort: "auto".into(), timeout_secs: 900, questions: true, dir: None }
     }
+}
+
+/// What magi remembers from one mission to the next: notes in each project, and the user's own.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MemoryConfig {
+    /// `false`: no note goes along with a request, and no mission proposes one.
+    pub enabled: bool,
+    /// The user's own notes, for every project (absolute path; a folder of an Obsidian vault will
+    /// do). Default: `notes`, next to the configuration: `~/.config/magi/notes`.
+    pub dir: Option<PathBuf>,
+    /// Characters of notes that go along with a request, for the project's and for the user's own:
+    /// beyond that only those that concern it do.
+    pub chars: usize,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        MemoryConfig { enabled: true, dir: None, chars: 6_000 }
+    }
+}
+
+impl MemoryConfig {
+    /// The folder of the user's own notes.
+    pub fn dir(&self) -> Option<PathBuf> {
+        match self.dir.as_ref().filter(|d| d.is_absolute()) {
+            Some(d) => Some(d.clone()),
+            None => Some(config_dir()?.join("notes")),
+        }
+    }
+
+    pub fn chars(&self) -> usize {
+        self.chars.clamp(500, 20_000)
+    }
+}
+
+/// `$XDG_CONFIG_HOME/magi`, or `~/.config/magi`.
+pub fn config_dir() -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(config.join("magi"))
 }
 
 /// `$XDG_STATE_HOME/magi`, or `~/.local/state/magi`.
@@ -371,11 +442,14 @@ pub struct SecurityConfig {
     /// The models' CLIs run in an empty private folder instead of the project: no
     /// hooks, CLAUDE.md, AGENTS.md or rules from the repository.
     pub isolate_cli: bool,
+    /// agy and the tests of a mission in a bubblewrap cage (Linux only). Without it they act on
+    /// the system as any other CLI does.
+    pub cage: bool,
 }
 
 impl Default for SecurityConfig {
     fn default() -> Self {
-        SecurityConfig { isolate_cli: true }
+        SecurityConfig { isolate_cli: true, cage: false }
     }
 }
 
@@ -476,33 +550,36 @@ pub struct SeeleConfig {
 /// Starting points, from the public comparisons of December 2026 (docs/SKILLS.md), to be
 /// corrected in `[skills]` with your own experience.
 fn default_skill(key: &str, family: &str) -> Skill {
-    let s = |[plan, code, review, explore, test]: [u8; 5], kinds: &[&str], good_at: &str| Skill {
+    let s = |[plan, code, review, explore, test, audit]: [u8; 6], kinds: &[&str], good_at: &str| Skill {
         plan,
         code,
         review,
         explore: Some(explore),
         test: Some(test),
+        audit: Some(audit),
         kinds: kinds.iter().map(|k| k.to_string()).collect(),
         good_at: good_at.into(),
     };
     match (key, family) {
-        ("claude:haiku", _) => s([5, 6, 5, 7, 5], &[], "small, quick edits"),
+        ("claude:sonnet", _) => s([7, 8, 8, 8, 8, 8], &["dev", "tst"], "everyday code, tests and reviews"),
+        ("claude:haiku", _) => s([5, 6, 5, 7, 5, 5], &[], "small, quick edits"),
         (_, "claude") => s(
-            [9, 9, 8, 8, 8],
+            [9, 9, 8, 8, 8, 9],
             &["dev", "ref", "dsn", "doc", "wri", "pln"],
             "designing and writing: hard new code, changes across many files, clear explanations",
         ),
         (_, "codex") => s(
-            [7, 8, 9, 7, 9],
+            // It declines most security audits, also of the user's own project.
+            [7, 8, 9, 7, 9, 4],
             &["fix", "prf", "tst", "aud", "int", "sec", "cfg", "ops", "aut"],
             "finding bugs, tests, scripts and systems work in a terminal",
         ),
         (_, "agy") => s(
-            [8, 7, 7, 9, 6],
+            [8, 7, 7, 9, 6, 7],
             &["res", "lrn", "rev"],
             "reading and explaining a project it does not know, with few invented facts",
         ),
-        _ => s([4; 5], &[], ""),
+        _ => s([4; 6], &[], ""),
     }
 }
 
@@ -544,7 +621,7 @@ impl Default for Nodes {
         melchior.angels.insert(Angel::Uriel, quick);
         Nodes {
             melchior,
-            balthasar: node(&["codex", "claude:haiku", "agy", "mock"], "low"),
+            balthasar: node(&["codex", "claude:sonnet", "agy", "mock"], "low"),
             casper: node(&["agy", "claude:haiku", "codex", "mock"], "low"),
         }
     }
@@ -553,6 +630,7 @@ impl Default for Nodes {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            mode: Mode::Auto,
             shell: "/bin/sh".into(),
             interactive: [
                 "vim", "nvim", "vi", "nano", "emacs", "helix", "hx", "less", "more", "man", "top", "htop", "btop",
@@ -571,6 +649,7 @@ impl Default for Config {
             skills: BTreeMap::new(),
             seele: SeeleConfig::default(),
             mission: MissionConfig::default(),
+            memory: MemoryConfig::default(),
             angels: AngelsConfig::default(),
             security: SecurityConfig::default(),
             commands: BTreeMap::new(),
@@ -579,6 +658,41 @@ impl Default for Config {
 }
 
 impl Config {
+    /// In [`Mode::Claude`] every list of backends becomes Claude's. Efforts, seats and the
+    /// models of single archangels stay as the user set them.
+    pub fn settled(mut self) -> Config {
+        let only = |models: &[&str]| models.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        if self.mode == Mode::Local {
+            let n = &mut self.nodes;
+            for seat in [&mut n.melchior, &mut n.balthasar, &mut n.casper] {
+                seat.backends = only(&["local", "mock"]);
+                // Another model of a cloud's CLI would leave the machine.
+                seat.angels.clear();
+            }
+            self.seele.backends = only(&["local", "mock"]);
+            self.metatron.backends = only(&["local", "mock"]);
+        }
+        if self.mode == Mode::Claude {
+            self.nodes.melchior.backends = only(&["claude:opus", "mock"]);
+            self.nodes.balthasar.backends = only(&["claude:sonnet", "mock"]);
+            self.nodes.casper.backends = only(&["claude:haiku", "mock"]);
+            self.seele.backends = only(&["local", "claude:haiku", "mock"]);
+            self.metatron.backends = only(&["local", "claude:haiku", "mock"]);
+        }
+        self
+    }
+
+    /// What to look for on this machine.
+    pub fn wishes(&self) -> Wishes {
+        let n = &self.nodes;
+        let lists = [&n.melchior.backends, &n.balthasar.backends, &n.casper.backends];
+        let lists = lists.into_iter().chain([&self.seele.backends, &self.metatron.backends]);
+        let mut used: Vec<String> = lists.flatten().filter_map(|b| b.split(':').next()).map(String::from).collect();
+        used.sort();
+        used.dedup();
+        Wishes { cage: self.security.cage, used, state: state_dir() }
+    }
+
     /// A list of backends with `local` replaced by `local_model` (dropped if unset).
     pub fn expand(&self, backends: &[String]) -> Vec<String> {
         self.expand_with(backends, None)
@@ -613,6 +727,9 @@ impl Config {
     /// Problems that do not prevent starting but that the user must see.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
+        if self.mode == Mode::Local && self.local_model.is_none() {
+            out.push("mode = \"local\" needs local_model: without it there is only the demo".into());
+        }
         if self.old_threshold.is_some() {
             out.push("complexity_threshold counts no more: Metatron says how hard a question is".into());
         }
@@ -669,15 +786,20 @@ impl Config {
             }
         }
         for (name, k) in &self.skills {
-            if Angel::ALL.into_iter().any(|a| k.at(a) > 10) {
+            if Angel::ALL.into_iter().any(|a| k.at(a) > 10) || k.at_audits() > 10 {
                 out.push(format!("[skills.\"{name}\"] scores go from 0 to 10"));
             }
         }
         if m.rounds != m.rounds() {
             out.push(format!("[mission] rounds = {}: using {}", m.rounds, m.rounds()));
         }
-        if m.dir.as_ref().is_some_and(|d| !d.is_absolute()) {
-            out.push("[mission] dir must be an absolute path: using the default".into());
+        for (section, dir) in [("mission", &m.dir), ("memory", &self.memory.dir)] {
+            if dir.as_ref().is_some_and(|d| !d.is_absolute()) {
+                out.push(format!("[{section}] dir must be an absolute path: using the default"));
+            }
+        }
+        if self.memory.chars != self.memory.chars() {
+            out.push(format!("[memory] chars = {}: using {}", self.memory.chars, self.memory.chars()));
         }
         out
     }
@@ -696,13 +818,7 @@ pub fn candidates() -> Vec<PathBuf> {
     if let Some(p) = std::env::var_os("MAGI_CONFIG") {
         out.push(p.into());
     }
-    let xdg = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    if let Some(dir) = xdg {
-        out.push(dir.join("magi").join("magi.toml"));
-    }
+    out.extend(config_dir().map(|dir| dir.join("magi.toml")));
     out
 }
 
@@ -747,6 +863,8 @@ mod tests {
         assert!(parse("[security]\nisolate_cli = false").is_ok());
         let old = parse("complexity_threshold = 0.6").expect("a file from an earlier version");
         assert!(old.warnings()[0].contains("counts no more"));
+        assert!(!parse("").unwrap().security.cage, "only if the user asks for it");
+        assert!(parse("[security]\ncage = true").unwrap().security.cage);
     }
 
     #[test]
@@ -806,7 +924,8 @@ mod tests {
         assert!(parse("local_model = \"olama:x\"").unwrap().warnings().len() >= 2, "a typo is reported");
         let local = Backend::Ollama { model: "x".into() };
         assert_eq!(c.watch_effort(&local, "low"), "off");
-        assert_eq!(c.watch_effort(&Backend::Claude { model: None }, "low"), "low", "the clouds keep theirs");
+        let claude = Backend::Claude { model: None, caged: false };
+        assert_eq!(c.watch_effort(&claude, "low"), "low", "the clouds keep theirs");
     }
 
     #[test]
@@ -824,6 +943,23 @@ mod tests {
         assert!(parse("[seele]\nlocal_model = \"olama:x\"").unwrap().warnings().iter().any(|w| w.contains("SEELE")));
         let old = parse("[dispatcher]\nenabled = false").unwrap();
         assert!(!old.metatron.enabled, "[dispatcher] is still understood");
+    }
+
+    /// The notes go along unless they are turned off, never without a limit, and never from a
+    /// folder that depends on where magi is started.
+    #[test]
+    fn what_is_remembered_has_a_place_and_a_limit() {
+        let cfg = parse("").unwrap();
+        assert!(cfg.memory.enabled && cfg.memory.chars() == 6_000);
+        assert!(cfg.memory.dir().is_none_or(|d| d.is_absolute() && d.ends_with("magi/notes")));
+        let cfg = parse("[memory]\nenabled = false\ndir = \"/vault/magi\"\nchars = 900000").unwrap();
+        assert!(!cfg.memory.enabled && cfg.memory.chars() == 20_000);
+        assert_eq!(cfg.memory.dir().unwrap(), std::path::Path::new("/vault/magi"));
+        let warned = |cfg: &Config, what: &str| cfg.warnings().iter().any(|w| w.contains(what));
+        assert!(warned(&cfg, "[memory] chars = 900000"), "{:?}", cfg.warnings());
+        let cfg = parse("[memory]\ndir = \"notes\"").unwrap();
+        assert!(warned(&cfg, "[memory] dir"), "{:?}", cfg.warnings());
+        assert_ne!(cfg.memory.dir(), Some("notes".into()));
     }
 
     #[test]
@@ -848,6 +984,9 @@ mod tests {
             let others = ["claude", "codex", "agy"].into_iter().filter(|f| *f != best);
             assert!(others.into_iter().all(|f| at(f, angel) < at(best, angel)), "{angel:?}");
         }
+        let audits = ["claude", "agy", "codex"].map(|f| c.skill(f, f).at_audits());
+        assert!(audits.is_sorted_by(|a, b| a > b), "first whoever accepts to audit: {audits:?}");
+        assert_eq!(parse("[skills.x]\nplan = 1\ncode = 2\nreview = 3").unwrap().skill("x", "x").at_audits(), 3);
         let kinds = |f: &str| c.skill(f, f).kinds;
         assert!(kinds("codex").contains(&"fix".into()) && !kinds("claude").contains(&"fix".into()));
         let own = parse("[skills.agy]\nplan = 8\ncode = 7\nreview = 7\nkinds = [\"dsn\"]").unwrap();
@@ -857,5 +996,22 @@ mod tests {
     #[test]
     fn current_directory_is_never_a_candidate() {
         assert!(!candidates().iter().any(|p| p == &PathBuf::from("magi.toml")));
+    }
+
+    #[test]
+    fn claude_alone_takes_every_seat() {
+        let text = "mode = \"claude\"\n[nodes.casper]\nbackends = [\"agy\"]\neffort = \"high\"";
+        let c = parse(text).unwrap().settled();
+        let first = |n: &NodeConfig| n.backends[0].clone();
+        let seats = [&c.nodes.melchior, &c.nodes.balthasar, &c.nodes.casper].map(first);
+        assert_eq!(seats, ["claude:opus", "claude:sonnet", "claude:haiku"], "three different models");
+        assert_eq!(c.nodes.casper.effort, "high", "the rest stays as the user set it");
+        assert_eq!(c.wishes().used, ["claude", "local", "mock"], "the other CLIs are not even asked");
+        let local = parse("mode = \"local\"\nlocal_model = \"ollama:x\"").unwrap().settled();
+        assert_eq!(local.wishes().used, ["local", "mock"], "no cloud at all");
+        assert!(local.nodes.melchior.angels.is_empty() && local.expand(&local.nodes.casper.backends)[0] == "ollama:x");
+        let auto = parse("").unwrap().settled();
+        assert_eq!(auto.wishes().used, ["agy", "claude", "codex", "local", "mock"]);
+        assert!(parse("mode = \"claud\"").is_err());
     }
 }

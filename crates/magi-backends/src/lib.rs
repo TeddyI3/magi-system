@@ -1,9 +1,9 @@
 //! The nodes' backends: every model is a CLI installed on this machine, used with
 //! the login it already has (no API, no key).
 //!
-//! - `claude[:model]`  → Claude Code (`claude -p`, no tools)
+//! - `claude[:model]`  → Claude Code (`claude -p`, no tools; the web through [`browser`])
 //! - `codex[:model]`   → OpenAI Codex (`codex exec`, read-only sandbox)
-//! - `agy[:model]`     → Google Antigravity (`agy -p`, in a read-only cage)
+//! - `agy[:model]`     → Google Antigravity (`agy -p`; in a read-only cage with `[security] cage`)
 //! - `ollama:<model>`  → local model (`ollama run`)
 //! - `cmd:<name>`      → any other CLI, defined in `[commands.<name>]`
 //! - `mock`            → fixed rules, no model
@@ -21,6 +21,7 @@
 //! without the CLI) and an entry in [`Backend`] and in [`spec::Spec`].
 
 mod agy;
+pub mod browser;
 pub mod cage;
 mod claude;
 mod codex;
@@ -31,7 +32,7 @@ pub mod process;
 pub mod quota;
 pub mod spec;
 
-pub use probe::Probe;
+pub use probe::{Probe, Wishes};
 pub use spec::{CommandSpec, resolve};
 
 use anyhow::{Result, anyhow, bail};
@@ -157,11 +158,26 @@ pub struct Call<'a> {
 
 #[derive(Clone, Debug)]
 pub enum Backend {
-    Claude { model: Option<String> },
-    Codex { model: Option<String> },
-    Agy { model: Option<String> },
-    Ollama { model: String },
-    Cmd { name: String, spec: CommandSpec },
+    /// `caged`: with `[security] cage` it writes in missions without a shell.
+    Claude {
+        model: Option<String>,
+        caged: bool,
+    },
+    Codex {
+        model: Option<String>,
+    },
+    /// `caged`: inside bubblewrap (`[security] cage`).
+    Agy {
+        model: Option<String>,
+        caged: bool,
+    },
+    Ollama {
+        model: String,
+    },
+    Cmd {
+        name: String,
+        spec: CommandSpec,
+    },
     Mock,
 }
 
@@ -170,17 +186,23 @@ impl Backend {
         matches!(self, Backend::Mock)
     }
 
-    /// Can it change files while staying inside the working folder? claude in
-    /// restricted mode and codex in its sandbox can (verified); agy writes outside too,
+    /// Can it change files, with file tools that stay inside the working folder? claude
+    /// in restricted mode and codex in its sandbox can (verified); agy writes outside too,
     /// ollama and custom CLIs have no tools.
     pub fn can_edit(&self) -> bool {
         matches!(self, Backend::Claude { .. } | Backend::Codex { .. })
     }
 
-    /// Can it run commands (builds, tests) inside the working folder? Only codex, in its
-    /// sandbox; claude works there without a shell.
+    /// Can it write in a mission through magi, which puts in the copy the files it answers with?
+    /// A local model: it has no tools of its own.
+    pub fn writes_through_magi(&self) -> bool {
+        self.place() == Place::Local
+    }
+
+    /// Can it run commands (builds, tests) while it writes? codex in its sandbox, claude
+    /// with the user's permissions unless the user wants the cage.
     pub fn runs_commands(&self) -> bool {
-        matches!(self, Backend::Codex { .. })
+        matches!(self, Backend::Codex { .. } | Backend::Claude { caged: false, .. })
     }
 
     /// Can it search the web while seeing nothing of this machine ([`Tools::Web`])? The
@@ -209,9 +231,9 @@ impl Backend {
     /// `family:model`, or the family alone: the key of a `[skills]` entry.
     pub fn key(&self) -> String {
         match self {
-            Backend::Claude { model: Some(m) }
+            Backend::Claude { model: Some(m), .. }
             | Backend::Codex { model: Some(m) }
-            | Backend::Agy { model: Some(m) } => {
+            | Backend::Agy { model: Some(m), .. } => {
                 format!("{}:{m}", self.family())
             }
             Backend::Ollama { model } => model.clone(),
@@ -243,9 +265,9 @@ impl Backend {
             None => cli.to_string(),
         };
         match self {
-            Backend::Claude { model } => with("claude", model),
+            Backend::Claude { model, .. } => with("claude", model),
             Backend::Codex { model } => with("codex", model),
-            Backend::Agy { model } => with("agy", model),
+            Backend::Agy { model, .. } => with("agy", model),
             Backend::Ollama { model } => model.clone(),
             Backend::Cmd { name, .. } => name.clone(),
             Backend::Mock => "mock (demo)".into(),
@@ -280,9 +302,9 @@ impl Backend {
             Workdir::Project(p) => p,
         };
         let reply = match self {
-            Backend::Claude { model } => claude::complete(model.as_deref(), call, cwd),
+            Backend::Claude { model, caged } => claude::complete(model.as_deref(), *caged, call, cwd, &dir),
             Backend::Codex { model } => codex::complete(model.as_deref(), call, cwd, &dir),
-            Backend::Agy { model } => agy::complete(model.as_deref(), call, cwd, &dir),
+            Backend::Agy { model, caged } => agy::complete(model.as_deref(), *caged, call, cwd, &dir),
             Backend::Ollama { model } => ollama::complete(model, call, cwd),
             Backend::Cmd { spec, .. } => custom::complete(spec, call, cwd),
             Backend::Mock => unreachable!(),
@@ -393,7 +415,7 @@ mod tests {
 
     #[test]
     fn silence_is_an_error_except_for_the_writer() {
-        let agy = Backend::Agy { model: None };
+        let agy = Backend::Agy { model: None, caged: true };
         let err = check_not_empty(&agy, Tools::None, Reply { text: " \n".into(), ..Default::default() }).unwrap_err();
         assert_eq!(err.to_string(), "agy: empty reply");
         assert!(check_not_empty(&agy, Tools::Edit, Reply::default()).is_ok());
@@ -411,11 +433,11 @@ mod tests {
             tools: Tools::Edit,
             cancel: None,
         };
-        let refused = Backend::Agy { model: None }.complete(&call).unwrap_err().to_string();
+        let refused = Backend::Agy { model: None, caged: true }.complete(&call).unwrap_err().to_string();
         assert!(refused.contains("cannot edit files"), "{refused}");
         assert!(Backend::Ollama { model: "qwen3:14b".into() }.complete(&call).is_err());
         let isolated = Call { workdir: Workdir::Isolated, ..call };
-        let err = Backend::Claude { model: None }.complete(&isolated).unwrap_err().to_string();
+        let err = Backend::Claude { model: None, caged: false }.complete(&isolated).unwrap_err().to_string();
         assert!(err.contains("without a working folder"), "{err}");
     }
 
@@ -431,7 +453,11 @@ mod tests {
             tools: Tools::Web,
             cancel: None,
         };
-        for b in [Backend::Claude { model: None }, Backend::Codex { model: None }, Backend::Agy { model: None }] {
+        for b in [
+            Backend::Claude { model: None, caged: true },
+            Backend::Codex { model: None },
+            Backend::Agy { model: None, caged: true },
+        ] {
             let err = b.complete(&call).unwrap_err().to_string();
             assert!(b.searches_web() && err.contains("never go together"), "{err}");
         }

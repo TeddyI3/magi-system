@@ -102,10 +102,19 @@ pub fn draw(f: &mut Frame, app: &App, tick: u64, meters: &Meters) -> Limits {
         limits.mission = Some(mission::draw(f, &v, page));
     } else {
         let hint = app.suggestion.is_some() as u16;
-        let [out, tip, line] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(hint), Constraint::Length(3)]).areas(main);
+        let found = magi_app::commands::completing(app.editor.text());
+        // With its title; in a small window the end of the list gives way, not what is on screen.
+        let list = if found.is_empty() { 0 } else { (found.len() as u16 + 1).min(main.height * 3 / 5) };
+        let [out, tip, help, line] = Layout::vertical([
+            Constraint::Min(1),
+            Constraint::Length(hint),
+            Constraint::Length(list),
+            Constraint::Length(3),
+        ])
+        .areas(main);
         limits.transcript = transcript::draw(f, app, Rect { x: out.x + 2, width: out.width.saturating_sub(4), ..out });
         prompt::suggestion(f, app, Rect { x: tip.x + 1, width: tip.width.saturating_sub(2), ..tip });
+        prompt::helper(f, &found, Rect { x: help.x + 2, width: help.width.saturating_sub(4), ..help });
         prompt::draw(f, &v, line);
     }
     limits
@@ -161,17 +170,17 @@ fn footer(f: &mut Frame, v: &View, area: Rect) {
             ("↑↓ PgUp PgDn", "scroll"),
             ("F4", "copy"),
             ("Esc", "back to the shell"),
-            ("n", "not what I asked"),
+            ("N", "not what I asked"),
         ]
     } else if app.running.is_some() {
         &[("Ctrl+C", "interrupt"), ("PgUp PgDn", "scroll"), ("F4", "copy"), ("F2", "council"), ("F3", "mission")]
     } else if app.mission.is_some() {
-        &[("F3", "mission"), ("F1", "help"), ("F4", "copy"), ("F2", "council"), ("??", "ask"), ("Ctrl+D", "quit")]
+        &[("F3", "mission"), ("F1", "help"), ("F4", "copy"), ("F2", "council"), ("?", "ask"), ("Ctrl+D", "quit")]
     } else {
         &[
             ("F1", "help"),
-            ("??", "ask"),
-            (":mission :test :audit", "delegate"),
+            ("?", "ask"),
+            (":m :t :a", "make, test, audit"),
             ("F4", "copy"),
             ("F3", "last mission"),
             ("F2", "council"),
@@ -224,6 +233,8 @@ mod tests {
     fn app(state: &PrivateDir) -> App {
         let mut cfg = Config::default();
         cfg.mission.dir = Some(state.path().to_path_buf());
+        cfg.mission.plan = Some(true); // so that no page is empty
+        cfg.memory.dir = Some(state.file("notes")); // never those of whoever runs the tests
         let timeout = Duration::from_secs(5);
         let nodes =
             NodeId::ALL.map(|id| Node { id, backend: Backend::Mock, effort: "low".into(), timeout, isolate: true });
@@ -322,6 +333,41 @@ mod tests {
         assert!(text.contains("F5 have it done") && !text.contains("LOOKING"), "{text}");
     }
 
+    /// What a mission would remember is whole on the page where the user decides, with its key.
+    #[test]
+    fn the_notes_of_a_mission_are_read_before_the_yes() {
+        let (state, project) = (PrivateDir::new().unwrap(), git_repo());
+        let mut a = app(&state);
+        type_line(&mut a, &format!("cd {}", project.path().display()));
+        type_line(&mut a, ":m write a note (demo: the writer leaves a note)");
+        settle(&mut a, |a| a.mission.as_ref().is_some_and(|m| m.stage == Stage::Ready));
+        let text = everywhere(&a);
+        for part in ["NOTES FOR THE NEXT WORK", "new       demo-file  The demo has no model", "leave the notes out"] {
+            assert!(text.contains(part), "{part:?} is missing:\n{text}");
+        }
+        assert!(!text.contains("note: demo-file"), "said once:\n{text}");
+        a.on_key(Key::Char('n'));
+        let text = everywhere(&a);
+        assert!(!text.contains("NOTES FOR") && !text.contains("leave the notes out"), "{text}");
+        a.on_key(Key::Char('x'));
+        a.on_key(Key::Char('x'));
+    }
+
+    #[test]
+    fn a_colon_opens_the_helper_and_the_name_narrows_it() {
+        let state = PrivateDir::new().unwrap();
+        let mut a = app(&state);
+        a.editor.set(":");
+        let all = everywhere(&a);
+        assert!(all.contains(":d[ispatch] work") && all.contains(":angels"), "{all}");
+        assert!(screen(&a, 60, 14).contains("more · :h shows them all"), "cut, and said so");
+        a.editor.set(":m");
+        let some = everywhere(&a);
+        assert!(some.contains(":missions [id]") && !some.contains(":t[est]"), "{some}");
+        a.editor.set(":m fix the login");
+        assert!(!everywhere(&a).contains(":missions [id]"), "the name is over");
+    }
+
     #[test]
     fn a_vote_draws_at_every_size() {
         let state = PrivateDir::new().unwrap();
@@ -396,6 +442,7 @@ mod tests {
         }
     }
 
+    /// A repository with a first commit.
     fn git_repo() -> PrivateDir {
         let repo = PrivateDir::new().unwrap();
         std::fs::write(repo.file("README.md"), "project\n").unwrap();

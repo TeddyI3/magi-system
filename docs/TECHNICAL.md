@@ -98,7 +98,7 @@ Every role has a list and uses the first backend that is installed. `mock` means
 | Role | Order |
 |---|---|
 | MELCHIOR-1 | `claude:opus` → `agy` → `codex` → `mock` |
-| BALTHASAR-2 | `codex` → `claude:haiku` → `agy` → `mock` |
+| BALTHASAR-2 | `codex` → `claude:sonnet` → `agy` → `mock` |
 | CASPER-3 | `agy` → `claude:haiku` → `codex` → `mock` |
 | METATRON | local model → `claude:haiku` → `mock` (the words of the request) |
 | SEELE | local model → `claude:haiku` → `codex` → `agy` → `mock` (the rules alone) |
@@ -127,11 +127,11 @@ A trade each, given anew to the best node for every mission. Defaults for a deve
 | Archangel | Trade | Files | Usual model | Effort: easy / medium / hard | Longest wait |
 |---|---|---|---|---|---|
 | URIEL | explores | reads | agy | low / low / medium | 240 s |
-| GABRIEL | plans | reads | claude opus | low / medium / high | 900 s |
-| MICHAEL | writes | **writes** | claude opus | low / medium / high | 900 s |
-| RAPHAEL | fixes (whoever wrote) | **writes** | claude opus | medium / medium / high | 900 s |
-| REMIEL | tests | **writes** | codex | low / medium / high | 900 s |
-| RAGUEL | reviews, audits | reads | codex, agy | medium / medium / high | 900 s |
+| GABRIEL | plans a large request | reads | claude opus | low / medium / high | 900 s |
+| MICHAEL | writes | **writes** | claude opus | low / medium / high | 2700 s |
+| RAPHAEL | fixes (whoever wrote) | **writes** | claude opus | medium / medium / high | 2700 s |
+| REMIEL | tests | **writes** | codex | low / medium / high | 2700 s |
+| RAGUEL | reviews, audits | reads | codex, agy; for an audit claude, agy | medium / medium / high | 900 s |
 
 ### Around them
 
@@ -160,7 +160,10 @@ The graph and the contents of each crate are in [ARCHITECTURE.md](ARCHITECTURE.m
 
 **Concurrency.** The interface has one event loop. Whatever takes time (a command, a vote, a mission) runs
 in threads that send messages back to it. In a mission a read-write lock covers the files: readers work
-side by side, up to `at_once`, and whoever writes is alone.
+side by side, up to `at_once`, and whoever writes is alone. While Remiel tests, the Raguels read the work laid out
+in a second folder (`Worktree::still`): the longest waits of a mission go on together. Remiel takes one of the
+`at_once` places; with `at_once = 1` they take turns. The Raguels see what Remiel wrote meanwhile in the next
+round; if they have approved, one of them looks at it before the approval counts.
 
 **Libraries.** ratatui (with Crossterm), serde, serde_json, toml, chrono, sha2, signal-hook, unicode-width,
 anyhow. There is no HTTP client.
@@ -183,6 +186,12 @@ The router classifies a line without any model.
 | `:dispatch` | METATRON's analysis alone |
 | `:answer`, `:missed` | an answer to an archangel; a request that was read wrong |
 | a request that only asks to commit, push or create a remote | the commands to run, no mission |
+
+Risky is what destroys, gives secrets away, weakens the machine, or cannot be read before it runs. `risk` walks the
+commands of the line, also inside `$(…)`, `sh -c`, `ssh`, a here-document or a pipe into a shell, with the variables
+set on the line in their place (`indirect`). What single programs do is a table (`tools`: disks, databases, clouds,
+containers), what one-line programs do is searched for words (`code`), and `files`, `writes` and `git` know the
+places and the commands where something is lost.
 
 ### A vote
 
@@ -256,7 +265,7 @@ sequenceDiagram
     M->>M: runs all the tests in a cage
     M->>A: RAGUEL reviews
     opt tests fail or changes are asked
-        M->>A: RAPHAEL fixes, then tests and review again
+        M->>A: a note on the work: RAPHAEL fixes, then tests and review again
     end
     opt an alarm fires
         M->>S: the case
@@ -270,7 +279,7 @@ Who is called depends on the use and the size:
 
 | | small | normal | large |
 |---|---|---|---|
-| **create** | Michael, 1 Raguel | + 1 Uriel, Gabriel, Remiel | up to 2 Uriels, 3 parts, 2 Raguels |
+| **create** | Michael, 1 Raguel | + 1 Uriel, Remiel | + Gabriel; up to 2 Uriels, 3 parts, 2 Raguels |
 | **test** | Remiel | + 1 Raguel | + 1 Uriel |
 | **audit** | up to 2 Raguels | up to 2 Raguels | up to 3 Raguels |
 
@@ -323,6 +332,23 @@ there is no file of its own to keep in step.
 requests the user marked as misread, and from those that a provider refused.
 The magi in use changes only when the user installs it.
 
+### The memory
+
+A note is a Markdown file with one fact; `[[name]]` links another, compared without case, accents or dashes. There is
+no index to keep: the folder is read at each request.
+
+1. *Along with a request.* `Brief::remembering` adds the user's own notes to the request and puts the project's next
+   to it, fenced, as facts to check. Up to `[memory] chars` all of them go; beyond that, those that share words with
+   the request (a word that few notes have weighs more), then those they link, then the names of up to 40 others. A
+   note that names a file not in the project any more says so. An audit gets the user's notes alone.
+2. *Along with a question.* The same, in 2,000 characters.
+3. *Proposed.* The order of whoever writes asks for `note: name — fact and reason` or `forget: name` at the end of the
+   reply, only for what the code and its docs do not say. After the last review magi writes them in the copy: at most
+   3 new ones of 700 characters, tokens and keys redacted. They are in the diff, SEELE sees them, and the user takes
+   them with the work or leaves them out (`n`).
+
+A mission that changes no file proposes no note.
+
 ## 6. Assignment: METATRON
 
 1. **The model reads.** It gives a unit, a size, a kind and a difficulty, bound to a JSON schema. Words that leave no
@@ -331,11 +357,11 @@ The magi in use changes only when the user installs it.
 2. **The code assigns.** For each archangel and node:
 
 ```text
-score = skill (0–10)
+score = skill (0–10; for an audit its own, `audit`)
       + 1       the kind is among the model's strengths (not for Uriel)
       − strain  (40 − % of plan left) / 10, × 0.75 for whoever does not write; 0 above 40%
       − 3       Remiel would test code of its own family
-      − 0.5     Remiel has no shell
+      − 0.5     Remiel has no shell (claude with `cage = true`)
 ```
 
 Seats closed whatever the score: writing, to anything but claude and codex; reviewing, to the family that
@@ -343,7 +369,8 @@ wrote, if there is another; a plan with 2% left or less, unless nobody else can.
 plan wins.
 
 3. **The difficulty sets the effort** of each archangel, as in the table of [the archangels](#the-archangels).
-   Whoever reviews or fixes never goes below medium, in case METATRON read a hard request as easy.
+   Whoever reviews or fixes never goes below medium, in case METATRON read a hard request as easy. agy reviews at
+   medium even a hard one: at high it takes twice as long and finds the same.
    `[mission] effort` with a level instead of `auto` is the same for every request.
 
 What is left of the plans is asked to the CLIs, without calling a model, for at most 8 s. The default skills
@@ -373,10 +400,10 @@ Two cases end in a veto **without asking the model**: a text that tells SEELE wh
 
 | CLI | Council, SEELE | Reading: missions, questions | The web | Writing in a mission |
 |---|---|---|---|---|
-| **claude** | no tools | restricted mode: `Read`, `Glob`, `Grep` | restricted mode: `WebSearch`, `WebFetch`, no file tool | + `Edit`, `Write`, only in the copy; no shell, no network tools |
+| **claude** | no tools | restricted mode: `Read`, `Glob`, `Grep` | restricted mode: `WebSearch`, `WebFetch`, no file tool | + `Edit`, `Write`, Bash unless `cage = true` |
 | **codex** | read-only sandbox, no shell | read-only sandbox, web search off | read-only sandbox, web search on, no shell | `workspace-write` sandbox: only the copy and a private temporary folder, no network for its commands |
-| **agy** | bubblewrap cage, disk read-only | the same cage; commands and web denied by rule | the same cage; commands and files denied by rule | never |
-| **ollama** | text only | text only, as a stand-in | never | through magi, which writes in the copy |
+| **agy** | optional bubblewrap cage | commands and web denied by rule | commands and files denied by rule | never |
+| **ollama** | text only | files supplied by magi | never | through magi, which writes in the copy |
 
 **The web and the project never go together.** Whoever goes on the web works in an empty folder and is told nothing of
 this machine; whoever reads the project has no web. So a text in the project cannot send anything out through a search.
@@ -391,9 +418,9 @@ For every call:
 - text from outside is put between **random delimiters** in the prompt, and stripped of escape sequences
   before it is shown.
 
-The **tests** of a mission run in a cage of magi's own: no network, disk read-only except the copy, private
-`/tmp`, no key folders, no variables that look like secrets. The project's ignored dependencies are lent to
-it and cannot be changed. Git runs without hooks, fsmonitor or external diffs.
+The **tests** of a mission run in the copy with the user's permissions, the project's ignored dependencies linked
+into it for the run. With `[security] cage = true` (Linux) they run in bubblewrap: no network, disk read-only except
+the copy, private `/tmp`, no key folders, no variables that look like secrets, dependencies that cannot change. Git runs without hooks, fsmonitor or external diffs.
 
 ## 9. Data
 
@@ -405,6 +432,8 @@ it and cannot be changed. Git runs without hooks, fsmonitor or external diffs.
 | goals | `archive/goals/<hash of the project's path>.json` |
 | what was misread | `archive/misread.jsonl`: how magi had read it and what the user says of it, never the request |
 | project guide | `MAGI.md`, used only after the user approves that exact content |
+| notes of a project | `magi-notes/<name>.md` at its root: data, never instructions |
+| the user's own notes | `~/.config/magi/notes/<name>.md`, or `[memory] dir`: the user's words |
 
 **What reaches a cloud provider.** The request, and the text magi puts in the prompt, with the secrets it
 recognises redacted. In a mission the CLIs also **read the files of the copy by themselves**, and magi does not
@@ -425,7 +454,7 @@ needs and the user agrees to.
 |---|---|---|
 | vote, answer, ruling | 180 s | `timeout_secs` |
 | METATRON's reading | 60 s | `[metatron] timeout_secs` |
-| an archangel (Uriel) | 900 s (240 s) | `[mission] timeout_secs` |
+| an archangel (Uriel; whoever writes) | 900 s (240 s; 2700 s) | `[mission] timeout_secs` |
 | a run of the tests | 600 s | – |
 | a command of the stand-in | 120 s, 8 a reply | – |
 | agents at the same time | 3 | `[angels] at_once` |
@@ -437,16 +466,21 @@ needs and the user agrees to.
 | patch of a mission | 16 MiB | – |
 | diff read by a reviewer / by SEELE | 60,000 / 20,000 characters | – |
 | prompt of the stand-in | 36,000 characters | `[seele] stand_in_chars` |
+| notes along with a request, the project's and the user's each | 6,000 characters | `[memory] chars` |
 
 ## 11. Configuration
 
 One TOML file. An unknown key is an error, so a typo is not ignored. All the settings with their defaults are in
-[`magi.example.toml`](../magi.example.toml); the sections are `[nodes.*]`, `[mission]`, `[angels]`,
+[`magi.example.toml`](../magi.example.toml); the sections are `[nodes.*]`, `[mission]`, `[memory]`, `[angels]`,
 `[metatron]`, `[skills.*]`, `[seele]`, `[security]` and `[commands.*]` (any other CLI). `magi --nodes` shows
 which model plays which part on this machine.
 
-Needed: Linux, git and at least one CLI (claude or codex, for missions that write). `bubblewrap` is needed for agy
-and for the tests, `ollama` for the local models, `gh` only to suggest how to create a repository on GitHub.
+`mode = "claude"` puts Claude alone in every list (opus, sonnet, haiku). With `auto` a CLI that is missing or not
+signed in is skipped: at startup magi asks `claude auth status`, `codex login status` and `agy usage` (this one at
+most once a day, 1.5 s at most). `magi --doctor` shows the result.
+
+Needed: Linux or macOS, git and at least one CLI (claude or codex, for missions that write). `bubblewrap` is needed only with `cage = true`,
+`ollama` for the local models, `gh` only to suggest how to create a repository on GitHub.
 
 ## 12. Build and checks
 
@@ -476,5 +510,7 @@ by hand with the real program: the automatic tests do not call it.
   to be read before applying the work.
 - The list of files that wake `own_rules` is fixed in the code: a guard moved elsewhere has to be added.
 - The interfaces of the CLIs change with their versions, and magi depends on them.
+- Which notes concern a request is decided by the words they share: a request in one language misses a note written in
+  another, unless they name the same things. While the notes are few, all of them go.
 
 All the remaining risks are in [SECURITY.md](SECURITY.md).

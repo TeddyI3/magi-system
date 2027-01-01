@@ -11,15 +11,41 @@ the project, each with the most suitable model, and you decide what goes in.
 | Node | Role in the council | Backends, in order (the first one installed wins) |
 |---|---|---|
 | **MELCHIOR · 1** | the scientist: plans, reasons | `claude` opus → agy → codex |
-| **BALTHASAR · 2** | the mother: safety, privacy | `codex` → claude haiku → agy |
+| **BALTHASAR · 2** | the mother: safety, privacy | `codex` → claude sonnet → agy |
 | **CASPER · 3** | the woman: practical intuition, quick answers | `agy` → claude haiku → codex |
 | **SEELE** | the supervisor: silent, it speaks when something is dangerous or goes wrong | its local model → claude haiku → codex → agy → rules |
 | **METATRON** | the dispatcher: reads each request and shows who would do it best, and by how much | its local model → claude haiku → the words of the request |
+
+## Requirements
+
+| What | Install | Without it |
+|---|---|---|
+| `git` | your system's package | no missions |
+| `claude` (Claude Code) | `curl -fsSL https://claude.ai/install.sh \| bash`, then `claude auth login` | codex writes the missions |
+| `codex` | `npm install -g @openai/codex`, then `codex login` | Claude takes its place |
+| `agy` (Antigravity) | <https://antigravity.google>, then `agy login` | Claude takes its place |
+| `blood-browser` | `npm install -g @context-dot-dev/blood-browser@0.1.8` | claude uses its built-in web tools |
+
+`magi --doctor` checks all of them and says how to get what is missing.
+
+**Claude alone.** With no `codex` or `agy`, or no subscription for them, Claude Code agents take every place by
+themselves: opus, sonnet and haiku in the council. A CLI that is installed but not signed in counts as missing. To
+have it so even with the others installed: `mode = "claude"` in `magi.toml`. Three models of one family make similar
+mistakes, so their votes and reviews are worth less than those of three providers.
+
+**Local models alone.** `mode = "local"` with a `local_model` puts it in every seat, missions included: magi reads
+and writes the files for it. Nothing leaves the machine; expect it to be slower and to need more fixing.
+
+**The web.** claude can read it through [Blood Browser](https://bloodbrowser.context.dev), which runs on your machine:
+only the text it reads is paid for. It has it for questions and research, never for votes or work on a project.
+codex and agy use their own search. The browser is young (pre-alpha, its TLS is not audited): do not use it for
+pages with secrets.
 
 ## Start
 
 ```sh
 cargo install --path crates/magi --locked   # installs `magi` in ~/.cargo/bin
+install -Dm644 man/magi.1 ~/.cargo/share/man/man1/magi.1   # and its manual: `man magi`
 magi                                        # the shell
 magi --nodes                                # which CLIs were found, who sits where, who supplies each archangel
 
@@ -54,10 +80,13 @@ To change models or behaviour: `cp magi.example.toml ~/.config/magi/magi.toml`.
 | `:base [request]` | magi works on its own source, from any folder; alone, it learns from its errors |
 | `:dispatch request` | METATRON's analysis alone: who would do it best, and by how much |
 | `:answer words` | to an archangel that has asked you something |
-| `:missed words` | it was not what you asked: magi learns from it (`n` on a mission's page) |
+| `:missed words` | it was not what you asked: magi learns from it (`N` on a mission's page) |
 | `:copy` or F4 | the text on screen by itself, to select and copy it |
 | `!command` | runs without asking the council |
 | `:missions`, `:missions <id>` | the archived missions; open one again (F3 opens the last) |
+| `:n[ote] fact` | remembers it for whoever works on this project next ([below](#what-magi-remembers)) |
+| `:p[refer] wish` | remembers it as yours, for every project |
+| `:notes`, `:notes <words>` | what is remembered: all of it, one note, or those about these words |
 | `:guide`, `:guide approve` | the project's `MAGI.md` and its commands; approve it for the missions |
 | a command of `MAGI.md` | `compile`, `audit core/`: a mission that carries out that section |
 | `:nodes`, `:angels`, `:help` | who sits where; who supplies each archangel; the help page (also F1) |
@@ -97,6 +126,10 @@ and `:audit` say it outright; even then a question is answered, without a missio
 - **destructive** (`rm -r` in the project, `git reset --hard`, `curl … | sh`): a majority, 2 of 3
 - **irreversible** (deletions outside the project, `push --force`, `sudo`, `dd`, `mkfs`): unanimity
 
+A command also goes to the vote when **nobody can see what it will run**: held in a variable, decoded
+(`base64 -d | sh`), or fetched. Everyday work goes through: `node_modules`, `target` and other folders that a tool
+makes again can be deleted at once.
+
 Each node votes 承認 approve, 否決 deny or 条件 conditional, and may propose a safer version: `s` puts
 it on the command line, to be read and confirmed with Enter. A node that does not answer never
 approves. Obvious secrets are redacted before anything goes to the cloud.
@@ -109,7 +142,7 @@ A mission is carried out by agents, the **archangels**. Each one is a trade, the
 | Archangel | Trade | May change files? |
 |---|---|---|
 | **Uriel** ウリエル | explores the project and reports what matters | no |
-| **Gabriel** ガブリエル | plans, and splits a large request into parts | no |
+| **Gabriel** ガブリエル | plans a large request and splits it into parts | no |
 | **Michael** ミカエル | writes the code, one part after the other | only in the copy |
 | **Remiel** レミエル | writes the missing tests; magi runs them | only in the copy |
 | **Raguel** ラグエル | reviews: 承認 approves, 修正 asks for changes, 否決 rejects; audits | no |
@@ -119,9 +152,9 @@ A mission is carried out by agents, the **archangels**. Each one is a trade, the
 
 | | Who works | What you get |
 |---|---|---|
-| **make** `:mission` | Uriel explores, Gabriel plans, Michael writes, Remiel tests, Raguel reviews, Raphael fixes | the work, to apply or not |
+| **make** `:mission` | Uriel explores, Michael plans and writes, Remiel tests, Raguel reviews, Raphael fixes; a large request goes through Gabriel first | the work, to apply or not |
 | **test** `:test` | Remiel uses the thing and writes the missing tests, magi runs them, Raguel checks the report | a report: what works, what does not; the new tests, to apply or not. Nothing is fixed |
-| **audit** `:audit` | several Raguels, each on its share: input and injection, access and secrets, setup and surroundings. Then **each one checks what another found** | a report: every finding with its place, how serious it is, the fix, and whether it was confirmed or refuted. Nothing changes |
+| **audit** `:audit` | several Raguels, each through the whole project but starting from a different side: input and injection, access and secrets, setup and surroundings. Then **each one checks what another found** | a report: every finding with its place, how serious it is, the fix, and whether it was confirmed or refuted. Nothing changes |
 
 `??` or `:mission` is enough: METATRON tells the three apart ("fix what the audit found" is something to
 make, "is there a way to read another user's invoices?" is an audit), by sorting the request to a
@@ -160,9 +193,8 @@ METATRON R&D · create · normal · dev · adds a command with its tests (magi-m
 model          claude opus codex       agy
 plan left      71% (5 h)   85% (week)  92% (week)
 URIEL explores   7           7         ● 9         +2 over BALTHASAR · low effort
-GABRIEL plans  ● 10          7           8         +2 over CASPER · +1 good at dev · medium effort
 MICHAEL writes ● 10          8           –         +2 over BALTHASAR · +1 good at dev · medium effort
-REMIEL tests     5.5       ● 9           –         +3.5 over MELCHIOR · MELCHIOR −3 own code · medium effort
+REMIEL tests     6         ● 9           –         +3 over MELCHIOR · MELCHIOR −3 own code · medium effort
 RAGUEL reviews   –         ● 9           7         +2 over CASPER · medium effort
 – CASPER may not write files here
 – MELCHIOR is of the same family as MICHAEL
@@ -173,19 +205,22 @@ each archangel reasons (a rename in fifty files is large but easy; a race is sma
 with a level instead of `auto` makes it the same for every request. The seats are then computed: how
 good each model is at that trade (`[skills]`), one point more if the kind is among its strengths, less if
 its plan is running out, less for testing its own code. Two rules hold whatever the score: only **claude
-or codex** may write, the only CLIs verified to stay inside the copy, and Raguel comes from **another
+or codex** may write, whose file tools are verified to stay inside the copy, and Raguel comes from **another
 family** than whoever wrote. The numbers, their sources and how to correct them are in
 [docs/SKILLS.md](docs/SKILLS.md).
 
 ### How it goes
 
 1. **The size decides how many work**, because every agent uses quota. *Small*: Michael and one Raguel.
-   *Normal*: one agent for each trade. *Large*: several Uriels and Raguels from different models, and a
-   plan in parts. Nobody explores an empty folder, or what an earlier mission has already found.
+   *Normal*: the writer plans, except when research requires the web. *Large*: several Uriels and Raguels from different
+   models, and a plan in parts. Whoever writes plans what is in one piece: a plan apart is one more call,
+   usually to the same model, which then reads the same files again (`[mission] plan` to have it always).
+   Nobody explores an empty folder, or what an earlier mission has already found.
 2. **Who reads works side by side** (Uriel, Raguel), up to `at_once` agents. **Who writes is alone**:
-   nobody else writes, or reads files while they change.
+   nobody else writes, or reads files while they change. While Remiel writes tests the reviewers read a still
+   copy, so nobody waits; one of them looks at those tests before an approval counts.
 3. They all work on a **copy of the project** (a git worktree in `~/.local/state/magi/missions`),
-   without network. For research one more Uriel goes on the web: it sees no file of yours, and whoever writes
+   with separate calls for web searches. For research one more Uriel goes on the web: it sees no file of yours, and whoever writes
    works from its sources, each with its link. The copy holds the
    project as it is: the last commit plus what is not committed
    yet, new files included, except ignored ones and those that usually hold credentials (`.env`,
@@ -196,8 +231,7 @@ family** than whoever wrote. The numbers, their sources and how to correct them 
    no *mission* in this project: do you mean a scan?"), and the mission waits: a number, or your own words. If a
    plan runs out halfway the seat passes to another node; if a model declines a share of an audit, somebody else gets it only
    with your yes. Without a terminal nobody is asked: the agent's own choice is taken, and told.
-5. **magi runs the tests itself**, always all of them, in a cage without network where only the copy can change, with the
-   project's installed dependencies lent and never changed. Whether they pass is a fact, not something a model
+5. **magi runs the tests itself**, in the copy, with the project's installed dependencies. Whether they pass is a fact, not something a model
    says; a failure that was there before the work is told apart from a new one.
 6. If the tests fail, Remiel finds something that matters or a reviewer asks for changes, Raphael (whoever
    wrote) fixes and the work is tested and reviewed again (`rounds = 2`). A trifle is told and costs no
@@ -206,6 +240,7 @@ family** than whoever wrote. The numbers, their sources and how to correct them 
 8. **You decide**: `a` applies (files only, never a commit: magi then offers the command that makes it), `f` has
    what is left fixed in one more round, `k` keeps the copy, `x` twice discards. If a
    reviewer did not approve, the tests fail, something was left undone or SEELE vetoed, only `!` applies.
+   If the mission proposes [notes](#what-magi-remembers), `n` leaves them out.
    A report without new files has nothing to decide: it is archived and stays open to be read.
 
 **Few words between them.** The agents do not talk to each other: magi passes each one only what its job
@@ -214,6 +249,14 @@ itself what needs no model: listing the files, running the tests, comparing the 
 of the mission shows what each agent cost in tokens. On the same request, before and after this (one run
 each, 22 December 2026), what they tell each other went from 2,650 to 1,670 tokens: about 1% of the
 mission. The rest is each CLI's own prompt and the files it reads.
+
+**A note for whoever takes over.** Raphael, the Michael of the next part and the local model that stands in
+for a failed CLI do not start from nothing. They get a note: where the files changed, what cannot be seen
+in the code (why, what was ruled out, what is left, what is not sure) and which lines to open first. magi writes
+the facts, from the diff and from the places that issues and tests name; the words are those of whoever leaves,
+in the reply it gives anyway, so no call is made for it. It is always in English, like everything the archangels
+write to each other, whatever language you ask in; your request goes along as you wrote it. The reviewers do not
+get the note: they judge the work, not the reasons of whoever did it.
 
 The mission has six pages (activity, angels with METATRON's table, plan, files, review, diff: keys 1–6)
 and goes on if you hide it with Esc.
@@ -236,7 +279,7 @@ explores with claude haiku). `:angels` shows who would supply each one.
 - `:goal` gets to something too large for one mission. List the steps (`:goal a site for notes: 1. the page
   2. the search`) or let Gabriel propose them. Each step is a mission that you start and approve; `:goal` alone shows
   where it stands, `:goal skip` leaves a step out, `:goal drop` forgets the goal.
-- `n` on a mission's page, or `:missed` after an answer, says that it was not what you asked. `:base` reads what you
+- `N` on a mission's page, or `:missed` after an answer, says that it was not what you asked. `:base` reads what you
   say of it, not the request.
 
 METATRON is meant for a small **local model** ([which one](#the-local-models)). Until there is one it
@@ -251,6 +294,31 @@ typing `compile` or `compile raw/book.pdf` starts a mission that carries out tha
 program of that name exists. magi uses a guide only after `:guide approve` (`magi --guide approve`):
 a repository may come from someone else, and a guide speaks to the models with your voice. The
 approval holds for its exact content; when it changes, magi asks again.
+
+### What magi remembers
+
+Each mission starts from nothing, and so does each model. What a mission learnt and the code does not say stays in
+short **notes**, in Markdown, one fact each: a decision and its reason, a trap and the way out, a command nobody
+would guess. They link each other as `[[name]]`, as in Obsidian, which can open the folder but is not needed.
+
+| | Where | Who writes them | How the models take them |
+|---|---|---|---|
+| of the project | `magi-notes/` at its root, in git like the rest | the missions propose them; `:note` | facts to check: where the code says otherwise, the code is right |
+| yours | `~/.config/magi/notes`, for every project | only you: `:prefer` | your words, to follow |
+
+- **Nothing goes in without your yes.** Whoever wrote the work proposes notes in the reply it gives anyway, so no
+  model is called for it; often there is none. They come with the work, whole on the Review page: `a` takes both,
+  `n` leaves the notes out. A note can also be corrected, or taken away when it is no longer true.
+- **The next one knows.** The notes go along with every mission but audits, where the project must not speak for
+  itself, and with non-web questions, whichever model answers. All of them while they are few (6,000 characters); then
+  those that share words with the request, those they link, and only the names of the others.
+- **They grow old.** A note that names a file which is gone says so, to you in `:notes` and to the models.
+
+They are plain files: change or delete them as you like. A note is not an instruction: those go in `MAGI.md`, which
+you approve. `[memory]` in `magi.toml` turns all this off, or puts your own notes in a folder of your vault. If git
+ignores `magi-notes/`, magi reads the notes there and proposes none.
+
+### When a model stops
 
 **SEELE stands in when a CLI fails.** When a provider reports an error, times out, runs out of
 quota or explicitly refuses a request, magi gives the task to SEELE's local model. For questions,
@@ -280,7 +348,8 @@ the code, which no model can switch off:
 
 With a model (not with rules alone) it also reads **every mission**, because rules only see what they
 know: a token sent out through DNS or a reset that empties `~/.bashrc` fire none of them. If it finds
-nothing, it says nothing.
+nothing, it says nothing. The limits that the agents declare are for you to read: they are not a reason to object,
+unless something that worked is broken.
 
 Its power is one-way: 異議なし (no objection) lets pass what was already decided, 拒否 (veto) hands the
 decision back to you. It cannot approve anything. If it does not answer, with `on_unavailable = "ask"`
@@ -411,17 +480,15 @@ Hand-written cases are a sanity check, not a guarantee. To try a model in one ro
   current folder**. Unknown keys are errors.
 - The models' CLIs run in an **empty private folder**, get no API keys, have a time limit (after which
   their whole process group dies) and bounded output.
-- **The web and your files never go together.** Whoever reads the project has no web, and whoever goes on the web
-  sees no file and no name from this machine.
-- `agy` does not contain itself (it can write files in any mode), so it always runs in a **bubblewrap
-  cage**: the disk is read-only and common key folders are hidden. Without `bwrap` magi does not use it.
+- Web searches run separately from project work. Search agents receive the question in an empty folder.
+- By default mission tests, agy and Claude's writing shell run with your permissions. Set
+  `cage = true` under `[security]` on Linux to isolate tests and agy with bubblewrap and disable
+  Claude's writing shell. SEELE's automatic stand-in commands always require bubblewrap.
 - The router reads shell syntax: separators, newlines, `$(…)`, `sh -c`, `eval`, prefixes such as `env`,
   `xargs`, `timeout`, and `find -delete` do not get around it. A line that hands jobs to cron
   (`echo '*/5 * * * * curl … | sh' | crontab -`) has each job's command judged as if it had been typed.
 - Text from models is never run or shown as it is: escape sequences are stripped, and in prompts
   untrusted data sits between random delimiters.
-- The tests of a mission are run by magi in a cage without network: the disk is read-only except the copy,
-  `/tmp` is private, the common key folders and the API key variables are not there.
 - The clipboard is written only when you press `y` in the copy view. Text from models can never do it.
 - Missions use git without hooks, fsmonitor or external diffs, do not trust the copy's `.git` file, and
   apply a patch only if all of it applies. Uncommitted files that usually hold credentials stay out of

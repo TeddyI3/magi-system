@@ -31,6 +31,11 @@ pub(super) fn argv(model: &str, effort: Option<&str>, schema: Option<&Value>) ->
     a
 }
 
+/// Ollama draws its spinner (braille signs) on stderr, before the error.
+fn without_spinner(s: &str) -> String {
+    s.chars().filter(|c| !('\u{2800}'..='\u{28ff}').contains(c)).collect()
+}
+
 pub(super) fn complete(model: &str, call: &Call, cwd: &Path) -> Result<Reply> {
     let prompt = merged(call);
     let ask = |effort| {
@@ -42,6 +47,7 @@ pub(super) fn complete(model: &str, call: &Call, cwd: &Path) -> Result<Reply> {
         o = ask(None)?;
     }
     if !o.ok {
+        o.stderr = without_spinner(&o.stderr);
         return Err(fail("ollama", &o));
     }
     Ok(plain_reply(&o.stdout))
@@ -50,6 +56,11 @@ pub(super) fn complete(model: &str, call: &Call, cwd: &Path) -> Result<Reply> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn the_spinner_is_not_part_of_the_error() {
+        assert_eq!(super::without_spinner("⠙ ⠹ ⠸ Error: no such model").trim(), "Error: no such model");
+    }
 
     #[test]
     fn the_schema_binds_the_reply_and_the_effort_the_reasoning() {

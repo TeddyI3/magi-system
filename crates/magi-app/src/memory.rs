@@ -243,7 +243,7 @@ impl App {
         self.offer_step(known.next_step(root));
     }
 
-    /// `n` on a mission: it is not what the user asked. What they say goes on the line.
+    /// `N` on a mission: it is not what the user asked. What they say goes on the line.
     pub(super) fn not_asked(&mut self) {
         let Some(id) = self.shown().map(|m| m.label()) else { return };
         match self.mission.as_mut() {

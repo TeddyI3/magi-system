@@ -30,10 +30,14 @@ const HELP: &str = "magi — a shell with a council of models (through local CLI
   magi --ask QUESTION   an answer, from somebody who can read the project, or the web, and change nothing
   magi --vote COMMAND   have the council vote on a command and exit (it is never run)
   magi --nodes          the CLIs found, the nodes and who supplies each archangel
+  magi --doctor         what magi needs on this machine, what is missing and how to get it
   magi --guide          the project's guide (MAGI.md): its commands, whether it is approved
   magi --guide approve  approve it as it is: every model of a mission follows it
+  magi --notes [WORDS]  what is remembered of this project, and your own notes: all, one, or about these words
 
-configuration: $MAGI_CONFIG or ~/.config/magi/magi.toml (never the current folder)";
+configuration: $MAGI_CONFIG or ~/.config/magi/magi.toml (never the current folder)
+in the shell: a colon opens the list of the commands, F1 the help
+everything else: man magi";
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -50,7 +54,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         "" | "--mission" | "--missione" | "--test" | "--audit" | "--base" | "--dispatch" | "--missions" | "--ask"
-        | "--project" | "--vote" | "--nodes" | "--guide" => {}
+        | "--doctor" | "--notes" | "--project" | "--vote" | "--nodes" | "--guide" => {}
         other => bail!("unknown option {other}: magi --help lists them"),
     }
 
@@ -62,11 +66,13 @@ fn main() -> Result<()> {
         "--missions" => return cli::missions(&loaded.config, Some(words.as_str()).filter(|w| !w.is_empty())),
         "--project" => return cli::project(&loaded.config),
         "--guide" => return cli::guide(words == "approve"),
+        "--notes" => return cli::notes(&loaded.config, &words),
         "--ask" if words.is_empty() => bail!("usage: magi --ask \"question\""),
         "--vote" if words.is_empty() => bail!("usage: magi --vote \"command\""),
         _ => {}
     }
-    let probe = Probe::detect(&loaded.config.commands);
+    loaded.config = loaded.config.settled();
+    let probe = Probe::detect(&loaded.config.commands, &loaded.config.wishes());
     loaded.warnings.extend(probe.warnings());
     loaded.warnings.extend(magi_angels::kind::warnings(&loaded.config));
     let (nodes, seele) = engine::assemble(&loaded.config, &probe);
@@ -78,6 +84,7 @@ fn main() -> Result<()> {
             cli::nodes(&nodes, &seele, &choir, &loaded.config, &probe);
             return Ok(());
         }
+        "--doctor" => return cli::doctor(&nodes, &loaded.config, &probe),
         "--vote" => return cli::vote(&words, &nodes, &seele),
         _ => {}
     }
@@ -119,4 +126,26 @@ fn main() -> Result<()> {
         },
     );
     magi_tui::run(app, stop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The manual, `--help` and the shell say the same things in the same words.
+    #[test]
+    fn the_manual_has_every_option_and_every_command() {
+        let mut man = include_str!("../../../man/magi.1").to_string();
+        for (mark, plain) in [("\\fB", ""), ("\\fI", ""), ("\\fR", ""), ("\\&", ""), ("\\-", "-")] {
+            man = man.replace(mark, plain);
+        }
+        let options = HELP.lines().filter_map(|l| l.trim().strip_prefix("magi --")?.split("  ").next());
+        let options: Vec<String> = options.map(|o| format!("--{}", o.trim())).collect();
+        assert!(options.len() > 10, "{options:?}");
+        let commands = magi_app::commands::COMMANDS.iter().map(|c| c.usage.to_string());
+        for said in options.into_iter().chain(commands) {
+            assert!(man.lines().any(|l| l == said), "{said} is not in man/magi.1");
+        }
+        assert!(man.contains(&format!("\"magi {}\"", env!("CARGO_PKG_VERSION"))), "the manual is of another version");
+    }
 }

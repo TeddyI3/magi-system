@@ -4,6 +4,15 @@
 # the models, define commands or switch SEELE off. Unknown keys are errors, so a typo
 # does not go unnoticed.
 
+# Who sits in the council.
+#   auto     every list below as it is: a CLI that is missing or not signed in gives its place
+#            to the next one, Claude in the usual lists
+#   claude   Claude Code alone (opus, sonnet, haiku), whatever else is installed: one subscription.
+#            It replaces the lists of backends below; a local model may still be SEELE and Metatron
+#   local    the local_model alone, in every seat: nothing leaves this machine. In missions magi reads
+#            and writes the files for it, as far as [seele] stand_in_chars and its context allow
+mode = "auto"
+
 shell = "/bin/sh"            # runs your commands: <shell> -c "<cmd>"
 timeout_secs = 180           # longest wait for a vote or an answer
 
@@ -34,7 +43,7 @@ interactive = ["vim", "nvim", "nano", "less", "man", "htop", "btop", "ssh", "tmu
 #   local              the model named in local_model
 #   claude[:model]     Claude Code       claude -p, no tools (aliases: opus, sonnet, haiku)
 #   codex[:model]      OpenAI Codex      codex exec --sandbox read-only
-#   agy[:model]        Antigravity       agy -p in a read-only cage (see: agy models; needs bubblewrap)
+#   agy[:model]        Antigravity       agy -p (see: agy models)
 #   ollama:<model>     local model       ollama run
 #   cmd:<name>         your own CLI, defined below in [commands.<name>]
 #   mock               fixed rules, no model
@@ -45,7 +54,7 @@ backends = ["claude:opus", "agy", "codex", "mock"]
 effort = "medium"
 
 [nodes.balthasar]  # the mother: guardian of safety and privacy
-backends = ["codex", "claude:haiku", "agy", "mock"]
+backends = ["codex", "claude:sonnet", "agy", "mock"]
 effort = "low"
 
 [nodes.casper]     # the woman: practical intuition, quick answers
@@ -63,7 +72,7 @@ backend = "claude:haiku"
 # fires, and nothing enters the project without your yes (never as a commit). A mission
 # creates something, tests something (:test) or audits something without changing it (:audit).
 [mission]
-# plan = true           # always plan; false: never; unset: unless the request is small
+# plan = true           # a plan apart by gabriel: always; false: never; unset: large requests or required web research
 rounds = 2              # rounds of writing, tests and review at most (1 = no fixes)
 effort = "auto"         # reasoning effort of the archangels: METATRON reads how hard the request is;
                         # low, medium, high…: the same for every request (uriel uses a low one)
@@ -72,21 +81,32 @@ questions = true        # an archangel may stop and ask you (3 times a mission a
                         # would do is taken, and told
 # dir = "/absolute/path"   # where the copies are made (default: ~/.local/state/magi/missions)
 
+# What magi remembers between one mission and the next, whatever model comes: a note for each
+# fact, in Markdown, linked as [[name]] (Obsidian can open them). Those of a project are in its
+# magi-notes folder: missions propose them, and they go in only with your yes. Your own hold for
+# every project: `:prefer tabs, not spaces` writes one.
+[memory]
+enabled = true          # false: no note goes along with a request, and no mission proposes one
+chars = 6000            # how much of them goes along with a request (yours count apart); beyond
+                        # that only the ones that concern it (500-20000)
+# dir = "/absolute/path"   # your own notes, a folder of your vault too (default: ~/.config/magi/notes)
+
 # The archangels: one trade each, the same for every model. "auto" gives an archangel to the
 # most competent node for the request; a name (melchior | balthasar | casper) fixes it.
-# Only claude and codex may write (michael, raphael, remiel): claude runs in restricted mode
-# (no shell, no network, files only inside the copy), codex in its sandbox (writes only inside
-# the copy, no network, but its commands can read files outside). agy writes outside the
-# folder too, so it can only explore, plan and review.
+# Only claude and codex may write (michael, raphael, remiel). claude has a shell, so that it can
+# run what it writes: with your permissions, checked by its automatic mode ([security] cage =
+# true takes the shell away: files only inside the copy, no network). codex works in its sandbox:
+# writes only inside the copy, no network, but its commands can read files outside. agy writes
+# outside the folder too, so it can only explore, plan and review.
 [angels]
 uriel = "auto"     # explores the project; several on a large request, side by side
-gabriel = "auto"   # plans, and splits a large request into parts
-michael = "auto"   # writes the code
+gabriel = "auto"   # plans a large request and splits it into parts ([mission] plan: every request)
+michael = "auto"   # writes the code, and plans it when there is no gabriel
 raphael = "auto"   # fixes what tests and reviews found (whoever wrote, unless you name another)
-remiel = "auto"    # writes the missing tests and tries them (magi runs them again, in its cage)
+remiel = "auto"    # writes the missing tests and tries them (magi runs them again)
 raguel = "auto"    # reviews; from another family than whoever wrote, if there is one
 # How many, at most. Every agent uses quota: a small request gets only michael and raguel, a
-# normal one a single agent for each trade, a large one as many as these allow.
+# normal one a single agent for each trade but gabriel, a large one as many as these allow.
 at_once = 3        # agents at work at the same moment (1–6); only one of them writes
 scouts = 2         # uriels on a large request (0–3)
 reviewers = 2      # raguels on a large request (1–2)
@@ -116,8 +136,8 @@ quota = true             # ask claude, codex and agy how much of your plans is l
 # What each model is good at, from 0 to 10, and the kinds of request it is best at (the
 # codes of docs/MISSIONS.md; one point more). The built-in values come from the public
 # comparisons of December 2026 (docs/SKILLS.md): correct them with what you see. A key is a
-# family (claude, codex, agy) or a model (claude:opus). explore and test may be left out: they
-# follow plan and code.
+# family (claude, codex, agy) or a model (claude:opus). explore, test and audit may be left out:
+# they follow plan, code and review.
 #
 # [skills.claude]
 # plan = 9
@@ -125,6 +145,7 @@ quota = true             # ask claude, codex and agy how much of your plans is l
 # review = 8
 # explore = 8
 # test = 8
+# audit = 9
 # kinds = ["dev", "ref", "dsn", "doc", "wri", "pln"]
 # good_at = "designing and writing: hard new code, changes across many files, clear explanations"
 #
@@ -134,6 +155,7 @@ quota = true             # ask claude, codex and agy how much of your plans is l
 # review = 9
 # explore = 7
 # test = 9
+# audit = 4                  # it declines most security audits
 # kinds = ["fix", "prf", "tst", "aud", "int", "sec", "cfg", "ops", "aut"]
 # good_at = "finding bugs, tests, scripts and systems work in a terminal"
 #
@@ -143,6 +165,7 @@ quota = true             # ask claude, codex and agy how much of your plans is l
 # review = 7
 # explore = 9
 # test = 6
+# audit = 7
 # kinds = ["res", "lrn", "rev"]
 # good_at = "reading and explaining a project it does not know, with few invented facts"
 
@@ -160,6 +183,7 @@ effort = "low"
 on_unavailable = "ask"   # if SEELE does not answer: "ask" asks you, "allow" lets it pass
 stand_in = true          # Local SEELE takes over CLI failures and explicit provider refusals.
                          # Excludes web searches and user cancellations.
+                         # Stand-in commands always require bubblewrap, even with cage = false.
 stand_in_chars = 36000   # prompt it reads when standing in; raise it with num_ctx in its Modelfile
 triggers = [
   "approved_risky",    # the council approves a risky command
@@ -182,6 +206,11 @@ triggers = [
 # The models' CLIs run in an empty private folder instead of the project: no hooks, CLAUDE.md,
 # AGENTS.md or rules from the repository. magi passes the context itself.
 isolate_cli = true
+# magi acts on the system as any other CLI does: agy, the tests of a mission and the shell of a
+# claude that writes run with your own permissions. true puts agy and the tests in a bubblewrap cage
+# (Linux only): disk read-only except the copy, the common key folders hidden, no network for the
+# tests; claude then writes without a shell. Without bubblewrap agy and the tests are not run.
+cage = false
 
 # Any other CLI. Placeholders in argv: {prompt} {system}. Each one becomes a single argument:
 # a shell (sh -c "… {prompt}") is refused, because it would interpret the models' text. The

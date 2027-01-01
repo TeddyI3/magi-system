@@ -23,6 +23,7 @@ use crate::{Agent, Angel, Difficulty, Kind, Web};
 use magi_backends::quota::Quota;
 use magi_config::Config;
 use magi_council::{Node, NodeId};
+use magi_router::Course;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Below this much of a plan left, the score starts to drop: a mission takes a good part
@@ -215,6 +216,7 @@ fn wrap(why: &str, max: usize) -> Vec<String> {
 pub(crate) struct Scales<'a> {
     pub nodes: &'a [Node; 3],
     pub quotas: [Option<Quota>; 3],
+    pub course: Course,
     /// `None`: no request, only the skills (the usual roster).
     pub kind: Option<Kind>,
     pub web: Web,
@@ -237,7 +239,8 @@ impl Scales<'_> {
         if abroad {
             self.choir.abroad(node, self.cfg, self.difficulty)
         } else {
-            self.choir.agent(angel, node, self.cfg, self.difficulty)
+            let slow = angel == Angel::Raguel && self.course != Course::Audit && node.backend.family() == "agy";
+            self.choir.agent(angel, node, self.cfg, if slow { Difficulty::Medium } else { self.difficulty })
         }
     }
 
@@ -281,7 +284,8 @@ impl Scales<'_> {
                 return fit;
             }
             let skill = self.cfg.skill(&backend.key(), backend.family());
-            fit.score = skill.at(angel) as f32;
+            let level = if self.course == Course::Audit { skill.at_audits() } else { skill.at(angel) };
+            fit.score = level.into();
             let mut add = |points: f32, why: String| {
                 if points != 0.0 {
                     let note = format!("{} {why}", signed(points));
@@ -315,7 +319,7 @@ impl Scales<'_> {
             }
             let used_up = quota.is_some_and(|q| q.left() <= EMPTY);
             let makes = matches!(angel, Angel::Michael | Angel::Raphael);
-            fit.barred = if angel.writes() && !backend.can_edit() {
+            fit.barred = if angel.writes() && !backend.can_edit() && !backend.writes_through_magi() {
                 Some(Bar::Never("may not write files here".into()))
             } else if abroad && !backend.searches_web() {
                 Some(Bar::Never("cannot search the web".into()))

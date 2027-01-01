@@ -219,6 +219,7 @@ mod tests {
     /// The demo, with CASPER played by a script in one seat.
     fn with_actor(script: &str, seat: impl Fn(&mut Team) -> &mut Seat) -> (Team, TempDir) {
         let (mut t, state) = (demo_team(), TempDir::new());
+        t.cfg.mission.plan = Some(true);
         t.nodes[2].backend = acting(&state, script);
         let a = &mut t.cfg.angels;
         for s in [&mut a.uriel, &mut a.gabriel, &mut a.michael, &mut a.raphael, &mut a.remiel, &mut a.raguel] {

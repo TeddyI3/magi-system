@@ -10,6 +10,7 @@ use magi_council::engine::Responder;
 use magi_council::seele;
 use magi_mission::archive::Archive;
 use magi_mission::audit::Extent;
+use magi_mission::memory::Known;
 use magi_mission::{
     self as mission, Carried, Casting, Course, Event, Left, Phase, Report, Review, Severity, Tokens, Trial, Verdict,
     diff,
@@ -87,6 +88,28 @@ impl Mission {
     pub fn recalled(&mut self, ids: &[String]) {
         if !ids.is_empty() {
             self.remark(format!("what {} found comes along", ids.join(", ")), Ink::Soft);
+        }
+    }
+
+    /// What is remembered and goes along with the request.
+    pub fn remembered(&mut self, known: &Known) {
+        let (notes, others) = (plural(known.names.len(), "note"), known.others);
+        let told = match (known.names.is_empty(), others) {
+            (true, 0) => None,
+            (true, _) => Some(format!("{} from earlier work, by name alone", plural(others, "note"))),
+            (false, 0) => Some(format!("{notes} from earlier work: {}", some_paths(&known.names))),
+            (false, _) => {
+                Some(format!("{notes} from earlier work: {} ({others} more by name)", some_paths(&known.names)))
+            }
+        };
+        if let Some(told) = told {
+            self.remark(told, Ink::Soft);
+        }
+        if known.own > 0 {
+            self.remark(format!("{} of yours, for every project", plural(known.own, "note")), Ink::Soft);
+        }
+        for why in &known.left_out {
+            self.remark(format!("a note of the project was not read: {}", magi_text::one_line(why, 200)), Ink::Alert);
         }
     }
 
@@ -236,6 +259,19 @@ impl Mission {
                 let checked = plural(findings, "finding");
                 segs.push(Seg::new(format!(" checked {checked} of the others: {refuted} refuted"), Ink::Soft));
                 self.note(segs);
+            }
+            Event::Noted { notes, lost } => {
+                for p in &notes {
+                    let what = format!(": {}", magi_text::one_line(&p.text(), 160));
+                    self.note(vec![
+                        Seg::new(format!("{} note ", p.label()), Ink::Soft),
+                        Seg::new(p.name.clone(), Ink::Accent),
+                        Seg::new(what, Ink::Soft),
+                    ]);
+                }
+                if let Some(why) = lost {
+                    self.remark(format!("what this mission would remember is not kept: {why}"), Ink::Accent);
+                }
             }
             Event::Alarms(alarms) => {
                 // The usual look is nobody's business: SEELE is silent unless it objects.

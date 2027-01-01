@@ -9,7 +9,7 @@ use magi_text as text;
 use serde_json::{Value, json};
 use std::time::Duration;
 
-const MAX_FOUND: usize = 15;
+const MAX_FOUND: usize = 20;
 
 /// What happened when magi ran the tests.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -224,7 +224,7 @@ pub fn parse(raw: &str) -> Result<Trial, String> {
     let (Some(command), Some(covered)) = (v["command"].as_str(), v["covered"].as_str()) else {
         return Err("the tester did not say how to run the tests".into());
     };
-    // On one line and in no quotes: it goes to a shell, inside the cage.
+    // On one line and in no quotes: it goes to a shell.
     let command = text::one_line(command.trim().trim_matches('`'), 400);
     let found = review::issues(&v["failures"], MAX_FOUND);
     Ok(Trial { command, covered: text::one_line(covered, 500), found, ..Default::default() })

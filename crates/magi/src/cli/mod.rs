@@ -6,9 +6,11 @@
 //! - `request`: `--ask`, and what `--mission` turns out to need no mission for
 //! - `mission`: `--mission`, `--test`, `--audit`, `--base`, `--dispatch`
 
+mod doctor;
 mod mission;
 mod request;
 
+pub use doctor::doctor;
 pub use mission::{base, dispatch, mission};
 pub use request::ask;
 
@@ -22,6 +24,7 @@ use magi_council::{self as council, Case, Node, NodeId, Vote};
 use magi_mission::Register;
 use magi_mission::archive::Archive;
 use magi_mission::guide::{self, Guide};
+use magi_mission::memory;
 use magi_router as router;
 use magi_text as text;
 use std::time::Instant;
@@ -158,6 +161,14 @@ pub fn missions(cfg: &Config, id: Option<&str>) -> Result<()> {
         println!("{:<14} {}", "", text::one_line(&e.brief, 100));
     }
     eprintln!("archive: {}", archive.dir().display());
+    Ok(())
+}
+
+/// `magi --notes [words]`: what is remembered of this project, and the user's own notes.
+pub fn notes(cfg: &Config, asked: &str) -> Result<()> {
+    for line in memory::show(&memory::project(&std::env::current_dir()?), &cfg.memory, asked) {
+        println!("{}", line.into_iter().map(|(_, text)| text).collect::<String>().trim_end());
+    }
     Ok(())
 }
 

@@ -125,7 +125,7 @@ fn unknown_settings(o: &Output) -> bool {
     !o.ok && [&o.stderr, &o.stdout].iter().any(|t| t.contains("not defined: -settings"))
 }
 
-pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path, dir: &PrivateDir) -> Result<Reply> {
+pub(super) fn complete(model: Option<&str>, in_cage: bool, call: &Call, cwd: &Path, dir: &PrivateDir) -> Result<Reply> {
     let tmp = dir.file("tmp");
     std::fs::DirBuilder::new().mode(0o700).create(&tmp)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -147,7 +147,8 @@ pub(super) fn complete(model: Option<&str>, call: &Call, cwd: &Path, dir: &Priva
         if !ruled && call.tools == Tools::Web {
             bail!("agy: this version cannot search the web without reading files too: update it");
         }
-        let argv = caged(argv(model, call, text.clone(), ruled), home.as_deref(), &tmp);
+        let argv = argv(model, call, text.clone(), ruled);
+        let argv = if in_cage { caged(argv, home.as_deref(), &tmp) } else { argv };
         // A little margin beyond the --print-timeout that agy applies by itself.
         let job = Job::new(&argv, cwd, call.timeout + Duration::from_secs(10)).cancel(call.cancel);
         run(&job.env("TMPDIR", tmp.display().to_string()))
@@ -188,7 +189,7 @@ mod tests {
         let prompt = a.last().unwrap();
         assert!(prompt.starts_with("S\n") && prompt.ends_with("\n\nU") && prompt.contains("read-only"));
         let caged = caged(a, None, Path::new("/x/tmp"));
-        assert_eq!(caged[0], "bwrap", "agy never runs outside the cage");
+        assert_eq!(caged[0], "bwrap", "in the cage if the user wants one");
         assert!(caged.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
         let long = pointer(Path::new("/x/tmp/instructions.md"));
         assert!(long.contains("/x/tmp/instructions.md") && long.len() < 1024);

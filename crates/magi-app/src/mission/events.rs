@@ -20,7 +20,7 @@ impl App {
         }
         if brief.is_empty() {
             self.screen.say(
-                "usage: :mission <request> — the archangels explore, plan, write, test and review it in a copy; you decide",
+                "usage: :m <request> — the archangels explore, plan, write, test and review it in a copy; you decide",
                 Ink::Muted,
             );
             return;
@@ -28,7 +28,7 @@ impl App {
         let cwd = self.session.cwd.clone();
         let magi = brief.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("magi"));
         if magi && !magi_git::toplevel(&cwd).is_some_and(|r| base::is_magi(&r)) {
-            self.screen.say("◆ about magi itself? :base <request> works on its own source", Ink::Muted);
+            self.screen.say("◆ about magi itself? :b <request> works on its own source", Ink::Muted);
         }
         let Some(task) = self.brief_for(&brief, &cwd) else { return };
         self.launch(brief, task.on(asked), asked, cwd);
@@ -113,6 +113,7 @@ impl App {
         );
         self.screen.log(vec![Seg::new("任務 ", Ink::Accent), Seg::new("mission started", Ink::Soft)]);
 
+        let known = task.known.clone();
         let project = magi_git::toplevel(&cwd).unwrap_or_else(|| cwd.clone());
         let (rounds, open) = (self.cfg.mission.rounds(), true);
         let mut m = Mission { rounds, open, ..Mission::new(id, brief, project, asked) };
@@ -134,6 +135,7 @@ impl App {
         });
         m.note(vec![Seg::new("copying the project at its last commit", Ink::Soft)]);
         m.recalled(&recalled);
+        m.remembered(&known);
         self.mission = Some(m);
     }
 

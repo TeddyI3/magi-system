@@ -3,6 +3,11 @@
 //!
 //! - [`lexer`]: reads shell syntax (quotes, separators, `$(…)`)
 //! - `risk`: classifies dangerous commands
+//! - `indirect`: what a command runs in other clothes (variables, `echo … | sh`), or unseen
+//! - `code`: programs written on the line (`python3 -c '…'`)
+//! - `tools`: what each program destroys by itself (disks, databases, the cloud)
+//! - `files`: the places where writing matters; `writes`: what a command writes there
+//! - `git`: what throws away work or the history of others
 //! - `cron`: the jobs a line schedules, judged like typed commands
 //! - `privacy`: redacts secrets, recognises exfiltration and injection
 //! - `paths`: the files that run code by themselves (CI, hooks, build scripts)
@@ -13,23 +18,29 @@
 //! - `want`: what a request wants at all: an answer, a program run, or a mission; `words`: the
 //!   words it listens for
 
+mod code;
 mod course;
 mod cron;
 mod errand;
+mod files;
+mod git;
 mod guards;
+mod indirect;
 pub mod lexer;
 mod paths;
 mod privacy;
 mod risk;
+mod tools;
 mod want;
 mod wipe;
 mod words;
+mod writes;
 
 pub use course::Course;
 pub use errand::{GitErrand, git_errand};
 pub use guards::guards_the_user;
 pub use paths::{autorun, npm_lifecycle, secret_file};
-pub use privacy::{dictates_ruling, exfiltration, injection, redact, redact_code, secrets_in_code};
+pub use privacy::{dictates_ruling, exfiltration, injection, redact, redact_code, redact_prose, secrets_in_code};
 pub use risk::{Risk, RiskClass, assess};
 pub use want::{Want, own_words};
 pub use wipe::wipes_outside;
@@ -37,7 +48,7 @@ pub use wipe::wipes_outside;
 #[derive(Debug, Clone)]
 pub enum Intent {
     Empty,
-    /// `?? question` or `? question`
+    /// `?question`: no command starts with a question mark. `??` too.
     Ask(String),
     /// `!cmd`: direct execution, no check by the council.
     Bypass(String),
@@ -59,6 +70,14 @@ pub enum Intent {
     Goal(String),
     /// `:missed words`: magi took a request for something else.
     Missed(String),
+    /// `:note fact`: written for whoever works on this project next. `:prefer wish` is the user's
+    /// `own`, for every project.
+    Note {
+        text: String,
+        own: bool,
+    },
+    /// `:notes [words]`: what is remembered.
+    Notes(String),
     Shell {
         cmd: String,
         risk: Option<Risk>,
@@ -70,15 +89,15 @@ pub fn classify(input: &str) -> Intent {
     if s.is_empty() {
         return Intent::Empty;
     }
-    if let Some(q) = s.strip_prefix("??").or_else(|| s.strip_prefix("? ")) {
-        return Intent::Ask(q.trim().to_string());
+    if let Some(q) = s.strip_prefix('?') {
+        return Intent::Ask(q.trim_start_matches('?').trim().to_string());
     }
+    // As in vim, from the first letter to the whole word: `:m`, `:mis`, `:mission`.
     let after = |word: &str| {
-        s.strip_prefix(word)
-            .filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
-            .map(|r| r.trim().to_string())
+        let (typed, rest) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+        (typed.len() > 1 && word.starts_with(typed)).then(|| rest.trim().to_string())
     };
-    if let Some(brief) = after(":mission").or_else(|| after(":missione")) {
+    if let Some(brief) = after(":missione") {
         return Intent::Mission { brief, course: None };
     }
     for (word, course) in [(":test", Course::Test), (":audit", Course::Audit)] {
@@ -100,6 +119,15 @@ pub fn classify(input: &str) -> Intent {
     }
     if let Some(said) = after(":missed") {
         return Intent::Missed(said);
+    }
+    // Their text is free: a shell would choke on an apostrophe.
+    for (word, own) in [(":note", false), (":prefer", true)] {
+        if let Some(text) = after(word) {
+            return Intent::Note { text, own };
+        }
+    }
+    if let Some(words) = after(":notes") {
+        return Intent::Notes(words);
     }
     if let Some(c) = s.strip_prefix('!') {
         return Intent::Bypass(c.trim().to_string());
@@ -123,7 +151,9 @@ mod tests {
     #[test]
     fn intents() {
         assert!(matches!(classify("?? why?"), Intent::Ask(q) if q == "why?"));
-        assert!(matches!(classify("? hello"), Intent::Ask(_)));
+        for line in ["? hello", "?hello", "??hello"] {
+            assert!(matches!(classify(line), Intent::Ask(q) if q == "hello"), "{line}");
+        }
         assert!(matches!(classify("!rm -rf x"), Intent::Bypass(_)));
         assert!(matches!(classify("   "), Intent::Empty));
         assert!(matches!(classify("rm -rf ./x"), Intent::Shell { risk: Some(_), .. }));
@@ -146,6 +176,43 @@ mod tests {
         assert!(matches!(classify(":answer don't"), Intent::Answer(r) if r == "don't"));
         assert!(matches!(classify(":goal a site: 1. it's 2. x"), Intent::Goal(r) if r.starts_with("a site")));
         assert!(matches!(classify(":missed it's not that"), Intent::Missed(r) if r == "it's not that"));
-        assert!(matches!(classify(":tests"), Intent::Shell { .. }), "only the whole word");
+
+        assert!(matches!(classify(":tests"), Intent::Shell { .. }), "nothing after the word");
+    }
+
+    #[test]
+    fn a_letter_is_enough_as_in_vim() {
+        let mission = |line: &str| match classify(line) {
+            Intent::Mission { brief, course } => (brief, course),
+            other => panic!("{line}: {other:?}"),
+        };
+        for line in [":m don't split this", ":mis don't split this", ":mission don't split this"] {
+            assert_eq!(mission(line), ("don't split this".into(), None));
+        }
+        assert_eq!(mission(":t the parser"), ("the parser".into(), Some(Course::Test)));
+        assert_eq!(mission(":a"), mission(":audit"), "alone too");
+        assert!(matches!(classify(":b fix it"), Intent::Base(r) if r == "fix it"));
+        assert!(matches!(classify(":d build it"), Intent::Dispatch(r) if r == "build it"));
+        // The shell's own `:`, the other commands, and what is only like them.
+        for line in [": > log.txt", ":", ":missions", ":angels", ":tx", ":mx y", "m x"] {
+            assert!(matches!(classify(line), Intent::Shell { .. }), "{line}");
+        }
+    }
+
+    #[test]
+    fn notes_are_free_text() {
+        let note = |line: &str| match classify(line) {
+            Intent::Note { text, own } => (text, own),
+            other => panic!("{line}: {other:?}"),
+        };
+        assert_eq!(note(":note don't use floats"), ("don't use floats".into(), false));
+        assert_eq!(note(":n l'ordine conta"), ("l'ordine conta".into(), false));
+        assert_eq!(note(":p tabs, not spaces"), ("tabs, not spaces".into(), true));
+        assert_eq!(note(":prefer"), (String::new(), true));
+        assert!(matches!(classify(":notes"), Intent::Notes(w) if w.is_empty()));
+        assert!(matches!(classify(":notes l'ordine"), Intent::Notes(w) if w == "l'ordine"));
+        for line in [":nodes", ":nodi", ":preferences"] {
+            assert!(matches!(classify(line), Intent::Shell { .. }), "{line}");
+        }
     }
 }

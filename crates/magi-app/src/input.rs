@@ -61,7 +61,7 @@ impl App {
             Key::Ctrl('w') => self.editor.kill_word(),
             Key::Ctrl('k') => self.editor.kill_to_end(),
             Key::Ctrl('l') => self.screen.clear(),
-            Key::Ctrl(' ') => self.editor.prefix("?? "),
+            Key::Ctrl(' ') => self.editor.prefix("? "),
             Key::Char(c) => self.editor.insert(c),
             Key::Backspace => self.editor.backspace(),
             Key::Delete => self.editor.delete(),
@@ -127,7 +127,7 @@ impl App {
 
     fn submit(&mut self) {
         self.screen.scroll = 0;
-        self.quit_armed = matches!(self.editor.text().trim(), "exit" | "quit" | "logout") && self.quit_armed;
+        self.quit_armed = matches!(self.editor.text().trim(), "exit" | "quit" | "logout" | ":q") && self.quit_armed;
         if self.running.is_some() {
             self.screen.log(vec![Seg::new("command running · Ctrl+C to interrupt it", Ink::Alert)]);
             return;
@@ -179,6 +179,14 @@ impl App {
             Intent::Missed(said) => {
                 self.echo(&line);
                 self.missed(&said);
+            }
+            Intent::Note { text, own } => {
+                self.echo(&line);
+                self.write_note(&text, own);
+            }
+            Intent::Notes(words) => {
+                self.echo(&line);
+                self.show_notes(&words);
             }
             Intent::Bypass(cmd) => {
                 self.echo(&line);

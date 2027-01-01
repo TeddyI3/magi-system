@@ -7,7 +7,7 @@ use magi_text as text;
 use serde_json::{Value, json};
 
 /// Issues kept at most, the most serious first.
-const MAX_ISSUES: usize = 12;
+const MAX_ISSUES: usize = 20;
 
 /// From the best to the worst.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -210,7 +210,11 @@ pub fn parse(raw: &str) -> Result<Review, String> {
         other => return Err(format!("invalid reviewer verdict: {other:?}")),
     };
     let summary = text::one_line(v["summary"].as_str().unwrap_or(""), 600);
-    Ok(Review { verdict, summary, issues: issues(&v["issues"], MAX_ISSUES) })
+    let issues = issues(&v["issues"], MAX_ISSUES);
+    // Trifles are told, but they do not send the work back.
+    let trifles = !issues.is_empty() && issues.iter().all(|i| i.severity == Severity::Low);
+    let verdict = if verdict == Verdict::Changes && trifles { Verdict::Approve } else { verdict };
+    Ok(Review { verdict, summary, issues })
 }
 
 #[cfg(test)]
@@ -244,5 +248,16 @@ mod tests {
     fn the_same_issue_is_told_once() {
         let i = wire::issue("H a.py:1 x").unwrap();
         assert_eq!(wire_all([&i, &i.clone()]), "H a.py:1 x");
+    }
+
+    #[test]
+    fn trifles_do_not_send_the_work_back() {
+        let ruling = |verdict: &str, issues: &str| {
+            parse(&format!(r#"{{"verdict":"{verdict}","summary":"s","issues":[{issues}]}}"#)).unwrap().verdict
+        };
+        assert_eq!(ruling("changes", r#""L a.rs:1 a typo -> fix it""#), Verdict::Approve);
+        assert_eq!(ruling("changes", r#""L a.rs:1 a typo","M a.rs:2 wrong sum""#), Verdict::Changes);
+        assert_eq!(ruling("changes", ""), Verdict::Changes, "the summary says what is wrong");
+        assert_eq!(ruling("reject", r#""L a.rs:1 a typo""#), Verdict::Reject);
     }
 }

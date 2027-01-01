@@ -3,6 +3,7 @@
 
 use crate::archive::PATCH;
 use crate::audit::Extent;
+use crate::memory;
 use crate::past::{self, Now, Past};
 use crate::{Audit, Casting, Course, Finding, Issue, Kind, Plan, Report, Review, Settled, Tokens, Trial};
 use magi_council::NodeId;
@@ -53,6 +54,7 @@ pub enum Part {
     Work,
     Tests,
     Reviews,
+    Notes,
     Troubles,
     Seele,
     Files,
@@ -60,7 +62,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 13] = [
+    pub const ALL: [Part; 14] = [
         Part::Audit,
         Part::Casting,
         Part::Agents,
@@ -70,6 +72,7 @@ impl Part {
         Part::Work,
         Part::Tests,
         Part::Reviews,
+        Part::Notes,
         Part::Troubles,
         Part::Seele,
         Part::Files,
@@ -136,6 +139,10 @@ impl Record<'_> {
             Part::Work => work(&mut s, self.report),
             Part::Tests => self.trial.into_iter().for_each(|t| tests(&mut s, t)),
             Part::Reviews => reviews(&mut s, self.reviews),
+            Part::Notes => {
+                let notes = self.report.iter().flat_map(|r| &r.notes);
+                list(&mut s, "Notes", notes.map(|p| format!("{} `{}`: {}", p.label(), p.name, p.text())));
+            }
             Part::Troubles => {
                 let troubles = self.report.iter().flat_map(|r| &r.troubles).cloned();
                 list(&mut s, "What went wrong on the way", troubles);
@@ -286,8 +293,12 @@ fn work(s: &mut String, report: Option<&Report>) {
     if !said.is_empty() {
         let _ = writeln!(s, "## Work");
     }
+    // What became a note is told once, among the notes.
+    let noted = report.is_some_and(|r| !r.notes.is_empty());
     for said in said {
-        let _ = writeln!(s, "\n### {} · round {}\n\n{}", said.who(), said.round, said.text.trim());
+        let lines = said.text.trim().lines().filter(|l| !noted || !memory::proposes(l));
+        let text = lines.collect::<Vec<_>>().join("\n");
+        let _ = writeln!(s, "\n### {} · round {}\n\n{}", said.who(), said.round, text.trim());
     }
 }
 

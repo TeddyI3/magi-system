@@ -1,4 +1,7 @@
-//! A cage for the CLIs that do not contain themselves (bubblewrap): the whole
+//! How magi runs a command in a folder: directly, as any other CLI does ([`run_in`] with
+//! `caged: false`, the usual way), or, for whoever sets `[security] cage`, in a cage.
+//!
+//! The cage (bubblewrap, so only on Linux): the whole
 //! disk is read-only except the folders named here, and the usual places for
 //! keys and credentials are empty. It is the kernel that enforces it, not the
 //! model: whatever a file or a prompt talks it into, the writes fail.
@@ -75,6 +78,31 @@ pub struct Loan {
     pub at: PathBuf,
 }
 
+/// The loans of a run without the cage: links, gone when it ends.
+struct Links(Vec<PathBuf>);
+
+impl Links {
+    fn lay(loans: &[Loan]) -> Links {
+        let lay = |l: &Loan| {
+            // An empty folder left by a caged run; anything else stays, and there is no link.
+            let _ = std::fs::remove_dir(&l.at);
+            std::os::unix::fs::symlink(&l.from, &l.at).is_ok().then(|| l.at.clone())
+        };
+        Links(loans.iter().filter_map(lay).collect())
+    }
+}
+
+impl Drop for Links {
+    fn drop(&mut self) {
+        for link in &self.0 {
+            // Only a link: if the run put something else there, it is not ours.
+            if std::fs::symlink_metadata(link).is_ok_and(|m| m.is_symlink()) {
+                let _ = std::fs::remove_file(link);
+            }
+        }
+    }
+}
+
 /// Variables that lead out of the cage (sockets of the session) or hold a secret.
 fn leaves_the_cage(name: &str) -> bool {
     const SOCKETS: [&str; 6] =
@@ -84,7 +112,10 @@ fn leaves_the_cage(name: &str) -> bool {
         || ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY", "CREDENTIAL"].iter().any(|w| name.contains(w))
 }
 
-/// Runs `command` with `sh -c` in `folder`, caged and without network (the loopback works):
+/// Runs `command` with `sh -c` in `folder`. Not `caged`: with the user's own permissions, the
+/// network included; what is lent is linked into the folder for the time of the run, so
+/// what the command writes there reaches the original.
+/// `caged`: without network (the loopback works);
 /// only `folder` (except the `frozen` files) can change, `/tmp` is private, and the sockets
 /// of the system and of the session (`/run`), through which a program outside could be asked
 /// to do the forbidden, are not there. For the tests of a mission, and for a local model that
@@ -93,11 +124,18 @@ pub fn run_in(
     folder: &Path,
     frozen: &[PathBuf],
     loans: &[Loan],
+    caged: bool,
     command: &str,
     timeout: std::time::Duration,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> anyhow::Result<crate::process::Output> {
     use crate::process::{Job, PrivateDir, run};
+    if !caged {
+        let _links = Links::lay(loans);
+        let argv = ["sh", "-c", command].map(String::from);
+        let job = Job::new(&argv, folder, timeout).env("PYTHONDONTWRITEBYTECODE", "1").env("LANGUAGE", "en");
+        return run(&job.cancel(cancel));
+    }
     let tmp = PrivateDir::new()?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let writable = [folder.to_path_buf()];
@@ -131,8 +169,14 @@ pub fn run_in(
         })
         .collect();
     argv.splice(end..end, lent);
-    // Leftovers of running (Python's bytecode) would end up in the diff as if written.
-    let job = Job::new(&argv, folder, timeout).env("TMPDIR", "/tmp").env("PYTHONDONTWRITEBYTECODE", "1").cancel(cancel);
+    let job = Job::new(&argv, folder, timeout)
+        .env("TMPDIR", "/tmp")
+        // Leftovers of running (Python's bytecode) would end up in the diff as if written.
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        // What is printed is read by the agents, and by magi to tell why something could not
+        // run: in English on every system. Only the messages: the rest of the locale stays.
+        .env("LANGUAGE", "en")
+        .cancel(cancel);
     run(&job)
 }
 
@@ -180,7 +224,8 @@ mod tests {
         let outside = PrivateDir::new().unwrap();
         std::fs::write(folder.file("keep"), "x").unwrap();
         let script = format!("echo hi > made.txt; echo no > {}/escaped.txt; echo no > keep", outside.path().display());
-        let o = run_in(folder.path(), &[folder.file("keep")], &[], &script, Duration::from_secs(20), None).unwrap();
+        let o =
+            run_in(folder.path(), &[folder.file("keep")], &[], true, &script, Duration::from_secs(20), None).unwrap();
         assert!(!o.ok, "the writes outside fail");
         assert_eq!(std::fs::read_to_string(folder.file("made.txt")).unwrap(), "hi\n");
         assert!(!outside.file("escaped.txt").exists());
@@ -189,6 +234,7 @@ mod tests {
             folder.path(),
             &[],
             &[],
+            true,
             "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '",
             Duration::from_secs(20),
             None,
@@ -205,10 +251,20 @@ mod tests {
         let folder = PrivateDir::new().unwrap();
         let script = "ls -A /run | grep -v current-system; echo x > /tmp/mine && ls -A /tmp | grep -c mine; \
                       env | grep -c '^DBUS_SESSION_BUS_ADDRESS=\\|^SSH_AUTH_SOCK='";
-        let o = run_in(folder.path(), &[], &[], script, Duration::from_secs(20), None).unwrap();
+        let o = run_in(folder.path(), &[], &[], true, script, Duration::from_secs(20), None).unwrap();
         assert_eq!(o.stdout.split_whitespace().collect::<Vec<_>>(), ["1", "0"], "{}", o.stderr);
         assert!(!Path::new("/tmp/mine").exists(), "its /tmp is not the real one");
         assert!(leaves_the_cage("GITHUB_TOKEN") && leaves_the_cage("ssh_auth_sock") && !leaves_the_cage("PATH"));
+    }
+
+    #[test]
+    fn messages_are_in_english_whatever_the_system_speaks() {
+        if !works() {
+            return;
+        }
+        let folder = PrivateDir::new().unwrap();
+        let o = run_in(folder.path(), &[], &[], true, "echo $LANGUAGE", Duration::from_secs(20), None).unwrap();
+        assert_eq!(o.stdout.trim(), "en", "{}", o.stderr);
     }
 
     #[test]
@@ -221,9 +277,22 @@ mod tests {
         std::fs::write(project.file("node_modules/dep.js"), "dep").unwrap();
         let loan = Loan { from: project.file("node_modules"), at: folder.file("node_modules") };
         let script = "cat node_modules/dep.js; echo x > node_modules/dep.js; echo x > node_modules/cache";
-        let o = run_in(folder.path(), &[], &[loan], script, Duration::from_secs(20), None).unwrap();
+        let o = run_in(folder.path(), &[], &[loan], true, script, Duration::from_secs(20), None).unwrap();
         assert_eq!(o.stdout.trim(), "dep", "{}", o.stderr);
         assert_eq!(std::fs::read_to_string(project.file("node_modules/dep.js")).unwrap(), "dep");
         assert!(!project.file("node_modules/cache").exists() && !folder.file("node_modules/cache").exists());
+    }
+
+    #[test]
+    fn without_the_cage_it_is_an_ordinary_command() {
+        let (folder, project) = (PrivateDir::new().unwrap(), PrivateDir::new().unwrap());
+        std::fs::create_dir(project.file("node_modules")).unwrap();
+        std::fs::write(project.file("node_modules/dep.js"), "dep").unwrap();
+        let loan = Loan { from: project.file("node_modules"), at: folder.file("node_modules") };
+        let script = format!("cat node_modules/dep.js; echo out > {}", project.file("outside").display());
+        let o = run_in(folder.path(), &[], &[loan], false, &script, Duration::from_secs(20), None).unwrap();
+        assert!(o.ok && o.stdout.trim() == "dep" && project.file("outside").exists(), "{}", o.stderr);
+        assert!(std::fs::symlink_metadata(folder.file("node_modules")).is_err(), "the link goes with the run");
+        assert!(project.file("node_modules/dep.js").exists(), "and the original stays");
     }
 }

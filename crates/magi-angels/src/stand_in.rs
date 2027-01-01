@@ -5,8 +5,7 @@
 //! - reading: the files the order names are put in the prompt, as far as the budget goes;
 //! - writing: it answers with whole files in blocks, which magi writes into the copy
 //!   (relative paths only, never `.git`, never through a symbolic link);
-//! - running: `=== RUN:` lines run with `sh -c` in a cage without network, where only
-//!   the copy can change; their output is part of the reply.
+//! - running: `=== RUN:` lines run with `sh -c` in the copy (in a cage with `[security] cage`); their output is part of the reply.
 
 use crate::host::Order;
 use magi_backends::{Backend, Call, Place, Reply, Tools, Workdir, cage};
@@ -22,6 +21,8 @@ pub struct StandIn {
     pub effort: String,
     /// Characters of prompt at most (its context holds the reply too).
     pub budget: usize,
+    /// Its commands run in a cage (`[security] cage`).
+    pub caged: bool,
 }
 
 /// Files listed for the model at most.
@@ -35,8 +36,8 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 /// How much of a command's output goes back.
 const MAX_RUN_OUTPUT: usize = 3000;
 
-const READING: &str = "You have no tools: magi puts below the list of the project's files, and what is in those that \
-     the text names, as far as they fit. If something you need is missing, say so instead of guessing.";
+const READING: &str = "You have no tools: the files of the project \
+     you need are below, as far as they fit; if something you need is missing, say so instead of guessing.";
 
 const WRITING: &str = "You have no tools: magi changes the files for you. To create or change a file, write the whole \
      new content between two marker lines, exactly like this:\n\
@@ -45,9 +46,12 @@ const WRITING: &str = "You have no tools: magi changes the files for you. To cre
      === END\n\
      To move a file: === MOVE: old/path -> new/path\n\
      To delete a file: === DELETE: path\n\
-     To run a command in the project folder (no network, two minutes at most, after the files are written): \
+     To run a command in the project folder (two minutes at most, after the files are written): \
      === RUN: command\n\
      Paths are relative to the project. After the blocks, write your summary.";
+
+const BEGUN: &str = "Part of the work may already be in the folder, done by you or by another agent. Go on from there: keep \
+     what is right, finish what is missing.";
 
 impl StandIn {
     /// Provider failures are eligible. User interruptions are final.
@@ -61,22 +65,30 @@ impl StandIn {
         self.backend.label()
     }
 
-    /// Does the order's work with the local model. `writes` is true for the archangels
-    /// that change files.
+    /// Does the order's work with the local model. `begun` is for the archangels that change
+    /// files: what the one it stands in for left in the folder, empty if nothing.
     pub fn work(
         &self,
         folder: &Path,
         order: &Order,
-        writes: bool,
+        begun: Option<&str>,
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<Reply, String> {
         if self.backend.place() != Place::Local {
             return Err("SEELE needs a local model to stand in".into());
         }
-        let (system, user, schema) = (order.system, order.user, order.schema);
-        let rules = if writes { WRITING } else { READING };
-        let system = format!("{system}\n\n{rules}");
+        let schema = order.schema;
+        let rules = if begun.is_some() { WRITING } else { READING };
+        let system = format!("{}\n\n{rules}", order.system);
+        let mut user = order.user.to_string();
+        if let Some(begun) = begun.filter(|b| !b.is_empty()) {
+            let begun = format!("\n\n{BEGUN}\n{begun}");
+            // Useful, not necessary: the order comes first.
+            if system.len() + user.len() + begun.len() <= self.budget {
+                user.push_str(&begun);
+            }
+        }
         let base = system.len() + user.len();
         if base > self.budget {
             return Err(format!(
@@ -101,11 +113,11 @@ impl StandIn {
                 })
                 .map_err(|e| format!("{e:#}"))
         };
-        if !writes {
+        if begun.is_none() {
             return ask(&system, &user, schema);
         }
         let first = ask(&system, &user, None)?;
-        let done = apply(folder, &first.text, cancel);
+        let done = apply(folder, &first.text, self.caged, cancel);
         let text = format!("{}\n\n{}", done.said.trim(), done.report());
         match schema {
             None => Ok(Reply { text, ..first }),
@@ -232,7 +244,7 @@ impl Done {
 }
 
 /// Writes, moves, deletes and runs what the reply asks, inside `folder` only.
-fn apply(folder: &Path, reply: &str, cancel: &AtomicBool) -> Done {
+fn apply(folder: &Path, reply: &str, caged: bool, cancel: &AtomicBool) -> Done {
     let mut done = Done::default();
     let mut commands = Vec::new();
     let mut lines = reply.lines();
@@ -287,7 +299,7 @@ fn apply(folder: &Path, reply: &str, cancel: &AtomicBool) -> Done {
     let frozen = [folder.join(".git")];
     for cmd in commands.iter().take(MAX_RUNS) {
         let line = magi_text::one_line(cmd, 200);
-        let outcome = match cage::run_in(folder, &frozen, &[], cmd, RUN_TIMEOUT, Some(cancel)) {
+        let outcome = match cage::run_in(folder, &frozen, &[], caged, cmd, RUN_TIMEOUT, Some(cancel)) {
             Ok(o) => {
                 let out = format!("{}{}", o.stdout, o.stderr);
                 let tail: String =
@@ -349,7 +361,7 @@ mod tests {
         let reply = "I did it.\n=== FILE: notes/new.md\n# New\ntext\n=== END\n=== MOVE: old.md -> archive/old.md\n\
                      === DELETE: gone.md\n=== FILE: ../escape.md\nx\n=== END\n=== FILE: .git/config\nx\n=== END\n\
                      === FILE: link/passwd\nx\n=== END\nDone.";
-        let done = apply(dir.path(), reply, &AtomicBool::new(false));
+        let done = apply(dir.path(), reply, false, &AtomicBool::new(false));
         assert_eq!(std::fs::read_to_string(dir.file("notes/new.md")).unwrap(), "# New\ntext\n");
         assert!(dir.file("archive/old.md").exists() && !dir.file("old.md").exists() && !dir.file("gone.md").exists());
         assert_eq!(done.refused.len(), 3, "{:?}", done.refused);
@@ -359,12 +371,9 @@ mod tests {
     }
 
     #[test]
-    fn commands_run_in_the_cage() {
-        if !cage::works() {
-            return;
-        }
+    fn commands_run_in_the_folder() {
         let dir = PrivateDir::new().unwrap();
-        let done = apply(dir.path(), "=== RUN: echo made > out.txt && cat out.txt", &AtomicBool::new(false));
+        let done = apply(dir.path(), "=== RUN: echo made > out.txt && cat out.txt", false, &AtomicBool::new(false));
         assert!(done.runs[0].contains("→ ok") && done.runs[0].contains("made"), "{:?}", done.runs);
         assert!(dir.file("out.txt").exists());
     }
@@ -381,6 +390,30 @@ mod tests {
         assert!(!b.contains("print('a')"), "only what is named");
         assert!(!b.contains("TOKEN"), "never a credential file");
         assert!(bundle(dir.path(), "src/b.py", 10).is_empty(), "nothing when nothing fits");
+    }
+
+    #[test]
+    fn what_was_begun_is_told_if_there_is_room() {
+        let dir = PrivateDir::new().unwrap();
+        // `cat` gives the prompt back.
+        let spec = magi_backends::CommandSpec { argv: vec!["cat".into()], stdin: true, local: true };
+        let order = Order { system: "", user: "the work", schema: None };
+        let asked = |begun: Option<&str>, room: usize| {
+            let backend = Backend::Cmd { name: "echo".into(), spec: spec.clone() };
+            let local = StandIn {
+                backend,
+                effort: "off".into(),
+                budget: WRITING.len() + order.user.len() + room,
+                caged: false,
+            };
+            local.work(dir.path(), &order, begun, Duration::from_secs(5), &AtomicBool::new(false)).unwrap().text
+        };
+        let told = asked(Some("M a.rs"), 1_000);
+        assert!(told.contains(&format!("the work\n\n{BEGUN}\nM a.rs")), "{told}");
+        let tight = asked(Some("M a.rs"), 50);
+        assert!(tight.contains("the work") && !tight.contains("M a.rs"), "the order comes first: {tight}");
+        assert!(!asked(Some(""), 1_000).contains(BEGUN), "nothing was begun");
+        assert!(!asked(None, 1_000).contains(BEGUN), "whoever only reads leaves nothing halfway");
     }
 
     #[test]

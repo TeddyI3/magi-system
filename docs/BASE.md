@@ -90,7 +90,7 @@ goes is small and hard.
 
 ```text
              small                normal                          large
- CREATE      Michael              Uriel → Gabriel → Michael       2 Uriels → Gabriel → Michael, up to 3 parts
+ CREATE      Michael              Uriel → Michael                 2 Uriels → Gabriel → Michael, up to 3 parts
              → Raguel             → Remiel → Raguel               → Remiel → 2 Raguels
  TEST        Remiel               Remiel → Raguel                 Uriel → Remiel → Raguel
  AUDIT       2 Raguels,           2 Raguels,                      3 Raguels,
@@ -105,8 +105,8 @@ limit in `[angels]`, makes them fewer.
 | Archangel | Trade | Usual model |
 |---|---|---|
 | **Uriel** | explores | agy |
-| **Gabriel** | plans | claude |
-| **Michael** | writes, the only one while he does | claude |
+| **Gabriel** | plans what is large, and splits it | claude |
+| **Michael** | writes, the only one while he does; plans the rest | claude |
 | **Remiel** | tests | codex |
 | **Raguel** | reviews and audits; from another family than the writer | codex, agy |
 | **Raphael** | corrects | whoever wrote |
@@ -118,7 +118,7 @@ See [SKILLS.md](SKILLS.md).
 
 ```text
 "add an export to PDF"                          → R&D · create · normal · dev
-    Uriel looks, Gabriel plans, Michael writes, Remiel tests, Raguel reviews → you apply it or not
+    Uriel looks, Michael plans and writes, Remiel tests, Raguel reviews → you apply it or not
 
 "two workers sometimes take the same job"       → Medical · create · normal · fix · hard
     the same crew, with high effort (Uriel medium) → you apply it or not
@@ -136,7 +136,7 @@ says for yours, without starting anything.
 
 ## If it goes to the wrong unit
 
-METATRON is a small model and can misread. Then press `n` on the mission's page and say what you wanted: `:base` reads it.
+METATRON is a small model and can misread. Then press `N` on the mission's page and say what you wanted: `:base` reads it.
 `:dispatch` shows the unit first; `:test` and `:audit` settle the use, and
 a verb at the beginning ("fix", "add", "compare") leaves no doubt. In any case the work is done in a copy, and
 nothing enters the project without your yes.

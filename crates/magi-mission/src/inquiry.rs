@@ -86,6 +86,7 @@ pub struct Sent {
     pub why: String,
     /// Secrets redacted on the way to the cloud.
     pub redacted: usize,
+    pub notes: Vec<String>,
 }
 
 impl Sent {
@@ -178,12 +179,19 @@ struct Desk<'a> {
     cancel: &'a AtomicBool,
     tell: &'a dyn Fn(&Sent),
     room: Room,
+    notes: crate::memory::Known,
+    wishes: String,
 }
 
 impl<'a> Desk<'a> {
     fn new(q: &'a Inquiry<'a>, team: &'a Team, cancel: &'a AtomicBool, tell: &'a dyn Fn(&Sent)) -> Desk<'a> {
         let room = if q.entry.web { Room::default() } else { Room::at(q.cwd, team) };
-        Desk { q, team, cancel, tell, room }
+        let (known, wishes) = if q.entry.web {
+            Default::default()
+        } else {
+            crate::memory::for_question(q.request, q.cwd, &team.cfg.memory)
+        };
+        Desk { q, team, cancel, tell, room, notes: known, wishes }
     }
 
     fn put<T>(&self, job: &Job<T>) -> Result<Told<T>, String> {
@@ -257,7 +265,16 @@ impl<'a> Desk<'a> {
         };
         let (user, redacted) = self.told(job.ask, sees, backend.place() == Place::Cloud);
         let (by, place) = (Responder::Node(a.id()), backend.place());
-        let from = Sent { by, angel: Some(a.angel), model: backend.label(), place, sees, why, redacted };
+        let from = Sent {
+            by,
+            angel: Some(a.angel),
+            model: backend.label(),
+            place,
+            sees,
+            why,
+            redacted,
+            notes: self.notes.names.clone(),
+        };
         (self.tell)(&from);
         if a.is_mock() {
             return Ok(Told { from, tokens: Tokens::default(), what: (job.demo)(a, self.q.request) });
@@ -282,16 +299,26 @@ impl<'a> Desk<'a> {
         let (seele, sees) = (&self.team.seele, Sees::Named);
         let backend = seele.backend.clone();
         let (model, place) = (backend.label(), backend.place());
-        let from = Sent { by: Responder::Seele, angel: None, model, place, sees, why, redacted: 0 };
+        let from = Sent {
+            by: Responder::Seele,
+            angel: None,
+            model,
+            place,
+            sees,
+            why,
+            redacted: 0,
+            notes: self.notes.names.clone(),
+        };
         (self.tell)(&from);
-        let local = StandIn { backend, effort: seele.effort.clone(), budget: self.team.cfg.seele.stand_in_chars };
+        let local =
+            StandIn { backend, effort: seele.effort.clone(), budget: self.team.cfg.seele.stand_in_chars, caged: true };
         let order = Order {
             system: &(job.system)(SEELE, sees),
             user: &self.told(job.ask, sees, false).0,
             schema: job.schema.as_ref(),
         };
         let reply = local
-            .work(self.room.path()?, &order, false, seele.timeout, self.cancel)
+            .work(self.room.path()?, &order, None, seele.timeout, self.cancel)
             .map_err(|e| format!("SEELE: {e}"))?;
         taken(job, from, reply).map_err(|e| format!("SEELE: {e}"))
     }
@@ -317,7 +344,9 @@ impl<'a> Desk<'a> {
         };
         let files = part("Files here", "files", &self.room.files);
         let memory = part("What magi remembers of its missions here", "memory", &hide(self.q.memory));
-        (format!("What the shell shows:\n{screen}\n\n{files}{memory}{ask}:\n{request}"), redacted)
+        let notes = part("Project notes", "notes", &hide(&self.notes.facts));
+        let wishes = if self.wishes.is_empty() { String::new() } else { format!("{}\n\n", hide(&self.wishes)) };
+        (format!("What the shell shows:\n{screen}\n\n{files}{memory}{notes}{wishes}{ask}:\n{request}"), redacted)
     }
 }
 
