@@ -359,6 +359,21 @@ Its power is one-way: 異議なし (no objection) lets pass what was already dec
 decision back to you. It cannot approve anything. If it does not answer, with `on_unavailable = "ask"`
 (default) magi shows you the alarm and asks.
 
+**When an alarm fires SEELE also helps.** It does not stop at "no":
+
+- **a vote or an answer** gets advice even when SEELE has no objection. If it finds a safer command, use
+  `s` in a pending vote or Tab after an answer. The alternative never runs by itself. An approved command
+  still runs as usual, and you can read the advice afterwards.
+- **a mission that passes with a security alarm** gets advice alongside the ruling. The copy stays as it was.
+- **a mission that makes something**: its local model corrects the vetoed work in the copy, once. The tests run again,
+  a reviewer reads what changed, and the alarms and SEELE judge it anew. If anything objects, the correction
+  is left out and you find the vetoed work as it was. Either way the report says so, and only you apply it;
+- **any other vetoed mission**, also when SEELE is in the cloud or no other model can review its correction: it says
+  what to change, next to the veto. `f` hands that to whoever fixes the work.
+
+It does not help when it did not answer, when a text tells it what to rule, when magi's own guards are
+touched, or with rules alone (`mock`). Set `help = false` under `[seele]` to have rulings only.
+
 ## The local models
 
 SEELE and Metatron can run on your machine: they use no quota, answer in a second or a few and see

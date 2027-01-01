@@ -33,7 +33,7 @@ what is done with it, the kinds it can be, whether it may go on the web and who 
           └───────────────────────────────┼───────────────────────────────┘
                                ┌──────────┴──────────┐
                                │  SEELE, if needed   │
-                               │  pass or veto       │
+                               │ pass or veto + help │
                                └──────────┬──────────┘
                                ┌──────────┴──────────┐
                                │     YOU DECIDE      │

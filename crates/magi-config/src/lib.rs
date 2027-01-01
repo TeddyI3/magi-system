@@ -540,6 +540,9 @@ pub struct SeeleConfig {
     pub effort: String,
     pub on_unavailable: OnUnavailable,
     pub triggers: Vec<Trigger>,
+    /// SEELE also helps the user who decides: a safer command for a vote or an answer; in a vetoed
+    /// mission a correction of the copy (only a local model writes there) or what to change.
+    pub help: bool,
     /// Allow local SEELE to take over CLI failures and explicit provider refusals.
     pub stand_in: bool,
     /// How many characters of prompt the local model reads when it stands in (its
@@ -593,6 +596,7 @@ impl Default for SeeleConfig {
             effort: "low".into(),
             on_unavailable: OnUnavailable::Ask,
             triggers: Trigger::ALL.to_vec(),
+            help: true,
             stand_in: true,
             stand_in_chars: 36_000,
         }

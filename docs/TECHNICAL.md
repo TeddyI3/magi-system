@@ -43,7 +43,7 @@ Four principles hold everywhere:
   writes, votes or judges, and never changes who may do what.
 - **The user has the last word.** The work of a mission enters the project only on the user's key, a program that
   magi finds is started by the user, and what only a model takes for work waits for a yes.
-- **SEELE only stops.** It can let pass or veto, never approve.
+- **SEELE never approves.** It can let pass or veto. On a security alarm it also proposes a safer way.
 - **A failure never counts as a yes.** A node that does not answer does not approve; a SEELE that does not
   answer hands the decision to the user (default).
 
@@ -270,6 +270,9 @@ sequenceDiagram
     opt an alarm fires
         M->>S: the case
         S-->>M: pass or veto
+        opt a veto, and SEELE is local
+            S->>M: corrects the copy; tests, a review and a new ruling follow
+        end
     end
     M->>U: work, tests, reviews, troubles
     U->>M: apply, one more round, keep or discard
@@ -395,6 +398,15 @@ The alarms are rules in the code:
 
 Two cases end in a veto **without asking the model**: a text that tells SEELE what to answer, and
 `own_rules`. A veto returns the decision to the user, and `!` still applies the work.
+
+Otherwise SEELE helps (`[seele] help`, on by default):
+
+| The case | SEELE |
+|---|---|
+| a mission that passes with a security alarm | advises what to check or change without editing the copy |
+| a command or answer with a security alarm, even on a pass | proposes a safer command, dropped if `router::assess` or the other rules object; the user runs it |
+| a vetoed mission that makes something | its local model corrects the copy, once; the correction stays only if the tests do not get worse, a reviewer with another model approves it, and the alarms and SEELE no longer object. Otherwise the copy goes back to the vetoed work |
+| any other vetoed mission (a cloud SEELE, a report, a part not written, no other model to review) | says what to change, next to the veto |
 
 ## 8. Containment
 

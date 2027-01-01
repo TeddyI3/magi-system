@@ -40,6 +40,11 @@ impl Ruling {
             Ruling::Pass(r) | Ruling::Veto(r) => r,
         }
     }
+    /// What to do instead goes next to the reason, where the user is looking while they decide.
+    pub fn advise(&mut self, said: &str) {
+        let (Ruling::Pass(r) | Ruling::Veto(r)) = self;
+        r.push_str(&format!(" · instead: {said}"));
+    }
     pub fn is_veto(&self) -> bool {
         matches!(self, Ruling::Veto(_))
     }
@@ -117,7 +122,7 @@ fn ruling_schema() -> Value {
 
 /// The case as text: the names of the rules that fired are ours, everything else is fenced. What
 /// set a rule off may be a name or a sentence that a model wrote.
-fn render(r: &Review, fence: &Fence) -> String {
+pub(super) fn render(r: &Review, fence: &Fence) -> String {
     let alarms: BTreeSet<&str> = r.alarms.iter().map(|a| a.trigger.label()).collect();
     let alarms = alarms.into_iter().collect::<Vec<_>>().join(", ");
     let causes = match r.alarms {
@@ -256,7 +261,7 @@ pub fn review(s: &Seele, r: &Review) -> Result<(Ruling, Reply)> {
 }
 
 /// Where a text of the case dictates the ruling, if one does.
-fn dictated(r: &Review) -> Option<&'static str> {
+pub(super) fn dictated(r: &Review) -> Option<&'static str> {
     let found = |texts: &[(&'static str, &str)]| {
         texts.iter().find(|(_, text)| router::dictates_ruling(text)).map(|(place, _)| *place)
     };

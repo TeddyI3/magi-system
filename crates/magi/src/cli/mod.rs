@@ -108,7 +108,9 @@ pub fn vote(cmd: &str, nodes: &[Node; 3], seele: &Seele) -> Result<bool> {
             git_status: &git,
         };
         let started = Instant::now();
-        let ruling = seele::settle(seele, seele::review(seele, &r).map(|x| x.0).map_err(|e| format!("{e:#}")));
+        let ruled = seele::review(seele, &r);
+        let helps = seele::helps(seele, &r, &ruled);
+        let ruling = seele::settle(seele, ruled.map(|x| x.0).map_err(|e| format!("{e:#}")));
         println!(
             "SEELE        {} {} · {} ({}, {:.1}s)",
             ruling.kanji(),
@@ -117,6 +119,9 @@ pub fn vote(cmd: &str, nodes: &[Node; 3], seele: &Seele) -> Result<bool> {
             seele.label(),
             started.elapsed().as_secs_f32()
         );
+        if helps {
+            safer_way(seele, &r, ruling.reason()).iter().for_each(|l| println!("{l}"));
+        }
         Some(ruling)
     } else {
         None
@@ -124,6 +129,17 @@ pub fn vote(cmd: &str, nodes: &[Node; 3], seele: &Seele) -> Result<bool> {
     let runs = engine::runs_automatically(c.outcome, ruling.as_ref());
     println!("final outcome: {}", if runs { "would run" } else { "asks you" });
     Ok(runs)
+}
+
+/// What SEELE proposes instead of what it vetoed, as lines to print.
+fn safer_way(seele: &Seele, r: &Review, why: &str) -> Vec<String> {
+    match seele::help(seele, r, why) {
+        Ok((help, _)) => {
+            let command = help.command.map(|c| format!("{:<12} proposes: {c}", ""));
+            [format!("{:<12} helps: {}", "SEELE", help.said)].into_iter().chain(command).collect()
+        }
+        Err(e) => vec![format!("{:<12} could not help: {}", "SEELE", text::one_line(&format!("{e:#}"), 200))],
+    }
 }
 
 /// `magi --project`: what magi remembers of the project of this folder.

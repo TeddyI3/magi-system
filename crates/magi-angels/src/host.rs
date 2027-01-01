@@ -85,7 +85,22 @@ impl Desk<'_> {
     /// One call to the agent's model, inside the copy. If the CLI fails for a technical
     /// reason, SEELE's local model stands in.
     pub fn call(&self, order: &Order) -> Result<Reply, String> {
-        let reply = self.host.call(self.agent, &self.folder, order)?;
+        self.count(self.host.call(self.agent, &self.folder, order)?)
+    }
+
+    /// The same, but nobody stands in: for who must not be SEELE's model.
+    pub fn call_own(&self, order: &Order) -> Result<Reply, String> {
+        self.count(self.host.call_own(self.agent, &self.folder, order)?)
+    }
+
+    /// The same work done by `local`, which has no tools: magi uses them for it.
+    pub fn call_local(&self, local: &StandIn, order: &Order) -> Result<Reply, String> {
+        let begun = (self.agent.tools() == Tools::Edit).then(self.host.begun);
+        let timeout = self.agent.node.timeout;
+        self.count(local.work(&self.folder, order, begun.as_deref(), timeout, self.host.cancel)?)
+    }
+
+    fn count(&self, reply: Reply) -> Result<Reply, String> {
         let mut spent = self.spent.get();
         spent += reply.tokens();
         self.spent.set(spent);

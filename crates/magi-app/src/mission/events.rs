@@ -215,6 +215,8 @@ impl App {
                 self.supervisor.lamp = if ruling.is_veto() { Lamp::Vetoed } else { Lamp::Passed };
                 self.supervisor.vetoes += u32::from(ruling.is_veto());
             }
+            Event::Helping(_) => self.supervisor.lamp = Lamp::Asleep,
+            Event::HelpLeftOut { .. } => self.supervisor.lamp = Lamp::Vetoed,
             _ => {}
         }
         if let Some(place) = m.take(e) {

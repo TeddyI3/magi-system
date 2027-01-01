@@ -15,12 +15,13 @@ use crate::review::{self, Review};
 use crate::scout::{self, ABROAD, FOCUS, Finding};
 use crate::trial::{self, Outcome, Suite, Trial};
 use crate::{
-    Ask, Brief, CANCELLED, Emit, Event, Phase, Plan, Report, Said, Team, Verdict, diff, mock, plan, project_files, tree,
+    Ask, Brief, CANCELLED, Emit, Event, Left, Phase, Plan, Report, Said, Team, Verdict, diff, mock, plan,
+    project_files, tree,
 };
 use magi_angels::{Agent, AgentEvent, Angel, Casting, Course, Host, Order, Outlook, Request, StandIn, Web, cast};
-use magi_backends::{Place, Reply, refused};
-use magi_council::NodeId;
+use magi_backends::{Backend, Place, Reply, refused};
 use magi_council::seele::{self, Ruling, Subject, Work};
+use magi_council::{Node, NodeId};
 use magi_git::{Mark, Snapshot, Worktree};
 use magi_router as router;
 use magi_text as text;
@@ -68,6 +69,8 @@ pub(crate) struct Flow<'a> {
     pub(crate) outlook: Mutex<Outlook<'a>>,
     /// Somebody has just failed: its plan may have run out.
     pub(crate) doubt: &'a AtomicBool,
+    /// SEELE's local model, to correct what it vetoes.
+    helper: Option<StandIn>,
     /// What went wrong on the way, for SEELE.
     troubles: &'a Mutex<Vec<String>>,
 }
@@ -146,7 +149,7 @@ pub(crate) fn run(scene: Scene) -> Result<Report, String> {
         }
         flow.check_stop()?;
         flow.remember(&mut report)?;
-        flow.close(&mut report);
+        flow.close(&mut report)?;
         flow.check_stop()
     })?;
     Ok(report)
@@ -175,14 +178,15 @@ pub(crate) fn aboard<T>(
         emit(Event::Agent(e));
     };
     let s = &team.seele;
-    let stand_in = (team.cfg.seele.stand_in && s.enabled && s.backend.place() == Place::Local && !s.backend.is_mock())
-        .then(|| StandIn {
-            backend: s.backend.clone(),
-            effort: s.effort.clone(),
-            budget: team.cfg.seele.stand_in_chars,
-            // A handoff can run commands without another confirmation.
-            caged: true,
-        });
+    let local = (s.is_local() && !s.backend.is_mock()).then(|| StandIn {
+        backend: s.backend.clone(),
+        effort: s.effort.clone(),
+        budget: team.cfg.seele.stand_in_chars,
+        // A handoff can run commands without another confirmation.
+        caged: true,
+    });
+    let stand_in = local.clone().filter(|_| team.cfg.seele.stand_in);
+    let helper = local.filter(|_| s.help);
     // The local replacement continues from the files already changed by the CLI.
     let begun = || match wt.snapshot() {
         Ok(snap) => state(wt, &snap, &[], |_| Vec::new()).as_text(&Fence::new()),
@@ -195,7 +199,7 @@ pub(crate) fn aboard<T>(
     let (bench, files, web) =
         (Bench::new(wt.repo(), wt.path(), team.cfg.security.cage), tree(&wt.tracked()), casting.reading.web);
     let (doubt, troubles) = (&doubt, &troubles);
-    job(&Flow { brief, wt, team, cancel, emit, ask, host, bench, files, web, outlook, doubt, troubles })
+    job(&Flow { brief, wt, team, cancel, emit, ask, host, bench, files, web, outlook, doubt, helper, troubles })
 }
 
 impl Flow<'_> {
@@ -252,7 +256,7 @@ impl Flow<'_> {
                 |r: &Report| r.verdict() == Some(Verdict::Approve) && !r.trial.as_ref().is_some_and(Trial::to_fix);
             // They approved what was under their eyes. What Remiel wrote meanwhile goes to one of
             // them before the approval counts; in another round they would all see it.
-            if good(r) && !self.wt.since(&shown)?.is_empty() && !self.last_look(r, round, &shown, "")? {
+            if good(r) && !self.wt.since(&shown)?.is_empty() && !self.last_look(r, round, &shown, "", None)? {
                 r.problems.push(UNSEEN_TESTS.into());
             }
             seen = Some(shown);
@@ -281,7 +285,7 @@ impl Flow<'_> {
             return self.wt.mark();
         }
         // Whatever git is asked for comes first: from here on the copy is in Remiel's hands.
-        let look = Look { round, news: self.news(seen)?, testing: true, open: "" };
+        let look = Look { round, news: self.news(seen)?, testing: true, ..Look::default() };
         let (shown, still) = (self.wt.mark()?, self.wt.still()?);
         let (trial, reviews) = self.host.reading_apart(still.path(), || {
             std::thread::scope(|s| {
@@ -327,7 +331,7 @@ impl Flow<'_> {
         let open = review::wire_all(trial.serious());
         r.trial = Some(trial);
         r.snapshot = self.wt.snapshot()?;
-        if !self.last_look(r, round, seen.unwrap_or(&reviewed), &open)? {
+        if !self.last_look(r, round, seen.unwrap_or(&reviewed), &open, None)? {
             r.problems.push(UNSEEN_FIX.into());
         } else if let Some(t) = &mut r.trial {
             t.found.retain(|i| i.severity == Severity::Low);
@@ -336,11 +340,20 @@ impl Flow<'_> {
     }
 
     /// What changed after `before`, as one reviewer sees it: one who was not satisfied, if
-    /// there is one. `open`: what Remiel had found, to check too. Did anybody answer?
-    fn last_look(&self, r: &mut Report, round: u8, before: &Mark, open: &str) -> Result<bool, String> {
+    /// there is one. `open`: what Remiel had found, to check too. `writer`: SEELE's model, when
+    /// it wrote what changed and so cannot be the one who looks. Did anybody answer?
+    fn last_look(
+        &self,
+        r: &mut Report,
+        round: u8,
+        before: &Mark,
+        open: &str,
+        writer: Option<&StandIn>,
+    ) -> Result<bool, String> {
         let content = |a: &&Agent| r.reviews.iter().any(|(id, x)| *id == a.id() && x.verdict == Verdict::Approve);
-        let Some(one) = r.crew.raguel.iter().min_by_key(content) else { return Ok(false) };
-        let look = Look { round, news: self.news(Some(before))?, testing: false, open };
+        let others = r.crew.raguel.iter().filter(|a| writer.is_none_or(|w| other_model(&a.node.backend, &w.backend)));
+        let Some(one) = others.min_by_key(content) else { return Ok(false) };
+        let look = Look { round, news: self.news(Some(before))?, testing: false, open, own: writer.is_some() };
         let ruled = self.rulings(r, std::slice::from_ref(one), &look)?;
         let Some((by, review)) = ruled.into_iter().next() else { return Ok(false) };
         r.reviews.retain(|(id, _)| *id != by);
@@ -531,7 +544,7 @@ impl Flow<'_> {
         } else {
             hide(&a, &self.note(&self.wt.snapshot()?, &r.said, &[], None).as_text(&Fence::new()))
         };
-        let text = self.change(&a, &task, |user| {
+        let text = self.change(&a, &task, None, |user| {
             *user = prompts::write_request(
                 &WriteRequest {
                     brief: &self.task(r),
@@ -556,8 +569,14 @@ impl Flow<'_> {
         self.look_again(r, &[Angel::Raphael, Angel::Remiel, Angel::Raguel]);
         self.emit(Event::Phase(Phase::Fixing, round));
         let a = r.crew.raphael.clone().ok_or("nobody fixes in this mission")?;
+        self.fix_by(r, round, veto, &a, None)
+    }
+
+    /// `helper`: SEELE's local model, when it is the one that does the work.
+    fn fix_by(&self, r: &mut Report, round: u8, veto: &str, a: &Agent, helper: Option<&StandIn>) -> Result<(), String> {
+        let task = if helper.is_some() { "what SEELE vetoed" } else { "what tests and reviews found" };
         let note = self.note(&r.snapshot, &r.said, &r.reviews, r.trial.as_ref());
-        let text = self.change(&a, "what tests and reviews found", |user| {
+        let text = self.change(a, task, helper, |user| {
             let request = FixRequest {
                 brief: &self.task(r),
                 reviews: r.reviews.iter().map(|(_, r)| r).collect(),
@@ -565,11 +584,11 @@ impl Flow<'_> {
                 veto,
                 sources: &scout::sources(&r.findings),
             };
-            *user = hide(&a, &prompts::fix_request(&request, &Fence::new()));
-            user.push_str(&hide(&a, &note.as_text(&Fence::new())));
-            prompts::fix_system(&a)
+            *user = hide(a, &prompts::fix_request(&request, &Fence::new()));
+            user.push_str(&hide(a, &note.as_text(&Fence::new())));
+            prompts::fix_system(a)
         })?;
-        r.said.push(Said::new(&a, round, text));
+        r.said.push(Said::new(a, round, text));
         Ok(())
     }
 
@@ -729,7 +748,7 @@ impl Flow<'_> {
     }
 
     fn rulings(&self, r: &Report, by: &[Agent], look: &Look) -> Result<Vec<(NodeId, Review)>, String> {
-        let Look { round, news, testing, open } = look;
+        let Look { round, news, testing, open, own } = look;
         let (round, testing) = (*round, *testing);
         let lead = r.crew.lead().cloned().filter(|_| !r.crew.raguel.is_empty());
         let Some(doer) = lead else { return Ok(r.reviews.clone()) };
@@ -767,7 +786,8 @@ impl Flow<'_> {
                 let system = prompts::review_system(a, &doer, r.course);
                 let user = prompts::review_request(&request, &Fence::new());
                 let order = Order { system: &system, user: &user, schema: Some(&review::schema()) };
-                review::parse(&desk.call(&order)?.text)
+                let reply = if *own { desk.call_own(&order) } else { desk.call(&order) };
+                review::parse(&reply?.text)
             });
             if !self.cancel.load(Ordering::Relaxed) {
                 if let Err(e) = &review {
@@ -785,17 +805,27 @@ impl Flow<'_> {
     }
 
     /// Sends somebody who changes the files, and tells which ones while it works. `order`
-    /// writes the user prompt and returns the system one.
-    fn change(&self, a: &Agent, task: &str, order: impl FnOnce(&mut String) -> String) -> Result<String, String> {
+    /// writes the user prompt and returns the system one; `helper` does the work in its place.
+    fn change(
+        &self,
+        a: &Agent,
+        task: &str,
+        helper: Option<&StandIn>,
+        order: impl FnOnce(&mut String) -> String,
+    ) -> Result<String, String> {
         let reply: Reply = self.watching(|| {
             self.host.send(a, task, |desk| {
                 let mut user = String::new();
-                let system = prompts::remembering(order(&mut user), self.team.cfg.memory.enabled);
+                let system = prompts::remembering(order(&mut user), self.team.cfg.memory.enabled && helper.is_none());
                 if a.is_mock() {
                     let (copy, fixes) = (self.wt.path(), a.angel == Angel::Raphael);
                     return if fixes { mock::fix(copy) } else { mock::write(copy, &self.brief.said, &user) };
                 }
-                desk.call(&Order { system: &system, user: &user, schema: None })
+                let order = Order { system: &system, user: &user, schema: None };
+                match helper {
+                    Some(local) => desk.call_local(local, &order),
+                    None => desk.call(&order),
+                }
             })
         })?;
         let said = text::clean(&reply.text).trim().to_string();
@@ -852,9 +882,109 @@ impl Flow<'_> {
     }
 
     /// The end of the mission: everything that went wrong is put together, and SEELE wakes
-    /// if there is a reason.
-    pub(crate) fn close(&self, r: &mut Report) {
-        r.troubles = std::mem::take(&mut *self.troubles.lock().unwrap_or_else(PoisonError::into_inner));
+    /// if there is a reason. What it vetoes it also tries to correct, once, or says how to.
+    pub(crate) fn close(&self, r: &mut Report) -> Result<(), String> {
+        let mut happened = self.take_troubles();
+        if !self.ruled(r, &happened).helps {
+            return Ok(());
+        }
+        let Some(ruling) = &r.ruling else { return Ok(()) };
+        let why = ruling.reason().to_string();
+        // Only work whose flaw is in the files: a missing part or a report is not for a fix. And
+        // only if somebody else can read the correction.
+        let helper =
+            self.helper.as_ref().filter(|h| r.crew.raguel.iter().any(|a| other_model(&a.node.backend, &h.backend)));
+        let Some(helper) = helper.filter(|_| ruling.is_veto() && r.left() == Some(Left::Fix)) else {
+            self.advise(r, &why);
+            return Ok(());
+        };
+        let (before, vetoed) = (r.clone(), self.wt.mark()?);
+        let helped = self.correct(r, &why, &vetoed, helper).and_then(|()| {
+            happened.extend(self.take_troubles());
+            // The user reads that whoever judges has also written.
+            happened.push("SEELE vetoed the work, and its own model corrected it".into());
+            let ruled = self.ruled(r, &happened);
+            // Silence does not lift a veto, not even where the settings let it pass.
+            if !r.alarms.is_empty() && !ruled.answered {
+                return Err("SEELE did not rule on it".into());
+            }
+            match r.ruling.as_ref().filter(|x| x.is_veto()) {
+                Some(again) => Err(format!("SEELE still objects: {}", again.reason())),
+                None => Ok(()),
+            }
+        });
+        if let Err(e) = helped {
+            self.wt.rewind(&vetoed)?;
+            self.check_stop()?;
+            *r = before;
+            let why = text::one_line(&e, 300);
+            r.troubles.push(format!("SEELE tried to correct what it vetoed, and that was left out: {why}"));
+            self.emit(Event::HelpLeftOut { why, report: Box::new(r.clone()) });
+        }
+        Ok(())
+    }
+
+    /// SEELE says how to address the alarm without changing the ruling.
+    fn advise(&self, r: &mut Report, why: &str) {
+        let seele = &self.team.seele;
+        let advice = self.case(r, |case| seele::help(seele, case, why));
+        let advice = advice.map(|(help, _)| help.said).map_err(|e| format!("{e:#}"));
+        if let (Ok(said), Some(ruling)) = (&advice, &mut r.ruling) {
+            ruling.advise(said);
+        }
+        self.emit(Event::Advised { advice, place: seele.backend.place() });
+    }
+
+    fn take_troubles(&self) -> Vec<String> {
+        std::mem::take(&mut *self.troubles.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// SEELE's local model corrects what it vetoed (`why`), in the fixer's seat. It does not
+    /// judge itself alone: the tests run again and a reviewer reads what changed since `vetoed`.
+    fn correct(&self, r: &mut Report, why: &str, vetoed: &Mark, helper: &StandIn) -> Result<(), String> {
+        self.check_stop()?;
+        let seat = r.crew.raphael.as_ref().or(r.crew.michael.as_ref()).ok_or("nobody fixes in this mission")?;
+        let (backend, effort) = (helper.backend.clone(), helper.effort.clone());
+        let node = Node { backend, effort, ..seat.node.clone() };
+        let a = Agent { angel: Angel::Raphael, node, ..seat.clone() };
+        let round = r.rounds + 1;
+        self.emit(Event::Helping(round));
+        self.fix_by(r, round, why, &a, Some(helper))?;
+        self.check_stop()?;
+        if self.wt.since(vetoed)?.is_empty() {
+            return Err("it changed nothing".into());
+        }
+        (r.ruling, r.rounds) = (None, round);
+        r.snapshot = self.wt.snapshot()?;
+        let mut open = String::new();
+        if let Some(before) = r.trial.clone() {
+            let mut trial = before.clone();
+            self.emit(Event::Phase(Phase::Testing, round));
+            self.run_tests(r.course, &mut trial)?;
+            self.emit(Event::Tested { by: None, round, trial: trial.clone() });
+            if trial.worse_than(&before) {
+                return Err(format!("the tests got worse: {}", trial.headline()));
+            }
+            open = review::wire_all(trial.serious());
+            r.trial = Some(trial);
+        }
+        if !self.last_look(r, round, vetoed, &open, Some(helper))? {
+            return Err("no reviewer looked at it".into());
+        }
+        // Whoever looked last is the first.
+        if r.reviews.first().is_none_or(|(_, x)| x.verdict != Verdict::Approve) {
+            return Err("the reviewer did not approve it".into());
+        }
+        if let Some(t) = &mut r.trial {
+            t.found.retain(|i| i.severity == Severity::Low);
+        }
+        Ok(())
+    }
+
+    /// Puts together what went wrong (`happened`, and what the report tells), and has SEELE
+    /// rule if an alarm fires.
+    fn ruled(&self, r: &mut Report, happened: &[String]) -> Heard {
+        r.troubles = happened.to_vec();
         r.troubles.extend(r.problems.iter().cloned());
         // When the test is the job, finding a failure is the job done.
         let done = |t: &&Trial| r.course == Course::Test && !matches!(t.outcome, Outcome::Impossible(_));
@@ -866,16 +996,29 @@ impl Flow<'_> {
         let seele = &self.team.seele;
         r.alarms = seele::work_alarms(seele, &diff::work_files(&r.snapshot), &all_said(&r.said), &r.troubles);
         if r.alarms.is_empty() {
-            return;
+            return Heard::default();
         }
         self.emit(Event::Alarms(r.alarms.clone()));
         self.emit(Event::Phase(Phase::Supervising, r.rounds.max(1)));
-        let ruling = self.supervise(r);
+        let (ruling, heard) = self.supervise(r);
         self.emit(Event::Ruled { ruling: ruling.clone(), place: seele.backend.place() });
         r.ruling = Some(ruling);
+        heard
     }
 
-    fn supervise(&self, r: &Report) -> Ruling {
+    fn supervise(&self, r: &Report) -> (Ruling, Heard) {
+        let seele = &self.team.seele;
+        let (ruled, helps) = self.case(r, |case| {
+            let ruled = seele::review(seele, case);
+            let helps = seele::helps(seele, case, &ruled);
+            (ruled, helps)
+        });
+        let heard = Heard { answered: ruled.is_ok(), helps };
+        (seele::settle(seele, ruled.map(|(r, _)| r).map_err(|e| format!("{e:#}"))), heard)
+    }
+
+    /// Has `ask` put the mission before SEELE.
+    fn case<T>(&self, r: &Report, ask: impl FnOnce(&seele::Review) -> T) -> T {
         let mut verdict: Vec<String> =
             r.reviews.iter().map(|(by, r)| format!("{}: {} — {}", by.name(), r.verdict.label(), r.summary)).collect();
         verdict.extend(r.trial.as_ref().map(Trial::headline));
@@ -912,10 +1055,42 @@ impl Flow<'_> {
         };
         let cwd = self.wt.repo().display().to_string();
         let git = magi_git::status(self.wt.repo());
-        let case = seele::Review { subject: Subject::Mission(&work), alarms: &r.alarms, cwd: &cwd, git_status: &git };
-        let seele = &self.team.seele;
-        seele::settle(seele, seele::review(seele, &case).map(|(r, _)| r).map_err(|e| format!("{e:#}")))
+        ask(&seele::Review { subject: Subject::Mission(&work), alarms: &r.alarms, cwd: &cwd, git_status: &git })
     }
+}
+
+/// What came of asking SEELE, besides its ruling.
+#[derive(Default)]
+struct Heard {
+    answered: bool,
+    /// The alarm calls for help.
+    helps: bool,
+}
+
+/// SEELE only writes through a local backend. Two names for the same command
+/// do not make two reviewers, even if they feed it the prompt differently.
+fn other_model(reviewer: &Backend, writer: &Backend) -> bool {
+    match (reviewer, writer) {
+        (Backend::Cmd { name: a, spec: x }, Backend::Cmd { name: b, spec: y }) => a != b && x.argv != y.argv,
+        (Backend::Ollama { model: a }, Backend::Ollama { model: b }) => {
+            a.trim_end_matches(":latest") != b.trim_end_matches(":latest")
+        }
+        (Backend::Cmd { .. }, Backend::Ollama { .. }) | (Backend::Ollama { .. }, Backend::Cmd { .. }) => false,
+        (_, Backend::Cmd { .. } | Backend::Ollama { .. }) => true,
+        _ => false,
+    }
+}
+
+#[test]
+fn command_aliases_cannot_review_each_other() {
+    let backend = |name: &str| Backend::Cmd {
+        name: name.into(),
+        spec: magi_backends::CommandSpec { argv: vec!["local-model".into()], stdin: true, local: true },
+    };
+    assert!(!other_model(&backend("reviewer"), &backend("seele")));
+    let ollama = |model: &str| Backend::Ollama { model: model.into() };
+    assert!(!other_model(&ollama("x:latest"), &ollama("x")));
+    assert!(other_model(&ollama("y"), &ollama("x")));
 }
 
 /// What the plan told the user to expect or to decide.
@@ -933,6 +1108,8 @@ struct Look<'a> {
     testing: bool,
     /// What Remiel had found before the last fix.
     open: &'a str,
+    /// SEELE's model does not stand in for them: it wrote what they read.
+    own: bool,
 }
 
 /// Said when the last fix came after the last review.

@@ -171,7 +171,7 @@ quota = true             # ask claude, codex and agy how much of your plans is l
 
 # SEELE: the supervisor above the council. It is silent until an alarm fires (the rules are in
 # the code, no model can switch them off): a danger, or trouble of any kind. Then it examines
-# the case and can only stop it: it lets it pass or vetoes it, it never approves.
+# the case: it lets it pass or vetoes it, it never approves. It also helps (see `help`).
 [seele]
 enabled = true
 backends = ["local", "claude:haiku", "codex", "agy", "mock"]
@@ -181,6 +181,8 @@ backends = ["local", "claude:haiku", "codex", "agy", "mock"]
 #   0 missed vetoes and 0 invalid replies.
 effort = "low"
 on_unavailable = "ask"   # if SEELE does not answer: "ask" asks you, "allow" lets it pass
+help = true              # A safer command for a vote or an answer (you run it). In a vetoed mission a local
+                         # SEELE corrects the copy, tested and reviewed again; otherwise it says what to change.
 stand_in = true          # Local SEELE takes over CLI failures and explicit provider refusals.
                          # Excludes web searches and user cancellations.
                          # Stand-in commands always require bubblewrap, even with cage = false.

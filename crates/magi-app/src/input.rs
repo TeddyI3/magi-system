@@ -139,6 +139,7 @@ impl App {
             *s = NodeState::Idle;
         }
         self.suggestion = None;
+        self.supervisor.helping = None;
         self.entrance.next = None;
         if matches!(self.supervisor.lamp, Lamp::Passed | Lamp::Vetoed) {
             self.supervisor.lamp = Lamp::Asleep;

@@ -182,7 +182,7 @@ impl<'a> Flow<'a> {
         if r.reviews.is_empty() {
             r.problems.push("nobody reviewed the work".into());
         }
-        self.close(r);
+        self.close(r)?;
         self.check_stop()
     }
 }

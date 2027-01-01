@@ -292,6 +292,29 @@ impl Mission {
                 self.ruling = Some(ruling);
                 return Some(place);
             }
+            Event::Helping(round) => {
+                (self.round, self.stage) = (round, stage(Phase::Fixing));
+                self.rounds = self.rounds.max(round);
+                // If no alarm is left, nobody rules again: the veto was about the work before.
+                (self.alarms, self.ruling) = (Vec::new(), None);
+                self.note(vec![seele_name(), Seg::new(" helps: its model corrects what it vetoed", Ink::Accent)]);
+            }
+            Event::Advised { advice, place } => {
+                let text = match &advice {
+                    Ok(said) => format!(" helps: {said}"),
+                    Err(e) => format!(" could not help: {}", magi_text::one_line(e, 200)),
+                };
+                self.note(vec![seele_name(), Seg::new(text, Ink::Accent)]);
+                let said = advice.ok()?;
+                if let Some(ruling) = &mut self.ruling {
+                    ruling.advise(&said);
+                }
+                return Some(place);
+            }
+            Event::HelpLeftOut { why, report } => {
+                self.back_to(&report);
+                self.note(vec![seele_name(), Seg::new(format!("'s correction was left out: {why}"), Ink::Accent)]);
+            }
         }
         None
     }
@@ -372,14 +395,20 @@ impl Mission {
 
     /// One more round went nowhere: what it said no longer counts.
     pub fn restore(&mut self, report: Report) {
-        self.reviews.retain(|(round, ..)| *round <= report.rounds);
-        (self.trial, self.alarms, self.ruling) = (report.trial.clone(), report.alarms.clone(), report.ruling.clone());
+        self.back_to(&report);
         (self.settled, self.findings, self.round) = (report.settled.clone(), report.findings.clone(), report.rounds);
         if let Some(c) = &mut self.casting {
             c.crew = report.crew.clone();
         }
         self.cancel = Arc::default();
         self.finish(report);
+    }
+
+    /// What was said after `report` was about work that is no longer there.
+    fn back_to(&mut self, report: &Report) {
+        self.reviews.retain(|(round, ..)| *round <= report.rounds);
+        (self.trial, self.alarms, self.ruling) = (report.trial.clone(), report.alarms.clone(), report.ruling.clone());
+        self.round = report.rounds;
     }
 
     /// The work is taken up again: the clock goes on from where it was.

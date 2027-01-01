@@ -70,7 +70,7 @@ The rules, and who enforces them:
 | `magi-git` | git without hooks, fsmonitor or external diffs: `branch`, `status`, `toplevel`, `is_dirty`, `remote`; `worktree` (copy of the project as it is, its uncommitted state recorded as the starting commit; changed files, snapshot with an exact patch where unchanged moves are renames, marks to compare two moments of the work or go back to one, all-or-nothing apply, removal) | `magi-text` |
 | `magi-shell` | the user's commands (captured or with the real terminal), interruption | `magi-router`, `magi-text` |
 | `magi-config` | `Config` and its sections, `load()` (never from the current folder), `parse()`, default skills, warnings | `magi-backends`, `magi-text` |
-| `magi-council` | nodes, votes and quorum; `calls` (fenced prompts), `mock`; `seele` (alarms on votes, answers and the work of missions; one-way ruling); `engine` (assembly, conclusion of votes) | `magi-backends`, `magi-config`, `magi-router`, `magi-text` |
+| `magi-council` | nodes, votes and quorum; `calls` (fenced prompts), `mock`; `seele` (alarms on votes, answers and the work of missions; one-way ruling; the help to the user who decides); `engine` (assembly, conclusion of votes) | `magi-backends`, `magi-config`, `magi-router`, `magi-text` |
 | `magi-angels` | `Angel` (from the configuration), `Agent`, `Crew`; `entrance` (what a request wants: the words, then METATRON's model held against them); `reading` (METATRON's model: unit, size, kind and difficulty of a request), `effort` (how long each archangel reasons), `advantage` (how well each node fits each archangel, who wins, by how much and why; the table), `casting` (the crew that comes out of the two; who answers a question), `recast` (the seats weighed again when a plan runs out, a shell is needed or a share was declined), `unit` (the seven units of the base: from the unit follow the course and the kinds allowed), `kind` (the 34 kinds of mission and the guess from the request's words), `choir` (what is known at startup: Metatron, models per node and archangel), `host` (the agents at work: cap, one writer at a time, tokens, `AgentEvent`), `stand_in` (SEELE's local model doing the work of a failed CLI: files in the prompt, whole-file blocks, commands in `cage::run_in`) | `magi-backends`, `magi-config`, `magi-council`, `magi-router`, `magi-text` |
 | `magi-mission` | `Team` (nodes, choir, SEELE, configuration), `prepare`, `dispatch`, `run`, `Event` for whoever shows it, `Report`; `flow` (the course of a mission: make or test; rounds, troubles, SEELE), `inspect` (the course of an audit); `steer` and `needs` (what an archangel lacks, and what becomes of it: a question, a Uriel on the web, another hand on the pen); `inquiry` (questions, the command of a run, the steps of a goal: one archangel and no mission); `register` (what the archive knows of a project), `past` (the known problems in a new audit), `goal`, `misread`; `base` (magi on itself: where its source is, what its mistakes teach); `errand` (commit, push, a new remote: the commands, never run); `scout`, `plan`, `trial`, `review`, `audit` (the replies of Uriel, Gabriel, Remiel, Raguel), `wire` (the few words they use: one fact a line), `bench` (magi runs the tests in the cage, with the project's dependencies lent), `diff` (added lines per file, excerpts, numbered lines, statistics), `record` (a mission told in Markdown, part by part), `archive` (ids by kind and date, `report.md`, `diff.patch`, list and read back), `guide` (`MAGI.md`), `prompts`, `mock` | `magi-angels`, `magi-backends`, `magi-config`, `magi-council`, `magi-git`, `magi-router`, `magi-text` |
 | `magi-app` | `App` and its modules: `editor`, `input` (with `Key`), `builtins`, `deliberation`, `entrance` (`??`, `:mission`, F5), `questions` (the answers, the commands found), `memory` (`:project`, `:goal`, `:missed`), `supervision`, `dispatch` (METATRON's table), `guide`, `copy` (the text on screen without the rest); `mission/` (`story`: every event as state and as a line of the activity, also for the commands without a TUI; `events`, `decide`, `shelf`); `view` (rows with semantic inks and a role: content, what was typed, magi's remarks) | `magi-angels`, `magi-backends`, `magi-config`, `magi-council`, `magi-git`, `magi-mission`, `magi-router`, `magi-shell`, `magi-text` |
@@ -104,7 +104,7 @@ the last answer to the clipboard. Nothing keeps running afterwards.
 - *an answer*: a thread with `magi_mission::inquiry::answer`: `casting::answerer` says who, the project is
   copied without credentials (or the node goes on the web with the question alone) → `questions::on_answer`
   cleans, shows, extracts the suggestion (`engine::suggestion`) → `seele::answer_alarms` → if an alarm fires
-  the suggestion is held until `seele::review` has ruled;
+  the suggestion is held until `seele::review` has ruled; then `seele::help` may offer another command (`seele::helps` tells when);
 - *a program to start*: `inquiry::command` → `questions::on_found` puts the command on the line;
 - *go on*: `Register::onward`, no model;
 - *work*: a mission, after a yes if only the model says so (`Entry::doubtful`).
@@ -113,6 +113,7 @@ the last answer to the clipboard. Nothing keeps running afterwards.
 `magi_council::deliberate` (fenced data, redacted for the cloud) → `engine::conclude` (outcome, safer
 proposal, alarms) → if needed, `seele::review` in a thread → `seele::settle` (a failure becomes a
 veto) → `engine::runs_automatically` decides whether it runs; otherwise the user decides.
+`seele::help` looks for a safer command either way. Only a pending vote offers it for selection.
 
 **A mission.** `:mission …` → `magi_router::classify` (the text stays whole, no lexer) →
 `mission::start_mission` (with `guide::Guide::brief` when the project's `MAGI.md` is approved: the
@@ -139,7 +140,9 @@ is remembered) → thread with
    user's answer), `look_again` reads the plans again and moves the seats not yet taken. When the user asks for one more
    round, `magi_mission::again` goes on from the report and the copy;
 6. everything that went wrong on the way is a *trouble*; `seele::work_alarms` on the diff and the troubles →
-   if an alarm fires, `seele::review` with `Subject::Mission`.
+   if an alarm fires, `seele::review` with `Subject::Mission`. After a veto `Flow::correct` has SEELE's local model
+   correct the copy, and `Flow::close` keeps that or rewinds it (`Event::HelpLeftOut`);
+   on a passed alarm or where it cannot correct the work, `Flow::advise` adds advice to the ruling (`Event::Advised`).
 
 `magi_app::Mission::take` turns the `Event`s into the state and the activity of the mission, for the view
 and for `magi --mission`; the `Report` waits for the user:

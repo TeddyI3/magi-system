@@ -3,13 +3,17 @@
 //! It is silent until a rule written here in the code fires, for a danger or for trouble
 //! of any kind: no model can switch the alarms off. When it wakes it examines the decision, with one-way power: it can
 //! let it pass or veto it (the decision goes back to the user), but it can never
-//! approve a command or unblock one.
+//! approve a command or unblock one. On a security alarm it also helps, with a
+//! proposal that never runs by itself.
 //!
 //! - this module: the supervisor and the alarms
 //! - [`review`]: the ruling, with or without a model
+//! - [`help`]: the safer way it proposes to the user who decides
 
+mod help;
 mod review;
 
+pub use help::{Help, help, helps};
 pub use review::{Review, Ruling, Subject, Work, review, settle};
 
 use crate::{Outcome, Verdict, Vote};
@@ -28,6 +32,8 @@ pub struct Seele {
     pub on_unavailable: OnUnavailable,
     pub triggers: Vec<Trigger>,
     pub isolate: bool,
+    /// It also proposes a safer way, or corrects the work of a mission that it vetoes.
+    pub help: bool,
 }
 
 impl Seele {
@@ -40,6 +46,7 @@ impl Seele {
             on_unavailable: cfg.on_unavailable,
             triggers: cfg.triggers.clone(),
             isolate,
+            help: cfg.help,
         }
     }
 

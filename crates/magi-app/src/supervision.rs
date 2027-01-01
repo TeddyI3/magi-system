@@ -1,14 +1,28 @@
 //! SEELE in the app: it wakes on alarms, rules in a thread, and its ruling can
-//! only stop things (a veto hands the decision back to the user). It is silent: while it
-//! looks, its lamp says so; it speaks up only to object.
+//! only stop things (a veto hands the decision back to the user). On an alarm it also looks
+//! for a safer way. Only the original command can run automatically.
 
 use super::view::{Ink, Row, Seg};
-use super::{App, Lamp, Msg, Target, Watch};
+use super::{App, Lamp, Msg, Suggestion, Target, Watch};
 use magi_backends::{Place, Reply};
 use magi_council::engine::{self, Responder};
-use magi_council::seele::{self, Alarm, Review, Ruling, Subject};
+use magi_council::seele::{self, Alarm, Help, Review, Ruling, Seele, Subject};
 use magi_council::{NodeId, Outcome, Vote};
 use magi_router::Risk;
+use std::sync::mpsc::Sender;
+
+/// SEELE rules and, if there is reason to, helps: two messages, so that the ruling does not wait.
+fn rule(s: &Seele, r: &Review, target: Target, tx: &Sender<Msg>) {
+    let place = s.backend.place();
+    let ruled = seele::review(s, r).map_err(|e| format!("{e:#}"));
+    let helps = seele::helps(s, r, &ruled);
+    let why = ruled.as_ref().map(|(ruling, _)| ruling.reason().to_string()).unwrap_or_default();
+    let _ = tx.send(Msg::Ruling { target, alarms: r.alarms.to_vec(), result: ruled, place, helps });
+    if helps {
+        let result = seele::help(s, r, &why).map_err(|e| format!("{e:#}"));
+        let _ = tx.send(Msg::Help { target, result, place });
+    }
+}
 
 impl App {
     fn alarm_log(&mut self, alarms: &[Alarm]) {
@@ -38,8 +52,7 @@ impl App {
                 cwd: &cwd,
                 git_status: &git,
             };
-            let result = seele::review(&s, &r).map_err(|e| format!("{e:#}"));
-            let _ = tx.send(Msg::Ruling { target: Target::Case(id), alarms, result, place: s.backend.place() });
+            rule(&s, &r, Target::Case(id), &tx);
         });
     }
 
@@ -53,6 +66,7 @@ impl App {
     ) -> u32 {
         let id = self.supervisor.next_review;
         self.supervisor.next_review += 1;
+        self.supervisor.helping = Some((id, suggestion.is_some()));
         let epoch = self.screen.epoch;
         self.alarm_log(&alarms);
         self.supervisor.lamp = Lamp::Reviewing;
@@ -72,9 +86,7 @@ impl App {
                 cwd: &cwd,
                 git_status: &git,
             };
-            let result = seele::review(&s, &r).map_err(|e| format!("{e:#}"));
-            let _ =
-                tx.send(Msg::Ruling { target: Target::Answer { id, epoch }, alarms, result, place: s.backend.place() });
+            rule(&s, &r, Target::Answer { id, epoch }, &tx);
         });
         id
     }
@@ -85,6 +97,7 @@ impl App {
         alarms: Vec<Alarm>,
         result: Result<(Ruling, Reply), String>,
         place: Place,
+        helps: bool,
     ) {
         let ruling = result.map(|(ruling, _)| {
             self.usage.count(place);
@@ -108,6 +121,9 @@ impl App {
             Seg::new("SEELE ", Ink::Seele).bold(),
             Seg::new(format!("{} {}", ruling.kanji(), ruling.label()), ink),
         ]);
+        if helps {
+            self.screen.log(vec![Seg::new("SEELE ", Ink::Seele).bold(), Seg::new("looks for a safer way", Ink::Soft)]);
+        }
         match target {
             Target::Case(id) => self.ruling_on_case(id, alarms, ruling),
             Target::Answer { id, .. } => self.ruling_on_answer(id, &alarms, ruling),
@@ -124,6 +140,7 @@ impl App {
             self.deliberation = None;
             let text = format!("◆ council: 承認 approved ({quorum}) · SEELE 異議なし: {}", ruling.reason());
             self.screen.push(Row::one(text, Ink::Good).note());
+            self.supervisor.ran = Some((id, self.screen.epoch));
             self.execute(cmd);
         }
     }
@@ -142,5 +159,57 @@ impl App {
         let tail = if held { " · suggestion withdrawn" } else { "" };
         let text = format!("SEELE 拒否 veto: {}{tail} ({})", ruling.reason(), seele::describe(alarms));
         self.screen.push(Row::one(text, Ink::Seele).gutter(Ink::Seele).note());
+    }
+
+    /// The safer way that SEELE found. Its command is offered, never run.
+    pub(super) fn on_help(&mut self, target: Target, result: Result<(Help, Reply), String>, place: Place) {
+        let help = result.map(|(help, _)| {
+            self.usage.count(place);
+            help
+        });
+        if matches!(target, Target::Answer { epoch, .. } if epoch != self.screen.epoch) {
+            return;
+        }
+        let help = match help {
+            Ok(help) => help,
+            Err(e) => {
+                let text = format!("could not help: {}", magi_text::one_line(&e, 200));
+                self.screen.log(vec![Seg::new("SEELE ", Ink::Seele).bold(), Seg::new(text, Ink::Soft)]);
+                return;
+            }
+        };
+        match target {
+            Target::Case(id) => self.help_on_case(id, help),
+            Target::Answer { id, .. } => self.help_on_answer(id, help),
+        }
+    }
+
+    fn help_on_case(&mut self, id: u32, help: Help) {
+        // The original command already ran. Show the advice without offering a second action.
+        if self.supervisor.ran.take_if(|x| *x == (id, self.screen.epoch)).is_some() {
+            self.screen.push(Row::one(format!("SEELE helps: {}", help.said), Ink::Soft).gutter(Ink::Seele).note());
+            return;
+        }
+        // The user may have decided meanwhile.
+        let Some(d) = self.deliberation.as_mut().filter(|d| d.id == id) else { return };
+        if let Watch::Ruled(_, ruling) = &mut d.seele {
+            ruling.advise(&help.said);
+        }
+        if help.command.is_some() {
+            d.safer = help.command;
+        }
+        self.screen.push(Row::one(format!("SEELE helps: {}", help.said), Ink::Soft).gutter(Ink::Seele).note());
+    }
+
+    fn help_on_answer(&mut self, id: u32, help: Help) {
+        self.screen.push(Row::one(format!("SEELE helps: {}", help.said), Ink::Soft).gutter(Ink::Seele).note());
+        let Some(cmd) = help.command else { return };
+        self.screen.push(Row::new(vec![Seg::new(format!(" {cmd} "), Ink::Code)]).gutter(Ink::Seele));
+        // After another line the command belongs to an old request: it stays there to be read.
+        let Some((_, led)) = self.supervisor.helping.take_if(|h| h.0 == id) else { return };
+        if let Some(lead) = self.entrance.lead.as_mut().filter(|_| led) {
+            (lead.cmd, lead.typing) = (cmd.clone(), false);
+        }
+        self.suggestion = Some(Suggestion { by: Responder::Seele, cmd, held: None });
     }
 }

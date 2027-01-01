@@ -104,10 +104,15 @@ fn objections(asked: &Asked, by: Responder, said: &str, suggestion: Option<Strin
     let subject =
         Subject::Answer { by: id.name(), question: asked.request, answer: said, suggestion: suggestion.as_deref() };
     let case = Review { subject, alarms: &alarms, cwd: &cwd, git_status: &git };
-    let ruling = seele::settle(seele, seele::review(seele, &case).map(|x| x.0).map_err(|e| format!("{e:#}")));
+    let ruled = seele::review(seele, &case);
+    let helps = seele::helps(seele, &case, &ruled);
+    let ruling = seele::settle(seele, ruled.map(|x| x.0).map_err(|e| format!("{e:#}")));
     if ruling.is_veto() {
         let (kanji, label, why) = (ruling.kanji(), ruling.label(), seele::describe(&alarms));
         eprintln!("SEELE {kanji} {label} · {} · {why} ({})", ruling.reason(), seele.label());
+    }
+    if helps {
+        super::safer_way(seele, &case, ruling.reason()).iter().for_each(|l| eprintln!("{l}"));
     }
 }
 

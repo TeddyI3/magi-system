@@ -48,7 +48,7 @@ use magi_angels::{Angel, Choir, Course, Want};
 use magi_backends::{Place, Reply};
 use magi_config::Config;
 use magi_council::engine::Responder;
-use magi_council::seele::{Alarm, Ruling, Seele};
+use magi_council::seele::{Alarm, Help, Ruling, Seele};
 use magi_council::{Node, NodeId, Outcome, Verdict, Vote};
 use magi_router::{Intent, Risk};
 use magi_shell::{Emit, Running, ShellEvent};
@@ -67,7 +67,8 @@ pub enum Msg {
     Shell(ShellEvent),
     Vote { case_id: u32, node: NodeId, result: Result<(Vote, Reply), String>, place: Place },
     Request { id: u32, msg: RequestMsg },
-    Ruling { target: Target, alarms: Vec<Alarm>, result: Result<(Ruling, Reply), String>, place: Place },
+    Ruling { target: Target, alarms: Vec<Alarm>, result: Result<(Ruling, Reply), String>, place: Place, helps: bool },
+    Help { target: Target, result: Result<(Help, Reply), String>, place: Place },
     Dispatch { epoch: u64, request: String, result: Result<Weighed, String> },
     Mission { id: u32, msg: MissionMsg },
 }
@@ -133,6 +134,11 @@ pub struct Supervisor {
     pub lamp: Lamp,
     pub vetoes: u32,
     next_review: u32,
+    /// The last answer that SEELE looked at, until the user goes on, and whether it came with a
+    /// command: one that SEELE proposes takes its place.
+    helping: Option<(u32, bool)>,
+    /// A vote that ran before its advice arrived (case id and screen epoch).
+    ran: Option<(u32, u64)>,
 }
 
 /// How the models were used during the session.
@@ -299,7 +305,7 @@ impl App {
             cfg,
             nodes,
             node_state: [NodeState::Idle; 3],
-            supervisor: Supervisor { seele, lamp: Lamp::Asleep, vetoes: 0, next_review: 1 },
+            supervisor: Supervisor { seele, lamp: Lamp::Asleep, vetoes: 0, next_review: 1, helping: None, ran: None },
             choir,
             session: Session {
                 cwd,
@@ -361,6 +367,7 @@ impl App {
         self.screen.epoch += 1;
         self.entrance.reset_context();
         self.suggestion = None;
+        self.supervisor.helping = None;
         self.node_state.fill(NodeState::Idle);
         if !self.mission.as_ref().is_some_and(|m| m.stage == Stage::Supervising) {
             self.supervisor.lamp = Lamp::Asleep;
@@ -516,7 +523,10 @@ impl App {
                 Msg::Shell(e) => self.on_shell(e),
                 Msg::Vote { case_id, node, result, place } => self.on_vote(case_id, node, result, place),
                 Msg::Request { id, msg } => self.on_request(id, msg),
-                Msg::Ruling { target, alarms, result, place } => self.on_ruling(target, alarms, result, place),
+                Msg::Ruling { target, alarms, result, place, helps } => {
+                    self.on_ruling(target, alarms, result, place, helps)
+                }
+                Msg::Help { target, result, place } => self.on_help(target, result, place),
                 Msg::Dispatch { epoch, request, result } => self.on_dispatch(epoch, request, result),
                 Msg::Mission { id, msg } => self.on_mission(id, msg),
             }

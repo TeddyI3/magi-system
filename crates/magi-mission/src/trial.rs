@@ -102,10 +102,21 @@ impl Trial {
         matches!(self.outcome, Outcome::Failed { .. }) || self.to_fix()
     }
 
+    /// The tests fail because of this work, its own or the whole suite.
+    pub fn new_failure(&self) -> bool {
+        self.outcome.new_failure() || self.suite.as_ref().is_some_and(|s| s.outcome.new_failure())
+    }
+
+    /// Worse than `before`: a new failure, or tests that passed and no longer do, or no longer run.
+    pub fn worse_than(&self, before: &Trial) -> bool {
+        let suite = |t: &Trial| t.suite.as_ref().is_some_and(|s| s.outcome == Outcome::Passed);
+        let own = |t: &Trial| t.outcome == Outcome::Passed;
+        self.new_failure() || (own(before) && !own(self)) || (suite(before) && !suite(self))
+    }
+
     /// Something for Raphael: not what failed already before this work.
     pub fn to_fix(&self) -> bool {
-        let suite = self.suite.as_ref().is_some_and(|s| s.outcome.new_failure());
-        self.outcome.new_failure() || suite || self.serious().next().is_some()
+        self.new_failure() || self.serious().next().is_some()
     }
 
     /// What is still wrong, if anything: the facts, since a number alone says nothing.
@@ -267,6 +278,24 @@ mod tests {
         assert_eq!(failed(false).as_text(), "tests fail: `make test`, 9 s\noutput:\na != b");
         let not_run = Trial { outcome: Outcome::Impossible("no pytest here".into()), ..failed(false) };
         assert!(!not_run.failed() && not_run.headline().ends_with("(no pytest here)"));
+    }
+
+    #[test]
+    fn a_suite_that_no_longer_passes_is_worse() {
+        let trial = |outcome, suite: Option<Outcome>| Trial {
+            outcome,
+            suite: suite.map(|outcome| Suite { outcome, ..Default::default() }),
+            ..Default::default()
+        };
+        let gone = || Outcome::Impossible("no time".into());
+        let good = trial(Outcome::Passed, Some(Outcome::Passed));
+        assert!(!good.worse_than(&good));
+        assert!(
+            trial(Outcome::Passed, None).worse_than(&good) && trial(Outcome::Passed, Some(gone())).worse_than(&good)
+        );
+        assert!(trial(gone(), Some(Outcome::Passed)).worse_than(&good));
+        let never = trial(Outcome::Passed, Some(gone()));
+        assert!(!never.worse_than(&never) && !good.worse_than(&never), "it could not run before either");
     }
 
     /// As it happened: the tester's command left out by name the one test that failed, and

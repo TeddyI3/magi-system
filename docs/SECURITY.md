@@ -220,6 +220,12 @@ clipboard is written (OSC 52) only when the user presses `y`, never by a text (S
   minutes each. The cage limits writes, not reads: a command can read files outside the project that
   are not hidden. With `stand_in = true` (the default), a provider refusal can also trigger
   local processing. The same review and application rules apply.
+- **SEELE corrects what it vetoes.** With `help = true` (the default) its local model writes in the copy of a vetoed
+  mission, with the same limits as a stand-in, and then judges its own correction. So it is not alone: the rules
+  of the code look at the diff again, magi runs the tests, a reviewer with another model approves what changed
+  (nobody stands in for it), and a SEELE that does not answer leaves the veto in place. A correction that passes lifts the veto: the report says that SEELE's model wrote it.
+  For a command it only proposes, and what the router judges risky is not shown. After a veto given without
+  asking the model (`own_rules`, a text that dictates the ruling) it does nothing.
 - **An approved `MAGI.md` speaks with the user's voice.** Every archangel reads it as part of the
   request. The approval recorded by `:guide approve` covers the guide and the resolved text of its
   `@path` imports (up to 16). Changing either or supplying a missing import requires a fresh approval.

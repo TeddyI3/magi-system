@@ -306,6 +306,18 @@ pub enum Event {
         ruling: Ruling,
         place: Place,
     },
+    /// SEELE's local model corrects what it has just vetoed, in this round.
+    Helping(u8),
+    /// Advice on an alarm when SEELE leaves the work as it is.
+    Advised {
+        advice: Result<String, String>,
+        place: Place,
+    },
+    /// That correction did not hold: the work is again the one that was vetoed, as in `report`.
+    HelpLeftOut {
+        why: String,
+        report: Box<Report>,
+    },
 }
 
 /// What an agent that changed the files says about its work.
